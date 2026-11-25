@@ -116,6 +116,16 @@ thead {
     padding: 0.75rem;
 }
 
+.general-objective-label-input.form-control-plaintext {
+    padding: 0;
+    color: inherit;
+}
+
+.general-objective-label-input::placeholder {
+    color: #6c757d;
+    opacity: 1;
+}
+
 .general-selected-runs-card {
     margin: 0.75rem 0;
 }

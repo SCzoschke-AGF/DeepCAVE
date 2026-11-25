@@ -332,28 +332,39 @@ class GeneralLayout(Layout):
 
         @app.callback(
             Output("general-objective-label-text", "value"),
-            Output("general-objective-label-save", "disabled"),
             Input("general-objective-label-metric", "value"),
+            Input(OBJECTIVE_LABELS_STORE_ID, "data"),
         )
-        def load_objective_label(name: Optional[str]) -> tuple:
-            labels = c.get(OBJECTIVE_LABELS_CACHE_KEY) or {}
-            return labels.get(name, ""), not name
+        def load_objective_label(
+            name: Optional[str], labels: Optional[Dict[str, str]]
+        ) -> str:
+            return (labels or {}).get(name, "") if name else ""
 
         @app.callback(
             Output(OBJECTIVE_LABELS_STORE_ID, "data"),
             Output("general-objective-label-status", "children"),
-            Input("general-objective-label-save", "n_clicks"),
+            Input("general-objective-label-text", "n_submit"),
+            Input("general-objective-label-text", "n_blur"),
             State("general-objective-label-metric", "value"),
             State("general-objective-label-text", "value"),
             prevent_initial_call=True,
         )
         def save_objective_label(
-            clicks: Optional[int], name: Optional[str], value: Optional[str]
+            submissions: Optional[int],
+            blurs: Optional[int],
+            name: Optional[str],
+            value: Optional[str],
         ) -> tuple:
-            if not clicks or not name:
+            if not submissions and not blurs:
                 raise PreventUpdate
-            labels = dict(c.get(OBJECTIVE_LABELS_CACHE_KEY) or {})
             label = (value or "").strip()
+            if not name:
+                if not label:
+                    raise PreventUpdate
+                return no_update, "Choose an objective before saving a label."
+            labels = dict(c.get(OBJECTIVE_LABELS_CACHE_KEY) or {})
+            if (value or "") == labels.get(name, ""):
+                raise PreventUpdate
             if label:
                 labels[name] = label
             else:
@@ -988,58 +999,6 @@ class GeneralLayout(Layout):
                 ),
                 className="general-management-card general-selected-runs-card",
             ),
-            dbc.Card(
-                dbc.CardBody(
-                    [
-                        html.H2("Objective Labels", className="general-card-title mb-3"),
-                        dbc.Row(
-                            [
-                                dbc.Col(
-                                    [
-                                        html.Label(
-                                            "Objective", htmlFor="general-objective-label-metric"
-                                        ),
-                                        dcc.Dropdown(
-                                            id="general-objective-label-metric",
-                                            placeholder="Choose an objective",
-                                        ),
-                                    ],
-                                    md=6,
-                                ),
-                                dbc.Col(
-                                    [
-                                        dbc.Label(
-                                            "Display label", html_for="general-objective-label-text"
-                                        ),
-                                        dbc.Input(
-                                            id="general-objective-label-text",
-                                            placeholder="e.g. AP",
-                                        ),
-                                    ],
-                                    md=4,
-                                ),
-                                dbc.Col(
-                                    dbc.Button(
-                                        "Save",
-                                        id="general-objective-label-save",
-                                        disabled=True,
-                                    ),
-                                    md="auto",
-                                ),
-                            ],
-                            className="g-2 align-items-end",
-                        ),
-                        html.Div(
-                            "Save an empty label to restore the original name.",
-                            className="small text-muted mt-2",
-                        ),
-                        html.Div(
-                            id="general-objective-label-status", role="status", className="small"
-                        ),
-                    ]
-                ),
-                className="general-management-card mt-2",
-            ),
             html.Div(
                 [
                     dbc.Card(
@@ -1150,6 +1109,62 @@ class GeneralLayout(Layout):
                             )
                             for label, component_id, cache_key in OPTUNA_METADATA_FIELDS
                         ],
+                    ]
+                ),
+                className="general-management-card mt-2",
+            ),
+            dbc.Card(
+                dbc.CardBody(
+                    [
+                        html.H2(
+                            "Objective Labels (Set labels to abbreviate your technical objective names)",
+                            className="general-card-title mb-3",
+                        ),
+                        dbc.Row(
+                            [
+                                dbc.Col(
+                                    [
+                                        dbc.Label(
+                                            "Objective Label",
+                                            html_for="general-objective-label-text",
+                                            className="visually-hidden",
+                                        ),
+                                        dbc.Input(
+                                            id="general-objective-label-text",
+                                            placeholder="Objective Label",
+                                            plaintext=True,
+                                            className="general-objective-label-input",
+                                        ),
+                                    ],
+                                    xs=4,
+                                    md=3,
+                                ),
+                                dbc.Col(
+                                    [
+                                        dbc.Label(
+                                            "Objective",
+                                            html_for="general-objective-label-metric",
+                                            className="visually-hidden",
+                                        ),
+                                        dcc.Dropdown(
+                                            id="general-objective-label-metric",
+                                            placeholder="Choose an objective",
+                                        ),
+                                    ],
+                                    xs=8,
+                                    md=9,
+                                ),
+                            ],
+                            className="align-items-center gx-3 gy-0 mb-2",
+                        ),
+                        html.Div(
+                            "Leave the field or press Enter to save. An empty label restores "
+                            "the original name.",
+                            className="small text-muted",
+                        ),
+                        html.Div(
+                            id="general-objective-label-status", role="status", className="small"
+                        ),
                     ]
                 ),
                 className="general-management-card mt-2",

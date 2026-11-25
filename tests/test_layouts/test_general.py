@@ -30,12 +30,15 @@ def _walk_components(component):
             yield from _walk_components(child)
 
 
-def test_objective_labels_use_main_objective_choices_and_persist(monkeypatch, tmp_path):
+@pytest.mark.parametrize("event", ["n_submit", "n_blur"])
+def test_objective_labels_use_main_objective_choices_and_persist(monkeypatch, tmp_path, event):
     callbacks = {}
+    callback_dependencies = {}
 
-    def callback(*_args, **_kwargs):
+    def callback(*dependencies, **_kwargs):
         def register(function):
             callbacks[function.__name__] = function
+            callback_dependencies[function.__name__] = dependencies
             return function
 
         return register
@@ -62,22 +65,38 @@ def test_objective_labels_use_main_objective_choices_and_persist(monkeypatch, tm
 
     layout = object.__new__(general.GeneralLayout)
     layout._callback_objective_labels()
+    label_input = next(
+        component
+        for card in layout()
+        for component in _walk_components(card)
+        if getattr(component, "id", None) == "general-objective-label-text"
+    )
+    assert label_input.plaintext is True
+    assert label_input.placeholder == "Objective Label"
+    assert general.Input(label_input.id, event) in callback_dependencies[
+        "save_objective_label"
+    ]
     assert {option["value"] for option in callbacks["objective_label_options"](["selected"])} == {
         "Loss",
         name,
     }
-    labels, _ = callbacks["save_objective_label"](1, name, " AP ")
+    submit, blur = (1, 0) if event == "n_submit" else (0, 1)
+    labels, _ = callbacks["save_objective_label"](submit, blur, name, " AP ")
     assert labels == {name: "AP"}
     assert Cache(tmp_path / "meta.json").get("objective_labels") == labels
-    assert callbacks["load_objective_label"](name) == ("AP", False)
+    assert callbacks["load_objective_label"](name, labels) == "AP"
     assert main_objective_options(run)[1] == {"label": "AP", "value": f"user_attr:{name}"}
     assert resolve_main_objective_id(run, f"user_attr:{name}") == 1
     assert run.get_objectives()[1].name == name
 
-    labels, _ = callbacks["save_objective_label"](2, name, "")
+    labels, _ = callbacks["save_objective_label"](submit * 2, blur * 2, name, "")
     assert labels == {}
     assert Cache(tmp_path / "meta.json").get("objective_labels") == {}
+    assert callbacks["load_objective_label"](name, labels) == ""
     assert main_objective_options(run)[1]["label"] == name
+
+    with pytest.raises(PreventUpdate):
+        callbacks["save_objective_label"](submit * 2, blur * 2 + 1, name, "")
 
 
 def test_optuna_discovery_keeps_full_study_names(monkeypatch, tmp_path):
