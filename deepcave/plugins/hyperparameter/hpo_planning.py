@@ -101,6 +101,7 @@ from deepcave.plugins.hyperparameter.search_space_state import (
 )
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
     NONBREAKING_RANGE_SEPARATOR,
     analysis_toolbar_item,
@@ -2770,8 +2771,8 @@ class HPOPlanning(DynamicPlugin):
             "objective_id": {
                 "options": get_select_options(
                     [
-                        *[objective.name for objective in objectives],
-                        *user_attr_names,
+                        *[objective_display_name(objective.name) for objective in objectives],
+                        *[objective_display_name(name) for name in user_attr_names],
                     ],
                     [*objective_ids, *user_attr_values],
                 ),
@@ -2908,7 +2909,7 @@ class HPOPlanning(DynamicPlugin):
             "trials": outputs["trials"],
             "total_trials": outputs.get("total_trials", len(outputs["trials"])),
             "spread_attributes": outputs.get("spread_attributes", []),
-            "objective_name": outputs["objective_name"],
+            "objective_name": objective_display_name(outputs["objective_name"]),
             "optimize": outputs["optimize"],
         }
         return [

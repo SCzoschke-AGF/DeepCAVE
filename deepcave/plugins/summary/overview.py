@@ -44,6 +44,7 @@ from dash import html
 from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.runs.group import Group
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.layout import create_table
 from deepcave.utils.util import get_latest_change
 
@@ -75,8 +76,8 @@ def _objective_name(name: str) -> str:
     match = re.fullmatch(r"(?:user_attr[:/])?precision_at_recall(\d+)(?:_(mean|std))?", name)
     if match:
         suffix = f" ({match[2]})" if match[2] else ""
-        return f"Precision @ Recall {match[1]}%{suffix}"
-    return name
+        return objective_display_name(name, f"Precision @ Recall {match[1]}%{suffix}")
+    return objective_display_name(name)
 
 
 def _table(data: Dict[str, List[Any]], modifier: str = "") -> html.Div:
@@ -302,7 +303,11 @@ class Overview(DynamicPlugin):
                 "Best Objective",
                 best_values[0] if best_values else "Unavailable",
                 "trophy",
-                title=run.get_objectives()[0].name if best_values else "No objectives available",
+                title=(
+                    objective_display_name(run.get_objectives()[0].name)
+                    if best_values
+                    else "No objectives available"
+                ),
             ),
             _kpi("Total Trials", f"{len_trials:,}", "clipboard-list"),
             _kpi(

@@ -303,7 +303,6 @@ class Plugin(Layout, ABC):
         Following callbacks are registered:
         - If inputs changes, the changes are pasted back. This is in particular
         interest if input dependencies are used.
-        - Raw data dialog to display raw data.
         - Callback to be redirected to the config if clicked on it.
 
         Raises
@@ -451,27 +450,6 @@ class Plugin(Layout, ABC):
                     None if event_updates and ctx.triggered_id == component_id else no_update
                     for _, component_id, _ in self.input_update_inputs
                 ]
-
-        # Register modal for raw data here
-        @app.callback(  # type: ignore
-            [
-                Output(self.get_internal_id("raw_data"), "is_open"),
-                Output(self.get_internal_id("raw_data_content"), "value"),
-            ],
-            Input(self.get_internal_id("show_raw_data"), "n_clicks"),
-            State(self.get_internal_id("raw_data"), "is_open"),
-        )
-        def toggle_raw_data_modal(n: Optional[int], is_open: bool) -> Tuple[bool, str]:
-            """Toggle the raw data modal."""
-            code = ""
-            if n:
-                if (out := self.raw_outputs) is not None:
-                    # Make list
-                    code = str(out)
-
-                return not is_open, code
-
-            return is_open, code
 
         # Register modal for help here
         @app.callback(  # type: ignore
@@ -1018,49 +996,6 @@ class Plugin(Layout, ABC):
                     style={},
                 )
             ]
-
-        modal = html.Div(
-            [
-                dbc.Button(
-                    "Raw Data",
-                    id=self.get_internal_id("show_raw_data"),
-                    className="mt-3",
-                    n_clicks=0,
-                ),
-                dbc.Modal(
-                    [
-                        dbc.ModalHeader(
-                            [
-                                dbc.ModalTitle("Raw Data"),
-                                dcc.Clipboard(
-                                    target_id=self.get_internal_id("raw_data_content"),
-                                    style={
-                                        "fontSize": 20,
-                                        "marginLeft": "0.5rem",
-                                    },
-                                ),
-                            ]
-                        ),
-                        dbc.ModalBody(
-                            [
-                                dbc.Textarea(
-                                    id=self.get_internal_id("raw_data_content"),
-                                    placeholder="",
-                                    readonly=True,
-                                    rows=20,
-                                ),
-                            ]
-                        ),
-                    ],
-                    id=self.get_internal_id("raw_data"),
-                    size="lg",
-                    scrollable=True,
-                    is_open=False,
-                ),
-            ]
-        )
-
-        components += [modal]
 
         return components
 

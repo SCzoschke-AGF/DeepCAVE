@@ -954,7 +954,7 @@ def test_univariate_switches_all_continuous_plots_without_queuing(callbacks, run
     assert isinstance(group, html.Section)
     assert group.children[0].children == "Continuous (2)"
     for row in group.children[1].children:
-        graph = row.children[0].children[1]
+        graph = row.children[1]
         assert graph.figure.data[0].line.shape == "hv"
         assert [trace.name for trace in graph.figure.data] == [
             "Observed ECDF",
@@ -974,7 +974,7 @@ def test_univariate_resets_ecdf_when_switching_to_a_categorical_run(callbacks, r
     content, options, mode = callback({"run_id": run.id}, "ecdf", "type", "name", False)
     assert mode == "distribution" and options[1]["disabled"] is True
     assert (
-        content.children[0].children[1].children[0].children[0].children[1].figure.data[0].type
+        content.children[0].children[1].children[0].children[1].figure.data[0].type
         == "bar"
     )
     assert not queue.calls
@@ -989,30 +989,18 @@ def test_univariate_integer_only_run_keeps_ecdf_enabled(callbacks, run):
     content, options, mode = callback({"run_id": run.id}, "ecdf", "type", "ks", False)
     assert mode == "ecdf" and options[1]["disabled"] is False
     row = content.children[0].children[1].children[0]
-    preview = row.children[0].children[1]
+    preview = row.children[1]
     assert preview.figure.layout.xaxis.type == "linear"
     observed, expected = preview.figure.data
     assert observed.line.shape == expected.line.shape == "hv"
     assert list(expected.x) == [13, 13, 14, 15, 16, 17]
     assert list(expected.y) == pytest.approx([0, 0.2, 0.4, 0.6, 0.8, 1])
     assert list(observed.y) == pytest.approx([0, 0.5, 0.5, 0.5, 0.5, 1])
-    summary_metrics = row.children[0].children[2].children
+    summary_metrics = row.children[2].children
     assert [metric.children[0].children for metric in summary_metrics] == ["Values", "KS"]
     assert summary_metrics[1].children[1].children == "0.3"
-    detail = row.children[1].children
-    graph = detail.children[0].children[1].children
-    assert graph.figure.layout.xaxis.title.text == "Value"
-    assert graph.figure.data[0].line.shape == graph.figure.data[1].line.shape == "hv"
-    assert list(graph.figure.data[1].x) == list(expected.x)
-    metrics = detail.children[0].children[0].children
-    visited = next(metric for metric in metrics if metric.children[0].children == "Values visited")
-    assert visited.children[1].children == "2 / 5"
-    assert all(metric.children[0].children != "Bins occupied" for metric in metrics)
-    assert all(metric.children[0].children != "Largest gap" for metric in metrics)
-    assert all(metric.children[0].children != "Edge gaps" for metric in metrics)
-    ks = next(metric for metric in metrics if metric.children[0].children == "KS distance")
-    assert ks.children[1].children == "0.3"
-    assert ks.children[2].children == "Descriptive; no p-value"
+    assert isinstance(row, html.Div)
+    assert len(row.children) == 3
     assert not queue.calls
 
 
@@ -1038,20 +1026,23 @@ def test_univariate_mixed_types_keep_groups_visible_and_discrete_distributions(r
         "Categorical (1)",
     ]
     assert all(isinstance(group, html.Section) for group in content.children)
+    for group in content.children:
+        row = group.children[1].children[0]
+        assert isinstance(row, html.Div)
+        assert len(row.children) == 3
+        assert not any(isinstance(child, (html.Details, html.Summary)) for child in row.children)
     for group in content.children[1:]:
         row = group.children[1].children[0]
-        assert isinstance(row, html.Details)
-        summary = row.children[0]
         integer = group.children[0].children.startswith("Integer")
-        assert summary.children[1].figure.data[0].type == ("scatter" if integer else "bar")
-        metrics = summary.children[2].children
+        assert row.children[1].figure.data[0].type == ("scatter" if integer else "bar")
+        metrics = row.children[2].children
         assert metrics[-1].children[1].children == ("0" if integer else "—")
         assert [metric.children[0].children for metric in metrics] == (
             ["Values", "KS"] if integer else ["Values", "Largest gap", "KS"]
         )
         assert metrics[0].children[1].children == "2 / 2"
-    continuous = content.children[0].children[1].children[0].children[0].children[1]
-    metrics = content.children[0].children[1].children[0].children[0].children[2].children
+    continuous = content.children[0].children[1].children[0].children[1]
+    metrics = content.children[0].children[1].children[0].children[2].children
     assert [metric.children[0].children for metric in metrics] == ["Bins", "Largest gap", "KS"]
     assert continuous.figure.layout.xaxis.range == (0, 1)
     assert continuous.figure.layout.xaxis.ticktext is None
@@ -1150,7 +1141,7 @@ def test_univariate_sorting_filtering_and_empty_results(run):
     for sort_by in ("max_gap", "coverage", "ks"):
         content = views._univariate_rows(rows, "distribution", "none", sort_by, False)
         items = content.children[0].children[1].children
-        assert [item.children[0].children[0].children[0].children for item in items] == ["y", "x"]
+        assert [item.children[0].children[0].children for item in items] == ["y", "x"]
     filtered = views._univariate_rows(rows, "distribution", "none", "name", True)
     assert len(filtered.children[0].children[1].children) == 1
     empty = views._univariate_rows(rows[:1], "distribution", "type", "name", True)
@@ -2393,17 +2384,18 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
 
     visit(layout)
     assert len(ids) == len(set(ids))
-    assert sum(label == "Run analysis" for label in labels) == len(suite.UI_ANALYSES) - 1
+    visible_analyses = set(suite.UI_ANALYSES) - {"radius", "growth", "growth_baseline"}
+    assert sum(label == "Run analysis" for label in labels) == len(visible_analyses) - 1
     assert not any("update-button" in name for name in ids)
     tabs = next(c for c in components if getattr(c, "id", None) == suite._id("tabs"))
     assert [tab.label for tab in tabs.children] == [
-        "Overview",
         "Univariate",
         "Pairwise",
         "Global",
-        "Growth",
     ]
-    assert tabs.active_tab == "overview"
+    assert tabs.active_tab == "univariate"
+    assert suite._id("overview") not in ids
+    assert suite._id("definition") not in ids
     assert suite._id("combinatorial-run") not in ids
     assert suite._id("combinatorial_baseline-run") in tab_ids["global"]
     refresh = next(
@@ -2455,7 +2447,8 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         for name in ("radius-run", "radius-summary", "radius-section", "regions", "region-detail")
     }
     assert radius_ids.isdisjoint(tab_ids["global"])
-    assert radius_ids <= tab_ids["growth"]
+    assert radius_ids.isdisjoint(ids)
+    assert suite._id("growth-graph") not in ids
     removed_ids = {
         suite._id(name)
         for name in (
@@ -2550,7 +2543,7 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     assert [option["value"] for option in elite_proportion.options] == [0.2, 0.1, 0.05, 0.02, 0.01]
     settings = next(c for c in components if getattr(c, "id", None) == suite._id("settings"))
     assert settings.is_open is False
-    assert all(suite._id(f"{analysis}-cancel") in ids for analysis in suite.UI_ANALYSES)
+    assert all(suite._id(f"{analysis}-cancel") in ids for analysis in visible_analyses)
     assert "Coverage status" not in labels
     assert suite._id("coverage-status") not in ids
     assert len(app.callback_map) == 32
@@ -2637,7 +2630,7 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
         return response.get_json()["response"]
 
     automatic = post(
-        suite._id("overview"),
+        suite._id("context"),
         {
             ("global-run-selector", "value"): run.id,
             (suite._id("tick"), "n_intervals"): 0,

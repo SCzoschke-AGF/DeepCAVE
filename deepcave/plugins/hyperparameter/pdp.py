@@ -43,6 +43,7 @@ from deepcave import config
 from deepcave.evaluators.epm.random_forest_surrogate import RandomForestSurrogate
 from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import Status
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.layout import get_checklist_options, get_select_options, help_button
 from deepcave.utils.styled_plotty import get_color, get_hyperparameter_ticks, save_image
 
@@ -189,7 +190,7 @@ class PartialDependencies(StaticPlugin):
         Dict[str, Any]
             Dictionary with the changes.
         """
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_options = get_select_options(objective_names, objective_ids)
 
@@ -373,7 +374,7 @@ class PartialDependencies(StaticPlugin):
             hp2 = run.configspace[hp2_name]
 
         objective = run.get_objective(inputs["objective_id"])
-        objective_name = objective.name
+        objective_name = objective_display_name(objective.name)
 
         # Parse outputs
         x = np.asarray(outputs["x"])

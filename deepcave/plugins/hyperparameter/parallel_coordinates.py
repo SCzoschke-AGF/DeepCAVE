@@ -38,6 +38,7 @@ from deepcave import config
 from deepcave.constants import VALUE_RANGE
 from deepcave.evaluators.fanova import fANOVA
 from deepcave.plugins.static import StaticPlugin
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.compression import deserialize, serialize
 from deepcave.utils.layout import get_checklist_options, get_select_options, help_button
 from deepcave.utils.logs import get_logger
@@ -211,7 +212,7 @@ class ParallelCoordinates(StaticPlugin):
             The dictionary with the changes.
         """
         # Prepare objectives
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_options = get_select_options(objective_names, objective_ids)
         objective_value = inputs["objective_id"]["value"]
@@ -421,7 +422,7 @@ class ParallelCoordinates(StaticPlugin):
             line = dict()
         else:
             data[objective_name]["values"] = objective_values
-            data[objective_name]["label"] = objective_name
+            data[objective_name]["label"] = objective_display_name(objective_name)
             line = dict(
                 color=data[objective_name]["values"],
                 showscale=True,

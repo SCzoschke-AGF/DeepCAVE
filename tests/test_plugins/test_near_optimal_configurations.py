@@ -95,12 +95,21 @@ def _payload():
     }
 
 
-def test_plugin_and_footprint_are_registered_together():
+def test_configuration_analysis_navigation_order():
+    assert list(config.PLUGINS) == [
+        "Summary",
+        "Hyperparameter Analysis",
+        "Configuration Analyses",
+        "Objective Analysis",
+    ]
+    assert all(plugin.id != "pdp" for plugin in config.PLUGINS["Hyperparameter Analysis"])
     plugin_ids = [plugin.id for plugin in config.PLUGINS["Configuration Analyses"]]
     assert plugin_ids == [
-        "footprint",
+        "search_space_coverage",
         "near_optimal_configurations",
-        "configuration_neighborhood",
+        "parameter_dependencies",
+        "sensitivity_analysis",
+        "select_candidates",
     ]
 
 

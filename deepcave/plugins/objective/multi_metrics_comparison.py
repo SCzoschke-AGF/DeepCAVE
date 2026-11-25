@@ -36,6 +36,7 @@ from deepcave.utils.analysis_layout import (
 from deepcave.utils.global_objective import (
     is_user_attr_objective,
     main_objective_options,
+    objective_display_name,
     resolve_main_objective_id,
 )
 from deepcave.utils.styled_plotty import get_hyperparameter_ticks, save_image
@@ -86,7 +87,7 @@ def _metric_name(run: AbstractRun, metric: Any) -> str:
         return str(metric).split(":", 1)[1]
     objective_id = resolve_main_objective_id(run, metric)
     objective = run.get_objective(objective_id) if objective_id is not None else None
-    return objective.name if objective is not None else "Metric"
+    return objective_display_name(objective.name) if objective is not None else "Metric"
 
 
 def _trial_rows(run: AbstractRun, x_metric: Any, y_metric: Any) -> List[Dict[str, Any]]:

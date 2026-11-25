@@ -619,12 +619,6 @@ def _univariate_rows(
         items = []
         for row in members:
             discrete = row["cardinality"] is not None
-            distribution = row["distribution"].removesuffix("Float").removesuffix("Integer")
-            definition = (
-                _definition_range(row["lower"], row["upper"])
-                if row["lower"] is not None
-                else ", ".join(map(str, row["choices"]))
-            )
             metrics = [
                 _metric(
                     "Values" if discrete else "Bins",
@@ -642,30 +636,16 @@ def _univariate_rows(
                 _metric("KS", _number(row["ks"]) if row["ks"] is not None else "—"),
             ]
             items.append(
-                html.Details(
+                html.Div(
                     [
-                        html.Summary(
+                        html.Div(
                             [
-                                html.Div(
-                                    [
-                                        html.Strong(row["name"]),
-                                        html.Small(row["type"].title()),
-                                        html.Small(distribution),
-                                        html.Small(definition),
-                                    ],
-                                    className="coverage-univariate-name",
-                                ),
-                                _univariate_preview(row, mode),
-                                html.Div(metrics, className="coverage-univariate-metrics"),
-                                html.Span(
-                                    "›",
-                                    className="coverage-univariate-chevron",
-                                    **{"aria-hidden": "true"},
-                                ),
+                                html.Strong(row["name"]),
                             ],
-                            title=f"Show details for {row['name']}",
+                            className="coverage-univariate-name",
                         ),
-                        html.Div(_univariate(row, mode), className="coverage-univariate-detail"),
+                        _univariate_preview(row, mode),
+                        html.Div(metrics, className="coverage-univariate-metrics"),
                     ],
                     className="coverage-univariate-row",
                 )

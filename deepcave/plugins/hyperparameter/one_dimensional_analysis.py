@@ -41,6 +41,7 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
 )
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
     add_colorbar_label,
     analysis_graph,
@@ -116,6 +117,7 @@ def _trial_figure_cache_key(
     run: AbstractRun,
     objective_id: Any,
     hyperparameter_name: str,
+    objective_label: str = "",
 ) -> Any:
     """Return a data-aware key, or ``None`` for incomplete test doubles."""
     try:
@@ -126,6 +128,7 @@ def _trial_figure_cache_key(
             len(run.history),
             objective_id,
             hyperparameter_name,
+            objective_label,
         )
     except (AttributeError, RuntimeError):
         return None
@@ -136,9 +139,10 @@ def _cached_trials_figure(
     objective_id: Any,
     hyperparameter_name: str,
     build: Callable[[], go.Figure],
+    objective_label: str = "",
 ) -> go.Figure:
     """Reuse immutable serialized scatter bases across elite-only updates."""
-    key = _trial_figure_cache_key(run, objective_id, hyperparameter_name)
+    key = _trial_figure_cache_key(run, objective_id, hyperparameter_name, objective_label)
     if key is None:
         return build()
     with _TRIAL_FIGURE_CACHE_LOCK:
@@ -760,7 +764,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
         return {
             "objective_id": {
                 "options": get_select_options(
-                    [objective.name for objective in objectives],
+                    [objective_display_name(objective.name) for objective in objectives],
                     objective_ids,
                 ),
                 "value": objective_value,
@@ -870,6 +874,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
         summary = pd.DataFrame(outputs["summary"])
         tail_percent = int(round(100 * outputs["tail_quantile"]))
         elite_percent = 100 * float(inputs["elite_proportion"])
+        label = objective_display_name(objective.name)
 
         trials_figure = _cached_trials_figure(
             run,
@@ -879,9 +884,10 @@ class OneDimensionalAnalysis(DynamicPlugin):
                 trials,
                 hyperparameter,
                 hyperparameter_name,
-                objective.name,
+                label,
                 get_color(list(run.configspace.keys()).index(hyperparameter_name)),
             ),
+            objective_label=label,
         )
         _add_performance_summary(
             trials_figure,
@@ -896,7 +902,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
             trials,
             hyperparameter,
             hyperparameter_name,
-            objective.name,
+            label,
             objective.optimize,
             elite_percent,
             max(2, int(outputs["elite_count"])),

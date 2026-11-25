@@ -61,9 +61,9 @@ def _component_by_id(component, component_id):
     )
 
 
-def test_plugin_is_registered_for_configuration_analyses():
+def test_plugin_is_not_registered_in_ui():
     plugin_ids = [plugin.id for plugin in config.PLUGINS["Configuration Analyses"]]
-    assert "configuration_neighborhood" in plugin_ids
+    assert "configuration_neighborhood" not in plugin_ids
 
 
 def test_both_views_and_separate_state_stores_stay_mounted():

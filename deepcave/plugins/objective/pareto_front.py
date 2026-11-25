@@ -35,6 +35,7 @@ from deepcave import config, notification
 from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.runs import AbstractRun, Status, check_equality
 from deepcave.runs.exceptions import NotMergeableError, RunInequality
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.layout import get_select_options, help_button
 from deepcave.utils.styled_plotty import (
     get_color,
@@ -108,7 +109,7 @@ class ParetoFront(DynamicPlugin):
         objective_options = []
         budget_options = []
         for run in runs:
-            objective_names = run.get_objective_names()
+            objective_names = objective_display_names(run)
             objective_ids = run.get_objective_ids()
             objective_options.append(get_select_options(objective_names, objective_ids))
 
@@ -526,8 +527,8 @@ class ParetoFront(DynamicPlugin):
 
         if len(traces) > 0:
             layout = go.Layout(
-                xaxis=dict(title=objective_1.name),
-                yaxis=dict(title=objective_2.name),
+                xaxis=dict(title=objective_display_name(objective_1.name)),
+                yaxis=dict(title=objective_display_name(objective_2.name)),
                 margin=config.FIGURE_MARGIN,
                 font=dict(size=config.FIGURE_FONT_SIZE),
             )

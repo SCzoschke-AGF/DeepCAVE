@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from dash import dcc, no_update
 
 import deepcave
+from deepcave.runs.objective import Objective
 from deepcave.utils.cache import Cache
 from deepcave.utils.sampling import SAMPLING_METHODS_CACHE_KEY, method_token
 
@@ -80,6 +81,16 @@ def test_global_run_selector_survives_page_navigation(monkeypatch):
     assert selector.value == "run-b"
     assert selector.persistence is True
     assert selector.persistence_type == "local"
+    load_links = [
+        component
+        for component in components
+        if getattr(component, "id", None)
+        == {"type": "navigation-link", "plugin": "all_runs_overview"}
+    ]
+    assert len(load_links) == 1
+    assert load_links[0].children[1] == "Load Runs"
+    assert load_links[0].href == "/plugins/all_runs_overview"
+    assert components.index(load_links[0]) < components.index(selector)
     assert not any(
         getattr(component, "id", None) == "general-navigation-link"
         for component in components
@@ -122,6 +133,35 @@ def test_global_objective_controls_are_available_without_a_runtime(monkeypatch):
     )
 
 
+def test_main_objective_uses_study_metric_for_legacy_optuna_run(monkeypatch):
+    monkeypatch.setattr(deepcave, "app", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(deepcave, "queue", SimpleNamespace(), raising=False)
+    sidebar = importlib.import_module("deepcave.layouts.sidebar").SidebarLayout
+    names = ["Objective0", "accuracy", "Time"]
+    meta = {
+        "user_attr_objectives": {"accuracy": 1},
+        "optuna_user_attrs": {"objective_metric": "cv_average_precision_mean"},
+    }
+    run = SimpleNamespace(
+        prefix="Optuna",
+        meta=meta,
+        get_meta=lambda: meta,
+        get_objective_names=lambda: names,
+        get_objectives=lambda: [Objective(name) for name in names],
+    )
+    monkeypatch.setattr(deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False)
+    monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
+
+    assert sidebar._get_global_objective_options("old-run") == [
+        {"label": "cv_average_precision_mean", "value": "objective:0"},
+        {"label": "accuracy", "value": "user_attr:accuracy"},
+    ]
+    names[0] = "Optuna metric name"
+    assert sidebar._get_global_objective_options("old-run")[0]["label"] == "Optuna metric name"
+    names[:] = ["Objective0", "accuracy", "Objective1", "Time"]
+    assert sidebar._get_global_objective_options("old-run")[0]["label"] == "Objective0"
+
+
 def test_main_objective_options_are_not_refreshed_by_the_periodic_timer(monkeypatch):
     callbacks = []
 
@@ -161,7 +201,8 @@ def test_main_objective_options_are_not_refreshed_by_the_periodic_timer(monkeypa
         if dependency.__class__.__name__ == "Input"
     ]
     assert [(item.component_id, item.component_property) for item in inputs] == [
-        ("global-run-selector", "value")
+        ("global-run-selector", "value"),
+        ("global-objective-labels", "data"),
     ]
 
 

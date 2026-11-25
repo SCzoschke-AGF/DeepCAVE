@@ -5,8 +5,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import json
 import math
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 from datetime import datetime
+from html import escape
 from numbers import Real
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,13 +22,27 @@ from dash.exceptions import PreventUpdate
 from deepcave import interactive
 from deepcave.layouts.optuna_metadata import study_metadata_url
 from deepcave.plugins import Plugin
+from deepcave.plugins.summary.study_lineage import lineage_layout, register_lineage_callbacks
 from deepcave.runs import AbstractRun
+from deepcave.runs.converters.optuna import optuna_objective_names
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
 from deepcave.runs.trial import Trial
+from deepcave.utils.global_objective import OBJECTIVE_LABELS_STORE_ID, objective_labels
 from deepcave.utils.optuna import (
     get_optuna_snapshot_path,
     resolve_optuna_database,
+)
+from deepcave.utils.study_lineage import (
+    LINEAGE_FILENAME,
+    imported_study_reference,
+    read_lineages,
+    same_study,
+    snapshot_study_card,
+    study_key,
+    study_model_family,
+    study_reference,
+    topological_rows,
 )
 
 STATISTICS = {
@@ -45,6 +61,7 @@ BASE_COLUMNS = [
     {"id": "duration", "name": "Total Trial Duration (s)", "type": "numeric"},
 ]
 DEFAULT_COLUMNS = ["successful", json.dumps([json.dumps(["objective", "Objective0"]), "max"])]
+COLUMNS_CACHE_KEY = "all_runs_columns"
 CELL_SELECTION_STYLES = [
     {
         "if": {"state": state},
@@ -158,21 +175,27 @@ def _load_optuna_overviews(database: Path, working_directory: Path) -> List[Optu
                 "SELECT study_id, value_json FROM study_system_attributes WHERE key = 'study:metric_names'"
             )
         }
-        for study_id, index, direction in connection.execute(
-            "SELECT study_id, objective, direction FROM study_directions ORDER BY study_id, objective"
-        ):
-            studies[study_id].objectives.append(
-                Objective(
-                    names[study_id][index] if study_id in names else f"Objective{index}",
-                    optimize="lower" if direction == "MINIMIZE" else "upper",
-                )
-            )
-        for study in studies.values():
-            study.objectives.append(Objective("Time"))
         for study_id, key, value in connection.execute(
             "SELECT study_id, key, value_json FROM study_user_attributes"
         ):
             studies[study_id].study_attributes[key] = json.loads(value)
+        directions = defaultdict(list)
+        for study_id, direction in connection.execute(
+            "SELECT study_id, direction FROM study_directions ORDER BY study_id, objective"
+        ):
+            directions[study_id].append(direction)
+        for study_id, study in studies.items():
+            study_directions = directions[study_id]
+            objective_names = optuna_objective_names(
+                len(study_directions),
+                names.get(study_id),
+                study.study_attributes.get("objective_metric"),
+            )
+            study.objectives.extend(
+                Objective(name, optimize="lower" if direction == "MINIMIZE" else "upper")
+                for name, direction in zip(objective_names, study_directions)
+            )
+            study.objectives.append(Objective("Time"))
         for study_id, count, duration, start in connection.execute(
             "SELECT study_id, SUM(CASE WHEN state = 'COMPLETE' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN state = 'COMPLETE' THEN trial_duration(datetime_start, datetime_complete) END), "
@@ -220,6 +243,23 @@ def summarize_runs(
             "study_name": getattr(run, "study_name", None),
             "start_datetime": getattr(run, "start_datetime", None),
         }
+        if isinstance(run, OptunaStudyOverview) and run.database and run.study_name is not None:
+            row["lineage_study"] = study_reference(str(run.database), run.study_name, run.study_id)
+        elif reference := imported_study_reference(run):
+            row["lineage_study"] = reference
+            row["lineage_card"] = snapshot_study_card(run, successful)
+        elif run.path:
+            row["lineage_study"] = {
+                **study_reference(str(run.path), run.name, None),
+                "optimizer": run.prefix,
+            }
+            row["lineage_card"] = {
+                "successful": len(successful),
+                "best": [],
+                "sampling": [run.prefix],
+                "objectives": [objective.name for objective in run.get_objectives()],
+                "model_family": study_model_family(run.get_meta()),
+            }
         durations = [
             trial.end_time - trial.start_time
             for trial in successful
@@ -248,7 +288,7 @@ def summarize_runs(
         values: Dict[str, List[float]] = {}
         promoted = run.get_meta().get("user_attr_objectives", {})
         for index, objective in enumerate(run.get_objectives()):
-            source = "user_attr" if objective.name in promoted else "objective"
+            source = "user_attr" if promoted.get(objective.name) == index else "objective"
             metric = json.dumps([source, objective.name])
             metrics[metric] = (
                 f"{objective.name} ({'user attribute' if source == 'user_attr' else 'objective'})"
@@ -404,12 +444,27 @@ def _database_revision(database_value: Optional[str], handler: Any) -> Optional[
     return revision
 
 
+def _column_display_name(column: Dict, labels: Dict[str, str]) -> str:
+    """Resolve metric labels without changing the saved statistic column IDs."""
+    key = column["id"]
+    if not labels or column["type"] != "numeric" or not key.startswith("["):
+        return column["name"]
+    metric, statistic = json.loads(key)
+    source, name = json.loads(metric)
+    if name not in labels:
+        return column["name"]
+    source_label = "user attribute" if source == "user_attr" else "objective"
+    return f"{labels[name]} ({source_label}) · {statistic}"
+
+
 def table_view(data: Optional[Dict[str, Any]], selected: Optional[List[str]]) -> Tuple[List, List]:
     """Project cached summary rows onto the selected columns without loading runs again."""
     data = data or {"rows": [], "columns": BASE_COLUMNS}
     available = {column["id"]: column for column in data["columns"]}
     columns = [dict(available[key]) for key in ["run"] + (selected or []) if key in available]
+    labels = objective_labels()
     for column in columns:
+        column["name"] = _column_display_name(column, labels)
         column["deletable"] = column["id"] != "run"
         if column["type"] == "numeric":
             column["format"] = (
@@ -458,9 +513,92 @@ def group_filter_rows(
     return [row for row in rows if row["id"] in selected_ids]
 
 
+def group_lineage_rows(
+    rows: List[Dict], lineages: Dict, expanded: List[str], sort_by: List[Dict]
+) -> List[Dict]:
+    """Show available endpoints and put each expanded endpoint's ancestors beneath it."""
+    by_study = defaultdict(list)
+    for row in rows:
+        if study := row.get("lineage_study"):
+            by_study[study_key(study)].append(row)
+
+    endpoints = {}
+    grouped_ids = set()
+    for lineage in lineages.values():
+        nodes, edges = lineage["nodes"], lineage["edges"]
+        parents = defaultdict(list)
+        for edge in edges.values():
+            parents[edge["child"]].append(edge["parent"])
+        ordered = [key for level in topological_rows(nodes, edges) for key in level]
+        ancestors = {}
+        available = {}
+        hidden = set()
+        for key in ordered:
+            ancestors[key] = set(parents[key])
+            for parent in parents[key]:
+                ancestors[key].update(ancestors[parent])
+            available[key] = [
+                row for row in by_study[key]
+                if same_study(row["lineage_study"], nodes[key]["study"])
+            ]
+            if available[key]:
+                hidden.update(ancestors[key])
+                grouped_ids.update(row["id"] for row in available[key])
+        for key in ordered:
+            if not available[key] or key in hidden:
+                continue
+            predecessors = {
+                row["id"]: row for parent in ordered if parent in ancestors[key]
+                for row in available[parent]
+            }
+            for row in available[key]:
+                endpoints.setdefault(row["id"], {}).update(predecessors)
+
+    top_level = [row for row in rows if row["id"] not in grouped_ids or row["id"] in endpoints]
+    for sort in reversed(sort_by):
+        column = sort["column_id"]
+        present = [row for row in top_level if row.get(column) is not None]
+        missing = [row for row in top_level if row.get(column) is None]
+        present.sort(
+            key=lambda row: (isinstance(row[column], str), row[column]),
+            reverse=sort["direction"] == "desc",
+        )
+        top_level = present + missing
+
+    displayed = []
+    for row in top_level:
+        run_id = row["id"]
+        predecessors = endpoints.get(run_id)
+        if not predecessors:
+            displayed.append({**row, "lineage_expander": ""})
+            continue
+        is_expanded = run_id in expanded
+        action = "Collapse" if is_expanded else "Expand"
+        symbol = "−" if is_expanded else "+"
+        label = escape(f"{action} predecessors of {row['run']}")
+        button = (
+            f'<button type="button" class="all-runs-lineage-expander" '
+            f'data-lineage-run="{escape(run_id)}" aria-expanded="{str(is_expanded).lower()}" '
+            f'aria-label="{label}">{symbol}</button>'
+        )
+        displayed.append({**row, "lineage_expander": button})
+        if is_expanded:
+            displayed.extend(
+                {
+                    **predecessor,
+                    "id": json.dumps([run_id, predecessor_id]),
+                    "run_id": predecessor_id,
+                    "lineage_expander": '<span class="all-runs-lineage-predecessor"></span>',
+                }
+                for predecessor_id, predecessor in predecessors.items()
+            )
+    return displayed
+
+
 def column_choices(data: Optional[Dict[str, Any]], query: str, selected: List[str]) -> List[Any]:
     """Group searchable attributes and reveal statistics inside each attribute."""
     query = (query or "").strip().casefold()
+    labels = objective_labels()
     groups = []
     base = [
         {"label": column["name"], "value": column["id"]}
@@ -512,7 +650,8 @@ def column_choices(data: Optional[Dict[str, Any]], query: str, selected: List[st
             (data or {}).get("metrics", []), key=lambda item: item["label"].casefold()
         ):
             kind, name = json.loads(metric["value"])
-            if kind != source or query not in name.casefold():
+            label = labels.get(name, name)
+            if kind != source or (query not in name.casefold() and query not in label.casefold()):
                 continue
             options = [
                 {"label": statistic, "value": json.dumps([metric["value"], statistic])}
@@ -524,7 +663,7 @@ def column_choices(data: Optional[Dict[str, Any]], query: str, selected: List[st
                     [
                         html.Summary(
                             [
-                                html.Span(name, title=name),
+                                html.Span(label, title=name),
                             ]
                         ),
                         dcc.Checklist(
@@ -555,38 +694,56 @@ class AllRunsOverview(Plugin):
     """Study comparison and selection independent of the active analytical run."""
 
     id = "all_runs_overview"
-    name = "All Runs Overview"
+    name = "Load Runs"
     icon = "fas fa-table"
     requires_run = False
 
     @interactive
     def register_callbacks(self) -> None:
         """Load on demand and update visible columns using the browser's summary store."""
-        from deepcave import app, run_handler
+        from deepcave import app, c, run_handler
+
+        def lineage_cache_path() -> Path:
+            from deepcave import config
+
+            return config.CACHE_DIR / LINEAGE_FILENAME
+
+        register_lineage_callbacks(app, lineage_cache_path)
+
+        @app.callback(Output("all-runs-columns", "data"), Input("all-runs-columns", "id"))
+        def restore_columns(_: Optional[str] = None) -> List[str]:
+            selected = c.get(COLUMNS_CACHE_KEY)
+            return DEFAULT_COLUMNS if selected is None else selected
 
         @app.callback(
             Output("all-runs-all-studies", "style"),
             Output("all-runs-selected-studies", "style"),
+            Output("all-runs-study-lineage", "style"),
             Input("all-runs-tabs", "active_tab"),
         )
         def show_studies(tab: str) -> Any:
-            return (
-                {"display": "none" if tab == "selected-studies" else "block"},
-                {"display": "block" if tab == "selected-studies" else "none"},
+            return tuple(
+                {"display": "block" if tab == panel else "none"}
+                for panel in ("all-studies", "selected-studies", "study-lineage")
             )
 
         @app.callback(
             Output("all-runs-group-by", "options"),
             Output("all-runs-group-target", "options"),
             Input("all-runs-data", "data"),
+            Input(OBJECTIVE_LABELS_STORE_ID, "data"),
         )
-        def group_filter_options(data: Optional[Dict]) -> Any:
+        def group_filter_options(data: Optional[Dict], _labels: Optional[Dict] = None) -> Any:
             if not data:
                 raise PreventUpdate
             columns = (data or {}).get("columns", [])
-            groups = [{"label": column["name"], "value": column["id"]} for column in columns]
+            labels = objective_labels()
+            groups = [
+                {"label": _column_display_name(column, labels), "value": column["id"]}
+                for column in columns
+            ]
             targets = [
-                {"label": column["name"], "value": column["id"]}
+                {"label": _column_display_name(column, labels), "value": column["id"]}
                 for column in columns
                 if column["type"] == "numeric"
             ]
@@ -597,16 +754,43 @@ class AllRunsOverview(Plugin):
             Output("all-runs-group-target", "disabled"),
             Output("all-runs-group-statistic", "disabled"),
             Input("all-runs-group-enabled", "value"),
+            Input("all-runs-group-lineage", "value"),
         )
-        def toggle_group_filter(enabled: bool) -> Any:
-            return not enabled, not enabled, not enabled
+        def toggle_group_filter(enabled: bool, by_lineage: bool = False) -> Any:
+            disabled = not enabled or by_lineage
+            return disabled, disabled, disabled
+
+        @app.callback(
+            Output("all-runs-table", "sort_action"),
+            Output("all-runs-table", "page_action"),
+            Output("all-runs-group-enabled", "disabled"),
+            Input("all-runs-group-lineage", "value"),
+        )
+        def configure_lineage_grouping(by_lineage: bool) -> tuple:
+            return ("custom", "none", True) if by_lineage else ("native", "native", False)
+
+        @app.callback(
+            Output("all-runs-lineage-expanded", "data"),
+            Input("all-runs-lineage-toggle", "data"),
+            Input("all-runs-group-lineage", "value"),
+            State("all-runs-lineage-expanded", "data"),
+            prevent_initial_call=True,
+        )
+        def expand_lineage(toggle: Optional[Dict], by_lineage: bool, expanded: List[str]) -> List:
+            if not by_lineage:
+                return []
+            if ctx.triggered_id != "all-runs-lineage-toggle" or not toggle:
+                raise PreventUpdate
+            run_id = toggle["id"]
+            remaining = [key for key in expanded if key != run_id]
+            return [*remaining, run_id] if toggle["expanded"] else remaining
 
         @app.callback(
             Output("all-runs-view-count", "children"),
             Input("all-runs-table", "derived_virtual_data"),
         )
         def count_visible_runs(rows: Optional[List[Dict]]) -> str:
-            count = len(rows or [])
+            count = len({row.get("run_id", row["id"]) for row in rows or []})
             return f"{count} {'run' if count == 1 else 'runs'}"
 
         @app.callback(
@@ -617,6 +801,8 @@ class AllRunsOverview(Plugin):
             Input("all-runs-group-by", "value"),
             Input("all-runs-group-target", "value"),
             Input("all-runs-group-statistic", "value"),
+            Input("all-runs-group-lineage", "value"),
+            Input(OBJECTIVE_LABELS_STORE_ID, "data"),
         )
         def show_group_chips(
             data: Optional[Dict],
@@ -624,15 +810,24 @@ class AllRunsOverview(Plugin):
             group_by: Optional[List[str]],
             target: Optional[str],
             statistic: str,
+            by_lineage: bool = False,
+            _labels: Optional[Dict] = None,
         ) -> Any:
+            if by_lineage:
+                return {"display": "flex"}, [html.Span("Lineage", className="all-runs-group-chip")]
             if not enabled or not group_by or not target:
                 return {"display": "none"}, []
-            labels = {column["id"]: column["name"] for column in (data or {}).get("columns", [])}
+            metric_labels = objective_labels()
+            labels = {
+                column["id"]: _column_display_name(column, metric_labels)
+                for column in (data or {}).get("columns", [])
+            }
             if any(key not in labels for key in [*group_by, target]):
                 return {"display": "none"}, []
-            target_name = (
-                json.loads(json.loads(target)[0])[1] if target.startswith("[") else labels[target]
-            )
+            target_name = labels[target]
+            if target.startswith("["):
+                name = json.loads(json.loads(target)[0])[1]
+                target_name = metric_labels.get(name, name)
             chips = [html.Span(labels[key], className="all-runs-group-chip") for key in group_by]
             chips.append(
                 html.Span(
@@ -645,13 +840,14 @@ class AllRunsOverview(Plugin):
 
         @app.callback(
             Output("all-runs-group-by", "value"),
+            Output("all-runs-group-lineage", "value"),
             Input("all-runs-group-reset", "n_clicks"),
             prevent_initial_call=True,
         )
-        def reset_grouping(clicks: Optional[int]) -> List[str]:
+        def reset_grouping(clicks: Optional[int]) -> tuple:
             if not clicks:
                 raise PreventUpdate
-            return []
+            return [], False
 
         @app.callback(
             Output("all-runs-data", "data"),
@@ -682,7 +878,7 @@ class AllRunsOverview(Plugin):
                     "Choose a valid Optuna database to load studies.",
                 )
             database_value = (discovery or {}).get("database")
-            required = list(selected or [])
+            required = list(restore_columns() if selected is None else selected)
             if group_enabled:
                 required.extend(
                     key for key in [*(group_by or []), target] if key and key not in required
@@ -704,7 +900,7 @@ class AllRunsOverview(Plugin):
             return no_update if summary is current else summary, message
 
         @app.callback(
-            Output("all-runs-data", "data"),
+            Output("all-runs-data", "data", allow_duplicate=True),
             Input("all-runs-columns", "data"),
             Input("all-runs-group-enabled", "value"),
             Input("all-runs-group-by", "value"),
@@ -732,14 +928,18 @@ class AllRunsOverview(Plugin):
         @app.callback(
             Output("all-runs-table", "columns"),
             Output("all-runs-table", "data"),
-            Output("all-runs-table", "tooltip_data"),
             Input("all-runs-data", "data"),
             Input("all-runs-columns", "data"),
             Input("all-runs-group-enabled", "value"),
             Input("all-runs-group-by", "value"),
             Input("all-runs-group-target", "value"),
             Input("all-runs-group-statistic", "value"),
+            Input("all-runs-group-lineage", "value"),
+            Input("all-runs-lineage-expanded", "data"),
+            Input("all-runs-table", "sort_by"),
+            Input("lineage-change", "data"),
             State("all-runs-table", "data"),
+            Input(OBJECTIVE_LABELS_STORE_ID, "data"),
         )
         def select_columns(
             data: Optional[Dict[str, Any]],
@@ -748,11 +948,23 @@ class AllRunsOverview(Plugin):
             group_by: Optional[List[str]] = None,
             target: Optional[str] = None,
             statistic: str = "max",
+            by_lineage: bool = False,
+            expanded: Optional[List[str]] = None,
+            sort_by: Optional[List[Dict]] = None,
+            _lineage_change: Optional[Dict] = None,
             current_rows: Optional[List[Dict]] = None,
+            _labels: Optional[Dict] = None,
         ) -> Any:
             columns, rows = table_view(data, selected)
-            rows = group_filter_rows(data, enabled, group_by, target, statistic)
-            tooltips = [{"run": {"value": row["run"], "type": "text"}} for row in rows]
+            if by_lineage and rows:
+                rows = group_lineage_rows(
+                    rows, read_lineages(lineage_cache_path()), expanded or [], sort_by or []
+                )
+                columns.insert(
+                    0, {"id": "lineage_expander", "name": "", "presentation": "markdown"}
+                )
+            elif not by_lineage:
+                rows = group_filter_rows(data, enabled, group_by, target, statistic)
             if current_rows is not None and [row["id"] for row in rows] == [
                 row["id"] for row in current_rows
             ]:
@@ -766,10 +978,8 @@ class AllRunsOverview(Plugin):
                     for key in current_rows[index].keys() - row.keys():
                         del changes[index][key]
                         changed = True
-                if all(row["run"] == current["run"] for row, current in zip(rows, current_rows)):
-                    tooltips = no_update
-                return columns, changes if changed else no_update, tooltips
-            return columns, rows, tooltips
+                return columns, changes if changed else no_update
+            return columns, rows
 
         @app.callback(
             Output("all-runs-metadata-navigation", "href"),
@@ -803,42 +1013,53 @@ class AllRunsOverview(Plugin):
             Input("all-runs-data", "data"),
             Input("all-runs-column-search", "value"),
             Input("all-runs-columns-toggle", "n_clicks"),
-            State("all-runs-table", "columns"),
+            State("all-runs-columns", "data"),
+            Input(OBJECTIVE_LABELS_STORE_ID, "data"),
         )
         def render_column_choices(
             data: Optional[Dict[str, Any]],
             query: str,
             clicks: int,
-            columns: List[Dict],
+            selected: Optional[List[str]],
+            _labels: Optional[Dict] = None,
         ) -> List[Any]:
-            return column_choices(data, query, [column["id"] for column in columns or []])
+            return column_choices(data, query, restore_columns() if selected is None else selected)
 
         @app.callback(
-            Output("all-runs-columns", "data"),
+            Output("all-runs-columns", "data", allow_duplicate=True),
             Input({"type": "all-runs-column-choice", "metric": ALL}, "value"),
+            Input("all-runs-column-remove", "data"),
             State({"type": "all-runs-column-choice", "metric": ALL}, "id"),
             State({"type": "all-runs-column-choice", "metric": ALL}, "options"),
-            State("all-runs-table", "columns"),
+            State("all-runs-columns", "data"),
             prevent_initial_call=True,
         )
         def update_column_choices(
             values: List[List[str]],
+            removal: Optional[Dict],
             ids: List[Dict],
             options: List[List[Dict]],
-            columns: List[Dict],
+            selected: Optional[List[str]],
         ) -> Any:
             trigger = ctx.triggered_id
-            if not isinstance(trigger, dict):
+            if selected is None:
                 raise PreventUpdate
-            selected = [column["id"] for column in columns or [] if column["id"] != "run"]
-            index = next((i for i, item in enumerate(ids) if item == trigger), None)
-            if index is None:
+            if trigger == "all-runs-column-remove" and removal:
+                updated = [key for key in selected if key != removal["column"]]
+            elif isinstance(trigger, dict):
+                index = next((i for i, item in enumerate(ids) if item == trigger), None)
+                if index is None:
+                    raise PreventUpdate
+                visible = {option["value"] for option in options[index]}
+                chosen = values[index] or []
+                updated = [key for key in selected if key not in visible or key in chosen]
+                updated.extend(key for key in chosen if key not in updated)
+            else:
                 raise PreventUpdate
-            visible = {option["value"] for option in options[index]}
-            chosen = values[index] or []
-            updated = [key for key in selected if key not in visible or key in chosen]
-            updated.extend(key for key in chosen if key not in updated)
-            return no_update if updated == selected else updated
+            if updated == selected:
+                return no_update
+            c.set(COLUMNS_CACHE_KEY, value=updated)
+            return updated
 
     def __call__(
         self,
@@ -852,14 +1073,22 @@ class AllRunsOverview(Plugin):
             html.H1(self.name),
             *(database_controls or []),
             dcc.Location(id="all-runs-metadata-navigation", refresh=True),
-            dbc.Tabs(
+            html.Div(
                 [
-                    dbc.Tab(label="All Studies", tab_id="all-studies"),
-                    dbc.Tab(label="Selected Studies", tab_id="selected-studies"),
+                    dbc.Tabs(
+                        [
+                            dbc.Tab(label="All Studies", tab_id="all-studies"),
+                            dbc.Tab(label="Selected Studies", tab_id="selected-studies"),
+                            dbc.Tab(label="Study Lineage", tab_id="study-lineage"),
+                        ],
+                        id="all-runs-tabs",
+                        active_tab="all-studies",
+                    ),
+                    dbc.Button(
+                        "Create Lineage", id="lineage-create", size="sm", style={"display": "none"}
+                    ),
                 ],
-                id="all-runs-tabs",
-                active_tab="all-studies",
-                className="mb-3",
+                className="lineage-tab-strip mb-3",
             ),
             html.Div(
                 [
@@ -925,6 +1154,12 @@ class AllRunsOverview(Plugin):
                                     ),
                                     html.Div(
                                         [
+                                            dbc.Switch(
+                                                id="all-runs-group-lineage",
+                                                label="Group by Lineage",
+                                                value=False,
+                                                className="mb-3",
+                                            ),
                                             dbc.Row(
                                                 [
                                                     dbc.Col(
@@ -1008,7 +1243,8 @@ class AllRunsOverview(Plugin):
                                 id="all-runs-group-menu",
                                 className="all-runs-column-menu",
                             ),
-                            dcc.Store(id="all-runs-columns", data=DEFAULT_COLUMNS),
+                            dcc.Store(id="all-runs-columns"),
+                            dcc.Store(id="all-runs-column-remove"),
                         ],
                         className="all-runs-toolbar",
                     ),
@@ -1031,6 +1267,8 @@ class AllRunsOverview(Plugin):
                     html.Div(
                         [
                             dcc.Store(id="all-runs-data"),
+                            dcc.Store(id="all-runs-lineage-toggle"),
+                            dcc.Store(id="all-runs-lineage-expanded", data=[]),
                             dash_table.DataTable(
                                 id="all-runs-table",
                                 columns=columns,
@@ -1040,6 +1278,7 @@ class AllRunsOverview(Plugin):
                                 sort_action="native",
                                 sort_mode="multi",
                                 filter_action="native",
+                                markdown_options={"html": True},
                                 page_action="native",
                                 page_size=25,
                                 fill_width=False,
@@ -1085,8 +1324,15 @@ class AllRunsOverview(Plugin):
                                         "minWidth": "150px",
                                         "maxWidth": "150px",
                                     },
+                                    {
+                                        "if": {"column_id": "lineage_expander"},
+                                        "width": "32px",
+                                        "minWidth": "32px",
+                                        "maxWidth": "32px",
+                                        "padding": "4px",
+                                        "textAlign": "center",
+                                    },
                                 ],
-                                tooltip_duration=None,
                                 style_header={
                                     "fontWeight": "400",
                                     "color": "#586474",
@@ -1112,4 +1358,5 @@ class AllRunsOverview(Plugin):
                 id="all-runs-selected-studies",
                 style={"display": "none"},
             ),
+            lineage_layout(),
         ]

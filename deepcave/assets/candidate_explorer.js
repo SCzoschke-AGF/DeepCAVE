@@ -69,7 +69,7 @@
             const layout = JSON.parse(JSON.stringify(presentation.scatter.layout));
             delete layout.annotations;
             layout.uirevision = JSON.stringify([objective || null, Boolean(elites), elites ? fraction : null]);
-            layout.yaxis.title.text = rows.length ? rows[0].metric_info[objective].label : objective || "Objective";
+            layout.yaxis.title.text = data.objectives?.[objective]?.label || objective || "Objective";
             const traces = [];
             function note(message, height) {
                 layout.annotations = layout.annotations || [];

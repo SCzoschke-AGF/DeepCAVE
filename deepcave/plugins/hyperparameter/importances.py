@@ -53,6 +53,7 @@ from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import AbstractRun
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.analysis_layout import style_analysis
 from deepcave.utils.cast import optional_int
 from deepcave.utils.interaction_screening import get_cached_fanova, save_cached_fanova
@@ -601,7 +602,7 @@ class Importances(StaticPlugin):
             A dictionary with the changes.
         """
         # Prepare objectives
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_value1 = inputs["objective_id1"]["value"]
         objective_value2 = -1  # Only the main objective selected in the sidebar is used.
@@ -1251,7 +1252,7 @@ class Importances(StaticPlugin):
             The figure of the importances.
         """
         # First selected, should always be shown first
-        objective1 = run.get_objective(inputs["objective_id1"]).name
+        objective1 = objective_display_name(run.get_objective(inputs["objective_id1"]).name)
         selected_budget_ids = inputs["budget_ids"]
         n_hps = inputs["n_hps"]
 

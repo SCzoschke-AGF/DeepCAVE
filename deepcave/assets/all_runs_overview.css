@@ -24,6 +24,11 @@
     margin-right: 12px;
 }
 
+/* Dash 2.18 retries table sizing recursively when a hidden table reports "auto". */
+#studies-page-container[style*="display: none"] #all-runs-table table.cell-table {
+    width: 100%;
+}
+
 .all-runs-table-title {
     margin: 0;
     color: #182230;
@@ -74,6 +79,36 @@
 
 #all-runs-table td[data-dash-column="run"] {
     cursor: pointer;
+}
+
+#all-runs-table [data-dash-column="lineage_expander"] :is(.column-header--sort, input) {
+    display: none;
+}
+
+#all-runs-table [data-dash-column="lineage_expander"] p {
+    margin: 0;
+}
+
+#all-runs-table tr:has(.all-runs-lineage-predecessor) td[data-dash-column="run"] {
+    padding-left: 26px !important;
+}
+
+.all-runs-lineage-expander {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid #d5dce5;
+    border-radius: 4px;
+    background: #fff;
+    color: #52647b;
+    font: 600 16px/1 Arial, sans-serif;
+}
+
+.all-runs-lineage-expander:hover {
+    background: #edf4ff;
+    color: #182230;
 }
 
 #all-runs-table .all-runs-resizable-header {

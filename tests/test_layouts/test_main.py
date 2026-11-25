@@ -80,7 +80,7 @@ def test_active_analysis_is_mounted_first_and_warm_pages_are_not_remounted(monke
     )
 
     first_children, first_state = mount(
-        "/plugins/one_dimensional_analysis", 0, 0, [], 0, 0, "run-a", _state()
+        "/plugins/one_dimensional_analysis", 0, 0, [], 0, 0, {}, "run-a", _state()
     )
     assert len(first_children) == 1
     assert first_state["mounted"] == ["one_dimensional_analysis"]
@@ -88,7 +88,7 @@ def test_active_analysis_is_mounted_first_and_warm_pages_are_not_remounted(monke
     assert plugins["two_dimensional_analysis"].calls == 0
 
     second_children, second_state = mount(
-        "/plugins/two_dimensional_analysis", 0, 0, [], 0, 0, "run-a", first_state
+        "/plugins/two_dimensional_analysis", 0, 0, [], 0, 0, {}, "run-a", first_state
     )
     assert isinstance(second_children, Patch)
     assert second_state["mounted"] == [
@@ -99,11 +99,18 @@ def test_active_analysis_is_mounted_first_and_warm_pages_are_not_remounted(monke
     assert plugins["two_dimensional_analysis"].calls == 1
 
     children, state = mount(
-        "/plugins/one_dimensional_analysis", 0, 0, [], 0, 0, "run-a", second_state
+        "/plugins/one_dimensional_analysis", 0, 0, [], 0, 0, {}, "run-a", second_state
     )
     assert children is no_update
     assert state is no_update
     assert plugins["one_dimensional_analysis"].calls == 1
+
+    children, state = mount(
+        "/plugins/one_dimensional_analysis", 0, 0, [], 0, 0, {"score": "Score"}, "run-a", second_state
+    )
+    assert len(children) == 1
+    assert state["mounted"] == ["one_dimensional_analysis"]
+    assert plugins["one_dimensional_analysis"].calls == 2
 
 
 def test_coverage_mounts_without_workers_and_keeps_a_warm_page(monkeypatch):
@@ -125,10 +132,12 @@ def test_coverage_mounts_without_workers_and_keeps_a_warm_page(monkeypatch):
         for callback in fake_app.callbacks
         if callback.__name__ == "mount_persistent_analysis"
     )
-    children, state = mount("/plugins/search_space_coverage", 0, 0, [], 0, 0, run.id, _state())
+    children, state = mount(
+        "/plugins/search_space_coverage", 0, 0, [], 0, 0, {}, run.id, _state()
+    )
     assert len(children) == 1
     assert state["mounted"] == ["search_space_coverage"]
-    assert mount("/plugins/search_space_coverage", 0, 0, [], 0, 0, run.id, state) == (
+    assert mount("/plugins/search_space_coverage", 0, 0, [], 0, 0, {}, run.id, state) == (
         no_update,
         no_update,
     )
@@ -157,9 +166,9 @@ def test_sampling_filter_invalidates_warm_pages_even_with_equal_trial_counts(mon
     mount = next(
         callback for callback in app.callbacks if callback.__name__ == "mount_persistent_analysis"
     )
-    _, state = mount("/plugins/one_dimensional_analysis", 0, 0, [], 0, 0, run.id, _state())
+    _, state = mount("/plugins/one_dimensional_analysis", 0, 0, [], 0, 0, {}, run.id, _state())
     run._sampling_filter_key = "bo"
-    _, changed = mount("/plugins/one_dimensional_analysis", 1, 0, [], 0, 0, run.id, state)
+    _, changed = mount("/plugins/one_dimensional_analysis", 1, 0, [], 0, 0, {}, run.id, state)
     assert plugin.calls == 2
     assert state["data_revision"] != changed["data_revision"]
 
@@ -185,9 +194,9 @@ def test_coverage_overview_round_trip_uses_the_same_persistent_routes_in_browser
     mount = next(c for c in fake_app.callbacks if c.__name__ == "mount_persistent_analysis")
     display = next(c for c in fake_app.callbacks if c.__name__ == "display_page")
 
-    _, state = mount("/plugins/search_space_coverage", 0, 0, [], 0, 0, run.id, _state())
+    _, state = mount("/plugins/search_space_coverage", 0, 0, [], 0, 0, {}, run.id, _state())
     assert display("/plugins/run_overview", 0, run.id)[0].children == "run_overview"
-    assert mount("/plugins/search_space_coverage", 0, 0, [], 0, 0, run.id, state) == (
+    assert mount("/plugins/search_space_coverage", 0, 0, [], 0, 0, {}, run.id, state) == (
         no_update,
         no_update,
     )
@@ -259,9 +268,11 @@ def test_same_run_data_invalidation_replaces_warm_analysis_context(monkeypatch):
         if callback.__name__ == "mount_persistent_analysis"
     )
 
-    _, mounted = mount("/plugins/two_dimensional_analysis", 0, 0, [], 0, 0, "run-a", _state())
+    _, mounted = mount(
+        "/plugins/two_dimensional_analysis", 0, 0, [], 0, 0, {}, "run-a", _state()
+    )
     children, refreshed = mount(
-        "/plugins/two_dimensional_analysis", 0, 1, [], 0, 0, "run-a", mounted
+        "/plugins/two_dimensional_analysis", 0, 1, [], 0, 0, {}, "run-a", mounted
     )
 
     assert isinstance(children, list)

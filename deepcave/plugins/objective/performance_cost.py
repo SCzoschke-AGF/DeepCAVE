@@ -14,6 +14,7 @@ from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.plugins.summary.configurations import Configurations
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.analysis_layout import (
     analysis_card,
     analysis_graph,
@@ -115,7 +116,7 @@ class PerformanceCost(DynamicPlugin):
         return {
             "objective_id": {
                 "value": objective_id,
-                "options": get_select_options(run.get_objective_names(), ids),
+                "options": get_select_options(objective_display_names(run), ids),
             },
             "trials": {"value": subset, "options": options},
         }
@@ -158,7 +159,7 @@ class PerformanceCost(DynamicPlugin):
             hover = (
                 f"<b>Trial {row['trial_id']}</b><br>"
                 f"Run: {escape(source.name)}<br>"
-                f"{escape(objective.name)}: {row['objective']:.4g}<br>"
+                f"{escape(objective_display_name(objective.name))}: {row['objective']:.4g}<br>"
                 f"Trial duration: {row['duration']:.4g} s<br><br>"
             )
             hover += get_hovertext_from_config(source, row["config_id"], row["budget"])
@@ -211,6 +212,6 @@ class PerformanceCost(DynamicPlugin):
         style_analysis(figure, height=PLOT_HEIGHT, show_legend=False)
         figure.update_layout(hovermode="closest", margin={"t": 25, "b": 60, "l": 75, "r": 25})
         figure.update_xaxes(title_text="Trial duration [s]", type=outputs["xaxis_type"])
-        figure.update_yaxes(title_text=objective.name)
+        figure.update_yaxes(title_text=objective_display_name(objective.name))
         save_image(figure, "performance_cost.pdf")
         return figure

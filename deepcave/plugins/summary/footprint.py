@@ -33,6 +33,7 @@ from dash import dcc, html
 from deepcave import config
 from deepcave.evaluators.footprint import Footprint as Evaluator
 from deepcave.plugins.static import StaticPlugin
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.layout import get_select_options, help_button
 from deepcave.utils.styled_plotty import (
     get_color,
@@ -200,7 +201,7 @@ class FootPrint(StaticPlugin):
             The dictionary with the changes.
         """
         # Prepare objectives
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_options = get_select_options(objective_names, objective_ids)
         objective_value = inputs["objective_id"]["value"]
@@ -359,7 +360,7 @@ class FootPrint(StaticPlugin):
             colorbar=dict(
                 y=0.4,
                 len=0.5,
-                title=objective.name,
+                title=objective_display_name(objective.name),
             ),
             colorscale="blues",
         )

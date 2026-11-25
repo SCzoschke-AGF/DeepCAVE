@@ -25,7 +25,7 @@ from deepcave.plugins.hyperparameter.coverage_planning_views import (
     plan_toml,
 )
 from deepcave.plugins.hyperparameter.coverage_views import _empty_figure, _id
-from deepcave.utils.global_objective import resolve_main_objective_id
+from deepcave.utils.global_objective import objective_display_name, resolve_main_objective_id
 
 _JOB_LOCK = RLock()
 _SETTINGS = (
@@ -637,7 +637,7 @@ def candidate_details(result: Dict, identifier: Any) -> Any:
                         ("Percentile in current pool", f"{c['percentile']:.1f}%"),
                         (
                             f"Trial #{c['reference_trial_number']} · "
-                            f"{result['model']['objective']}",
+                            f"{objective_display_name(result['model']['objective'])}",
                             f"{c['reference_objective']:.6g}",
                         ),
                     ],

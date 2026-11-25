@@ -40,6 +40,7 @@ from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
 from deepcave.utils.compression import deserialize, serialize
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.layout import create_table, get_slider_marks
 from deepcave.utils.styled_plotty import (
     generate_config_code,
@@ -393,7 +394,7 @@ class Configurations(DynamicPlugin):
                     symmetric=True,
                     array=std_objective_values,
                 ),
-                "name": metric,
+                "name": objective_display_name(metric),
                 "fill": "tozeroy",
             }
 
@@ -416,7 +417,10 @@ class Configurations(DynamicPlugin):
                 yaxis = f"yaxis{id+1}"
 
             layout_kwargs[yaxis] = {
-                "title": {"text": objective.name, "font": {"color": get_color(id)}},
+                "title": {
+                    "text": objective_display_name(objective.name),
+                    "font": {"color": get_color(id)},
+                },
                 "tickfont": {"color": get_color(id)},
                 "range": [objective.lower, objective.upper],
             }
@@ -538,10 +542,14 @@ class Configurations(DynamicPlugin):
             original_run = run.get_original_run(config_id)
             path = original_run.path
 
+        performances = create_table(outputs["performances_table_data"])
+        for header in performances.children[0].children.children[1:]:
+            header.children = objective_display_name(header.children)
+
         return [
             create_table(outputs["overview_table_data"], head=False, striped=False),
             Configurations._get_objective_figure(inputs, outputs, run),
-            create_table(outputs["performances_table_data"]),
+            performances,
             Configurations._get_configspace_figure(inputs, outputs, run),
             create_table(outputs["cs_table_data"]),
             f'"{str(path)}"',

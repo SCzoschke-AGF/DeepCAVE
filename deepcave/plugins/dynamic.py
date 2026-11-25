@@ -77,7 +77,6 @@ class DynamicPlugin(Plugin, ABC):
         Following callbacks are registered:
         - If inputs changes, the changes are pasted back.
           This is in particular interest if input dependencies are used.
-        - Raw data dialog to display raw data.
         - Callback to be redirected to the config if clicked on it.
         """
         super().register_callbacks()

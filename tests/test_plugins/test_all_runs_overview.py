@@ -24,7 +24,9 @@ from deepcave.plugins.summary.all_runs_overview import (
 from deepcave.runs.converters.deepcave import DeepCAVERun
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
+from deepcave.utils.cache import Cache
 from deepcave.utils.optuna import get_optuna_snapshot_path
+from deepcave.utils.study_lineage import study_key, study_reference
 
 
 def column(source, name, statistic):
@@ -103,7 +105,9 @@ def test_heterogeneous_and_empty_runs_keep_missing_values_empty(tmp_path):
     assert table_view(None, None)[1] == []
 
 
-def test_promoted_user_attributes_appear_once_and_objective_collisions_stay_distinct(tmp_path):
+def test_promoted_user_attributes_appear_once_and_objective_collisions_stay_distinct(
+    tmp_path, monkeypatch
+):
     run = make_run(tmp_path)
     add(run, 0, 2, {"score": 9})
     row = summarize_runs([run])["rows"][0]
@@ -112,7 +116,15 @@ def test_promoted_user_attributes_appear_once_and_objective_collisions_stay_dist
     run.meta["user_attr_objectives"] = {"score": 0}
     summary = summarize_runs([run])
     assert len(summary["columns"]) == 5 + 6
-    assert summary["rows"][0][column("user_attr", "score", "avg")] == 2
+    key = column("user_attr", "score", "avg")
+    assert summary["rows"][0][key] == 2
+    monkeypatch.setattr(
+        deepcave, "c", Cache(defaults={"objective_labels": {"score": "Score"}}), raising=False
+    )
+    columns, rows = table_view(summary, [key])
+    assert columns[1]["id"] == key
+    assert columns[1]["name"] == "Score (user attribute) · avg"
+    assert rows[0][key] == 2
 
 
 def test_local_run_statistics_are_loaded_on_demand_with_missing_values(tmp_path):
@@ -316,7 +328,8 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
         get_available_run_paths=lambda: {},
     )
     monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=callback), raising=False)
-    monkeypatch.setattr(deepcave, "c", SimpleNamespace(get=lambda _: None), raising=False)
+    cache_path = tmp_path / "meta.json"
+    monkeypatch.setattr(deepcave, "c", Cache(filename=cache_path), raising=False)
     monkeypatch.setattr(deepcave, "queue", SimpleNamespace(), raising=False)
     monkeypatch.setattr(deepcave, "run_handler", handler, raising=False)
     plugin = object.__new__(AllRunsOverview)
@@ -331,18 +344,23 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     assert table.row_selectable == "multi"
     assert table.selected_rows == []
     selection = next(item for item in layout if getattr(item, "id", None) == "all-runs-columns")
-    assert selection.data == ["successful", column("objective", "Objective0", "max")]
+    assert isinstance(selection, dcc.Store)
+    restore = callbacks["restore_columns"]
+    assert restore(selection.id) == ["successful", column("objective", "Objective0", "max")]
     assert callbacks["show_studies"]("selected-studies") == (
-        {"display": "none"}, {"display": "block"}
+        {"display": "none"}, {"display": "block"}, {"display": "none"}
     )
     assert callbacks["show_studies"]("all-studies") == (
-        {"display": "block"}, {"display": "none"}
+        {"display": "block"}, {"display": "none"}, {"display": "none"}
+    )
+    assert callbacks["show_studies"]("study-lineage") == (
+        {"display": "none"}, {"display": "none"}, {"display": "block"}
     )
     assert callbacks["toggle_group_filter"](False) == (True, True, True)
     assert callbacks["toggle_group_filter"](True) == (False, False, False)
     with pytest.raises(PreventUpdate):
         callbacks["reset_grouping"](0)
-    assert callbacks["reset_grouping"](1) == []
+    assert callbacks["reset_grouping"](1) == ([], False)
     assert callbacks["count_visible_runs"](None) == "0 runs"
     assert any(getattr(item, "id", None) == "all-runs-column-search" for item in layout)
     assert {item.id for item in layout if isinstance(item, dcc.Dropdown)} == {
@@ -371,24 +389,22 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     groups, targets = callbacks["group_filter_options"](summary)
     assert {item["value"] for item in targets} < {item["value"] for item in groups}
     assert all(item["value"] != "run" for item in targets)
-    columns, rows, tooltips = callbacks["select_columns"](summary, ["successful"])
+    columns, rows = callbacks["select_columns"](summary, ["successful"])
     assert [item["id"] for item in columns] == ["run", "successful"]
     assert len(rows) == 1
-    assert tooltips == [{"run": {"value": rows[0]["run"], "type": "text"}}]
-    _, unchanged_rows, unchanged_tooltips = callbacks["select_columns"](
+    _, unchanged_rows = callbacks["select_columns"](
         summary, ["successful", "path"], current_rows=rows
     )
-    assert unchanged_rows is unchanged_tooltips is no_update
+    assert unchanged_rows is no_update
     metric_key = column("objective", "score", "avg")
     enriched = {**summary, "rows": [{**rows[0], metric_key: 3.5}]}
-    _, patched_rows, unchanged_tooltips = callbacks["select_columns"](
+    _, patched_rows = callbacks["select_columns"](
         enriched, ["successful", metric_key], current_rows=rows
     )
     assert isinstance(patched_rows, Patch)
     assert patched_rows.to_plotly_json()["operations"] == [
         {"operation": "Assign", "location": [0, metric_key], "params": {"value": 3.5}}
     ]
-    assert unchanged_tooltips is no_update
     assert columns[1]["format"].to_plotly_json()["specifier"] == ".0f"
     assert not columns[0]["deletable"] and columns[1]["deletable"]
     open_metadata = callbacks["open_run_metadata"]
@@ -405,7 +421,7 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     ]:
         with pytest.raises(PreventUpdate):
             open_metadata(cell, data)
-    tree = callbacks["render_column_choices"](summary, "score", 1, columns)
+    tree = callbacks["render_column_choices"](summary, "score", 1, ["successful"])
     checklists = [item for item in components(tree) if isinstance(item, dcc.Checklist)]
     assert len(checklists) == 1
     checklist = checklists[0]
@@ -421,23 +437,30 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     update = callbacks["update_column_choices"]
     median_key = column("objective", "score", "median")
     max_key = column("objective", "score", "max")
-    selected = update([[median_key, max_key]], [checklist.id], [checklist.options], columns)
+    selected = update(
+        [[median_key, max_key]], None, [checklist.id], [checklist.options], ["successful"]
+    )
     assert selected == ["successful", median_key, max_key]
-    updated_columns, _, _ = callbacks["select_columns"](summary, selected)
+    assert Cache(filename=cache_path).get("all_runs_columns") == restore(selection.id) == selected
     assert (
-        update([[median_key, max_key]], [checklist.id], [checklist.options], updated_columns)
+        update([[median_key, max_key]], None, [checklist.id], [checklist.options], selected)
         is no_update
     )
-    assert update([[max_key]], [checklist.id], [checklist.options], updated_columns) == [
+    assert update([[max_key]], None, [checklist.id], [checklist.options], selected) == [
         "successful",
         max_key,
     ]
     # Search refreshes preserve checked statistics and unrelated columns.
-    tree = callbacks["render_column_choices"](summary, "SCORE", 2, updated_columns)
+    tree = callbacks["render_column_choices"](summary, "SCORE", 2, selected)
     checklist = next(item for item in components(tree) if isinstance(item, dcc.Checklist))
     assert checklist.value == [max_key, median_key]
-    empty = callbacks["render_column_choices"](summary, "not-found", 2, updated_columns)
+    empty = callbacks["render_column_choices"](summary, "not-found", 2, selected)
     assert empty[0].children == "No matching columns."
+    monkeypatch.setattr(
+        all_runs_overview, "ctx", SimpleNamespace(triggered_id="all-runs-column-remove")
+    )
+    assert update([], {"column": "successful"}, [], [], ["successful"]) == []
+    assert Cache(filename=cache_path).get("all_runs_columns") == restore(selection.id) == []
 
 
 def test_database_selection_loads_its_studies_without_the_load_button(monkeypatch, tmp_path):
@@ -450,6 +473,7 @@ def test_database_selection_loads_its_studies_without_the_load_button(monkeypatc
         return register
 
     monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=callback), raising=False)
+    monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
     monkeypatch.setattr(deepcave, "run_handler", SimpleNamespace(), raising=False)
     loader = Mock(return_value=([make_run(tmp_path)], []))
     monkeypatch.setattr(all_runs_overview, "load_overview_runs", loader)
@@ -577,6 +601,7 @@ def test_overview_cache_is_reused_until_database_changes(monkeypatch, tmp_path):
         get_available_run_paths=lambda: {},
     )
     monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=callback), raising=False)
+    monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
     monkeypatch.setattr(deepcave, "run_handler", handler, raising=False)
     loader = Mock(wraps=load_overview_runs)
     monkeypatch.setattr(all_runs_overview, "load_overview_runs", loader)
@@ -660,3 +685,35 @@ def test_group_filter_groups_by_column_combinations(statistic, expected):
     )
     assert [row["id"] for row in filtered] == expected
     assert all_runs_overview.group_filter_rows(data, True, [], "successful", statistic) is rows
+
+
+def test_group_lineage_rows_keeps_endpoints_and_expands_their_own_predecessors(tmp_path):
+    names = ["root", "middle", "left", "right", "unavailable", "outside"]
+    refs = {name: study_reference(str(tmp_path / "studies.db"), name, None) for name in names}
+    keys = {name: study_key(ref) for name, ref in refs.items()}
+    lineage = {
+        "nodes": {keys[name]: {"study": refs[name]} for name in names if name != "outside"},
+        "edges": {
+            str(index): {"parent": keys[parent], "child": keys[child]}
+            for index, (parent, child) in enumerate(
+                [("root", "middle"), ("middle", "left"), ("root", "right"), ("right", "unavailable")]
+            )
+        },
+    }
+    rows = [
+        {"id": name, "run": name, "lineage_study": refs[name]}
+        for name in ["right", "left", "outside", "middle", "root"]
+    ]
+    grouped = all_runs_overview.group_lineage_rows(rows, {"lineage": lineage}, [], [])
+    assert [row["run"] for row in grouped] == ["right", "left", "outside"]
+    assert all("+" in row["lineage_expander"] for row in grouped[:2])
+    assert grouped[2]["lineage_expander"] == ""
+
+    sort_by = [{"column_id": "run", "direction": "asc"}]
+    expanded = all_runs_overview.group_lineage_rows(
+        rows, {"lineage": lineage}, ["left", "right"], sort_by
+    )
+    assert [row["run"] for row in expanded] == ["left", "root", "middle", "outside", "right", "root"]
+    assert [row["run_id"] for row in expanded if "run_id" in row] == ["root", "middle", "root"]
+    assert len({row["id"] for row in expanded}) == len(expanded)
+    assert 'aria-expanded="true"' in expanded[0]["lineage_expander"]

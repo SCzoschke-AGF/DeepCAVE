@@ -12,7 +12,9 @@ from dash.exceptions import PreventUpdate
 import deepcave
 from deepcave.runs import Status
 from deepcave.runs.handler import RunHandler
+from deepcave.runs.objective import Objective
 from deepcave.utils.cache import Cache
+from deepcave.utils.global_objective import main_objective_options, resolve_main_objective_id
 
 
 def _walk_components(component):
@@ -26,6 +28,56 @@ def _walk_components(component):
     for child in children:
         if hasattr(child, "to_plotly_json"):
             yield from _walk_components(child)
+
+
+def test_objective_labels_use_main_objective_choices_and_persist(monkeypatch, tmp_path):
+    callbacks = {}
+
+    def callback(*_args, **_kwargs):
+        def register(function):
+            callbacks[function.__name__] = function
+            return function
+
+        return register
+
+    name = "cv_average_precision_mean"
+    run = SimpleNamespace(
+        prefix="Optuna",
+        meta={"user_attr_objectives": {name: 1}},
+        get_objectives=lambda: [Objective("Loss"), Objective(name), Objective("Time")],
+    )
+    cache = Cache(tmp_path / "meta.json")
+    runtime = {
+        "app": SimpleNamespace(callback=callback),
+        "c": cache,
+        "run_handler": SimpleNamespace(runs={"selected": run}),
+    }
+    for key, value in runtime.items():
+        monkeypatch.setattr(deepcave, key, value, raising=False)
+    for key in ("notification", "queue", "rc"):
+        monkeypatch.setattr(deepcave, key, None, raising=False)
+    general = importlib.import_module("deepcave.layouts.general")
+    for key, value in runtime.items():
+        monkeypatch.setattr(general, key, value)
+
+    layout = object.__new__(general.GeneralLayout)
+    layout._callback_objective_labels()
+    assert {option["value"] for option in callbacks["objective_label_options"](["selected"])} == {
+        "Loss",
+        name,
+    }
+    labels, _ = callbacks["save_objective_label"](1, name, " AP ")
+    assert labels == {name: "AP"}
+    assert Cache(tmp_path / "meta.json").get("objective_labels") == labels
+    assert callbacks["load_objective_label"](name) == ("AP", False)
+    assert main_objective_options(run)[1] == {"label": "AP", "value": f"user_attr:{name}"}
+    assert resolve_main_objective_id(run, f"user_attr:{name}") == 1
+    assert run.get_objectives()[1].name == name
+
+    labels, _ = callbacks["save_objective_label"](2, name, "")
+    assert labels == {}
+    assert Cache(tmp_path / "meta.json").get("objective_labels") == {}
+    assert main_objective_options(run)[1]["label"] == name
 
 
 def test_optuna_discovery_keeps_full_study_names(monkeypatch, tmp_path):
@@ -878,6 +930,45 @@ def test_group_filter_selection_uses_displayed_rows_and_retains_hidden_studies(
     restored = callbacks[0]([], [0], data["rows"], [], 1, paths.copy())
     assert restored[3] == [0, 1]
     handler.remove_run.assert_not_called()
+
+
+def test_lineage_predecessor_copies_share_one_run_selection(general_callbacks, monkeypatch):
+    module, layout, callbacks = general_callbacks
+    paths = []
+    add_run = Mock(side_effect=lambda path: paths.append(path) or True)
+    remove_run = Mock(side_effect=paths.remove)
+    monkeypatch.setattr(
+        module,
+        "run_handler",
+        SimpleNamespace(
+            get_selected_run_paths=paths.copy,
+            add_run=add_run,
+            remove_run=remove_run,
+            update_groups=Mock(),
+        ),
+    )
+    monkeypatch.setattr(
+        module,
+        "ctx",
+        SimpleNamespace(
+            triggered_id="all-runs-table",
+            triggered_prop_ids={"all-runs-table.selected_rows": "all-runs-table"},
+        ),
+    )
+    layout._callback_manage_run()
+    rows = [
+        {"id": "left-parent", "run_id": "/parent"},
+        {"id": "right-parent", "run_id": "/parent"},
+    ]
+    selected = callbacks[0]([], [0], rows, [], 0, [])
+    assert selected[1] == ["/parent"]
+    assert selected[3] == [0, 1]
+    add_run.assert_called_once_with("/parent")
+
+    deselected = callbacks[0]([], [1], rows, [], 1, ["/parent"])
+    assert deselected[1] == []
+    assert deselected[3] == []
+    remove_run.assert_called_once_with("/parent")
 
 
 @pytest.mark.parametrize("busy", [False, True])

@@ -43,6 +43,7 @@ from deepcave.plugins.objective.performance_cost import PerformanceCost
 from deepcave.runs import AbstractRun, check_equality
 from deepcave.runs.exceptions import NotMergeableError, RunInequality
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.analysis_layout import (
     analysis_card,
     analysis_graph,
@@ -198,7 +199,7 @@ class CostOverTime(DynamicPlugin):
         objective_options = []
         budget_options = []
         for run in optuna_runs:
-            objective_names = run.get_objective_names()
+            objective_names = objective_display_names(run)
             objective_ids = run.get_objective_ids()
             objective_options.append(get_select_options(objective_names, objective_ids))
 
@@ -606,12 +607,12 @@ class CostOverTime(DynamicPlugin):
         if objective is None:
             raise PreventUpdate
 
-        figure.update_xaxes(title_text=objective.name, row=1, col=1)
+        figure.update_xaxes(title_text=objective_display_name(objective.name), row=1, col=1)
         figure.update_yaxes(title_text="Trials", row=1, col=1)
         figure.update_xaxes(
             title_text="Number of evaluated trials", type="linear", row=1, col=2
         )
-        figure.update_yaxes(title_text=objective.name, row=1, col=2)
+        figure.update_yaxes(title_text=objective_display_name(objective.name), row=1, col=2)
         if not trajectory_only:
             figure.update_xaxes(
                 title_text="Trial duration [s]",
@@ -619,14 +620,14 @@ class CostOverTime(DynamicPlugin):
                 row=2,
                 col=1,
             )
-            figure.update_yaxes(title_text=objective.name, row=2, col=1)
+            figure.update_yaxes(title_text=objective_display_name(objective.name), row=2, col=1)
             figure.update_xaxes(
                 title_text="Trial duration [s]",
                 type=prepare_plot_data(visible_elite_rows)["xaxis_type"],
                 row=2,
                 col=2,
             )
-            figure.update_yaxes(title_text=objective.name, row=2, col=2)
+            figure.update_yaxes(title_text=objective_display_name(objective.name), row=2, col=2)
             if not visible_cost_rows:
                 figure.add_annotation(
                     text="No valid completed trials with duration data available.",

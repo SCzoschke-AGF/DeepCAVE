@@ -60,6 +60,7 @@ from deepcave.plugins.hyperparameter.search_space_state import (
 )
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
     analysis_graph,
     bin_label,
@@ -206,11 +207,12 @@ def _pair_coverage(
         trace.zmin = trace.zmax = None
         trace.colorscale = COLOR_SCALE
         trace.reversescale = objective.optimize == "lower"
-        trace.colorbar = horizontal_colorbar(f"{objective.name} · Best trial")
+        label = objective_display_name(objective.name)
+        trace.colorbar = horizontal_colorbar(f"{label} · Best trial")
         trace.hoverongaps = False
         trace.hovertemplate = (
             f"{x}: %{{customdata[0]}}<br>{y}: %{{customdata[1]}}<br>"
-            f"Best {objective.name}: %{{z:.4g}}<br>"
+            f"Best {label}: %{{z:.4g}}<br>"
             "Trials per cell: %{customdata[2]}<extra></extra>"
         )
         figure.add_trace(
@@ -226,7 +228,7 @@ def _pair_coverage(
             )
         )
         figure.data = (figure.data[1], figure.data[0])
-        description = f"{objective.name} · Best trial · Beige: no finite objective value"
+        description = f"{label} · Best trial · Beige: no finite objective value"
         graph_id = PERFORMANCE_PANEL_ID
     style_analysis_panel(
         figure, height=COVERAGE_PANEL_HEIGHT, bottom=125, top=16, left=100, right=20
@@ -1672,7 +1674,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
         return {
             "objective_id": {
                 "options": get_select_options(
-                    [objective.name for objective in objectives],
+                    [objective_display_name(objective.name) for objective in objectives],
                     objective_ids,
                 ),
                 "value": objective_value,
@@ -1931,7 +1933,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             hyperparameter_2,
             hyperparameter_name_1,
             hyperparameter_name_2,
-            objective.name,
+            objective_display_name(objective.name),
             objective.optimize,
             bool(inputs.get("color_by_rank", False)),
         )
@@ -1952,7 +1954,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             hyperparameter_2,
             hyperparameter_name_1,
             hyperparameter_name_2,
-            objective.name,
+            objective_display_name(objective.name),
             objective.optimize,
         )
 

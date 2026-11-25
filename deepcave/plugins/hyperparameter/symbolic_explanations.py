@@ -46,6 +46,7 @@ from deepcave.evaluators.epm.random_forest_surrogate import RandomForestSurrogat
 from deepcave.plugins.hyperparameter.pdp import PartialDependencies
 from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import Status
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.layout import get_checklist_options, get_select_options, help_button
 from deepcave.utils.styled_plotty import get_color, get_hyperparameter_ticks, save_image
 from deepcave.utils.symbolic_regression import convert_symb, get_function_set
@@ -278,7 +279,7 @@ class SymbolicExplanations(StaticPlugin):
         Dict[str, Any]
             Dictionary with the changes.
         """
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_options = get_select_options(objective_names, objective_ids)
 
@@ -550,12 +551,15 @@ class SymbolicExplanations(StaticPlugin):
 
         hp_names = list(run.configspace.keys())
         objective = run.get_objective(inputs["objective_id"])
-        objective_name = objective.name
+        objective_name = objective_display_name(objective.name)
 
         # Parse outputs
         x_symbolic = np.asarray(outputs["x_symbolic"])
         y_symbolic = np.asarray(outputs["y_symbolic"])
         expr = outputs["expr"]
+        prefix = f"{objective.name} = "
+        if expr.startswith(prefix):
+            expr = f"{objective_name} = {expr[len(prefix):]}"
 
         traces1 = []
         if hp2 is None:  # 1D

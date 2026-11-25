@@ -36,6 +36,7 @@ from dash.exceptions import PreventUpdate
 from deepcave import config
 from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.runs import AbstractRun, Status
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.compression import deserialize, serialize
 from deepcave.utils.layout import (
     get_checklist_options,
@@ -188,7 +189,7 @@ class ConfigurationCube(DynamicPlugin):
            The dictionary with the changes.
         """
         # Prepare objectives
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_options = get_select_options(objective_names, objective_ids)
         objective_value = inputs["objective_id"]["value"]
@@ -403,7 +404,7 @@ class ConfigurationCube(DynamicPlugin):
             "marker": {
                 "size": 5,
                 "color": costs,
-                "colorbar": {"thickness": 30, "title": objective.name},
+                "colorbar": {"thickness": 30, "title": objective_display_name(objective.name)},
             },
             "hovertext": [
                 get_hovertext_from_config(run, config_id, budget) for config_id in config_ids

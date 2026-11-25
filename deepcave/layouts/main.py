@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 import json
 from urllib.parse import urlparse
 
-from dash import ALL, ClientsideFunction, Patch, dcc, html, no_update
+from dash import ALL, MATCH, ClientsideFunction, Patch, dcc, html, no_update
 from dash.dependencies import Input, Output, State
 from dash.development.base_component import Component
 
@@ -39,7 +39,7 @@ from deepcave.layouts.general import GeneralLayout
 from deepcave.layouts.header import HeaderLayout
 from deepcave.layouts.not_found import NotFoundLayout
 from deepcave.layouts.notification import NotificationLayout
-from deepcave.layouts.optuna_metadata import optuna_metadata_page
+from deepcave.layouts.optuna_metadata import optuna_metadata_page, optuna_trial_details
 from deepcave.layouts.sidebar import SidebarLayout
 from deepcave.plugins import Plugin
 from deepcave.plugins.hyperparameter.search_space_state import (
@@ -51,6 +51,8 @@ from deepcave.plugins.hyperparameter.search_space_state import (
     planning_state_store,
 )
 from deepcave.utils.dash import alert
+from deepcave.utils.global_objective import OBJECTIVE_LABELS_STORE_ID
+from deepcave.utils.study_lineage import LINEAGE_FILENAME
 
 PERSISTENT_ANALYSIS_IDS = (
     "hpo_planning",
@@ -249,6 +251,7 @@ class MainLayout(Layout):
                 Input("general-selected-runs", "data"),
                 Input("general-group-trigger", "data"),
                 Input("general-cache-cleared-trigger", "data"),
+                Input(OBJECTIVE_LABELS_STORE_ID, "data"),
             ],
             [
                 State("global-run-selector", "value"),
@@ -262,6 +265,7 @@ class MainLayout(Layout):
             selected_runs: Any,
             group_revision: Optional[int],
             cache_revision: Optional[int],
+            labels: Any,
             active_run_id: Optional[str],
             state: Any,
         ) -> Any:
@@ -273,6 +277,7 @@ class MainLayout(Layout):
                 "selected_runs": selected_runs or [],
                 "groups": group_revision or 0,
                 "cache": cache_revision or 0,
+                "objective_labels": labels or {},
             }
 
             if active_plugin_id not in PERSISTENT_ANALYSIS_IDS:
@@ -420,6 +425,23 @@ class MainLayout(Layout):
             Input({"type": PERSISTENT_ANALYSIS_PAGE_TYPE, "plugin": ALL}, "id"),
         )
 
+        trial_selector = {"type": "optuna-metadata-trial", "study": MATCH}
+
+        @app.callback(
+            Output({"type": "optuna-metadata-trial-details", "study": MATCH}, "children"),
+            Input(trial_selector, "value"),
+            State(trial_selector, "id"),
+            prevent_initial_call=True,
+        )
+        def display_optuna_trial(number: Optional[int], selector: Dict[str, str]) -> Any:
+            return optuna_trial_details(
+                selector["study"],
+                number,
+                run_handler,
+                c.get("optuna_database"),
+                config.CACHE_DIR / LINEAGE_FILENAME,
+            )
+
         output = Output("content", "children")
         inputs = [
             Input("on-page-load", "pathname"),
@@ -455,7 +477,12 @@ class MainLayout(Layout):
                 return no_update
             else:
                 if len(paths) == 3 and paths[:2] == ["runs", "optuna"]:
-                    return optuna_metadata_page(paths[2], run_handler, c.get("optuna_database"))
+                    return optuna_metadata_page(
+                        paths[2],
+                        run_handler,
+                        c.get("optuna_database"),
+                        config.CACHE_DIR / LINEAGE_FILENAME,
+                    )
                 if paths[0] == "plugins" and len(paths) > 1:
                     plugin = self.plugins.get(paths[1])
                     if plugin is not None and not getattr(plugin, "requires_run", True):

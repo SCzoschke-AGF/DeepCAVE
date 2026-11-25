@@ -22,6 +22,7 @@ from deepcave.utils.candidates import (
     scatter_figure,
     selected_trials_toml,
 )
+from deepcave.utils.global_objective import objective_labels
 
 PREFIX = "select-candidates-"
 
@@ -379,6 +380,7 @@ class SelectCandidates(Plugin):
                 "keymap": {},
                 "palette": CANDIDATE_COLORS,
             }
+            labels = objective_labels()
             for source_id in chosen:
                 if source_id not in available:
                     continue
@@ -388,7 +390,12 @@ class SelectCandidates(Plugin):
                     prepared = candidate_data(run)
                     rc.set(run, self.id, "trials-v2", value=prepared)
                 data["rows"].extend(prepared["rows"])
-                data["objectives"].update(prepared["objectives"])
+                data["objectives"].update(
+                    {
+                        key: {**info, "label": labels.get(info["label"], info["label"])}
+                        for key, info in prepared["objectives"].items()
+                    }
+                )
                 if source_id == run_id:
                     data["keymap"] = prepared["keymap"]
             # Loading the same source through two snapshot paths must not duplicate trials.

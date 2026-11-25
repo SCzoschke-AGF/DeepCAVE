@@ -22,7 +22,7 @@ This module provides utilities to create an Optuna run.
     - OptunaRun: Define an Optuna run object.
 """
 
-from typing import Any, List, Union
+from typing import Any, List, Optional, Sequence, Union
 
 import math
 import pickle
@@ -46,6 +46,17 @@ from deepcave.utils.hash import file_to_hash, string_to_hash
 from deepcave.utils.logs import get_logger
 
 logger = get_logger(__name__)
+
+
+def optuna_objective_names(
+    count: int, metric_names: Optional[Sequence[str]], objective_metric: Any
+) -> List[str]:
+    """Fall back to the study's objective metric when its only objective is unnamed."""
+    if metric_names:
+        return list(metric_names)
+    if count == 1 and isinstance(objective_metric, str) and objective_metric.strip():
+        return [objective_metric.strip()]
+    return [f"Objective{index}" for index in range(count)]
 
 
 def _is_finite_numeric_user_attr(value: Any) -> bool:
@@ -257,14 +268,13 @@ class OptunaRun(Run):
         user_attr_objective_names = _complete_numeric_user_attrs(completed_trials)
 
         n_objectives = len(optuna_study.directions)
+        study_attributes = dict(optuna_study.user_attrs)
+        names = optuna_objective_names(
+            n_objectives, optuna_study.metric_names, study_attributes.get("objective_metric")
+        )
         obj_list = list()
-        for i in range(n_objectives):
-            if optuna_study.metric_names is not None:
-                metric_name = optuna_study.metric_names[i]
-            else:
-                metric_name = f"Objective{i}"
-            optimize = "lower" if optuna_study.directions[i] == StudyDirection.MINIMIZE else "upper"
-
+        for metric_name, direction in zip(names, optuna_study.directions):
+            optimize = "lower" if direction == StudyDirection.MINIMIZE else "upper"
             obj_list.append(
                 Objective(
                     name=metric_name,
@@ -284,7 +294,7 @@ class OptunaRun(Run):
         study_name = optuna_study.study_name
         meta = {
             "optuna_study_name": study_name,
-            "optuna_user_attrs": dict(optuna_study.user_attrs),
+            "optuna_user_attrs": study_attributes,
             "optuna_study_id": getattr(
                 optuna_study,
                 "_deepcave_study_id",

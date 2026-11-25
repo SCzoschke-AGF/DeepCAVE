@@ -46,6 +46,11 @@ from deepcave.runs.handler import (
     RUN_ABBREV_ATTRIBUTES_CACHE_KEY,
     get_run_abbreviation,
 )
+from deepcave.utils.global_objective import (
+    OBJECTIVE_LABELS_CACHE_KEY,
+    OBJECTIVE_LABELS_STORE_ID,
+    main_objective_options,
+)
 from deepcave.utils.hash import string_to_hash
 from deepcave.utils.layout import help_button
 from deepcave.utils.optuna import (
@@ -91,6 +96,7 @@ class GeneralLayout(Layout):
             RUN_ABBREV_ATTRIBUTES_ID, RUN_ABBREV_ATTRIBUTES_CACHE_KEY, multi=True
         )
         self._callback_run_abbrev_as_name()
+        self._callback_objective_labels()
         self._callback_display_selected_runs()
         self._callback_manage_run()
         self._callback_display_groups()
@@ -307,6 +313,54 @@ class GeneralLayout(Layout):
             run_handler.set_optuna_run_abbrev_as_name(enabled)
             return enabled
 
+    def _callback_objective_labels(self) -> None:
+        """Edit app-wide display labels for objectives from the selected studies."""
+
+        @app.callback(
+            Output("general-objective-label-metric", "options"),
+            Input("general-selected-runs", "data"),
+        )
+        def objective_label_options(paths: List[str]) -> List[Dict[str, str]]:
+            names = set(c.get(OBJECTIVE_LABELS_CACHE_KEY) or {})
+            for path in paths or []:
+                run = run_handler.runs.get(path)
+                if run is not None:
+                    names.update(
+                        option["label"] for option in main_objective_options(run, use_labels=False)
+                    )
+            return [{"label": name, "value": name} for name in sorted(names, key=str.casefold)]
+
+        @app.callback(
+            Output("general-objective-label-text", "value"),
+            Output("general-objective-label-save", "disabled"),
+            Input("general-objective-label-metric", "value"),
+        )
+        def load_objective_label(name: Optional[str]) -> tuple:
+            labels = c.get(OBJECTIVE_LABELS_CACHE_KEY) or {}
+            return labels.get(name, ""), not name
+
+        @app.callback(
+            Output(OBJECTIVE_LABELS_STORE_ID, "data"),
+            Output("general-objective-label-status", "children"),
+            Input("general-objective-label-save", "n_clicks"),
+            State("general-objective-label-metric", "value"),
+            State("general-objective-label-text", "value"),
+            prevent_initial_call=True,
+        )
+        def save_objective_label(
+            clicks: Optional[int], name: Optional[str], value: Optional[str]
+        ) -> tuple:
+            if not clicks or not name:
+                raise PreventUpdate
+            labels = dict(c.get(OBJECTIVE_LABELS_CACHE_KEY) or {})
+            label = (value or "").strip()
+            if label:
+                labels[name] = label
+            else:
+                labels.pop(name, None)
+            c.set(OBJECTIVE_LABELS_CACHE_KEY, value=labels)
+            return labels, f"Saved label for {name}." if label else f"Restored the name {name}."
+
     def _callback_display_selected_runs(self) -> None:
         """Display the selected runs."""
         outputs = [
@@ -484,12 +538,15 @@ class GeneralLayout(Layout):
                 and "all-runs-table.selected_rows" in ctx.triggered_prop_ids
                 and "all-runs-table.data" not in ctx.triggered_prop_ids
             ):
-                chosen = {
-                    rows[index]["id"] for index in selected_rows or [] if 0 <= index < len(rows)
-                }
-                for row in rows:
-                    run_path = row["id"]
-                    if run_path in before and run_path not in chosen:
+                selected = set(selected_rows or [])
+                # A predecessor displayed under multiple endpoints still represents one run.
+                chosen, unchecked, shown = set(), set(), {}
+                for index, row in enumerate(rows):
+                    run_path = row.get("run_id", row["id"])
+                    shown[run_path] = row
+                    (chosen if index in selected else unchecked).add(run_path)
+                for run_path, row in shown.items():
+                    if run_path in before and run_path in unchecked:
                         run_handler.remove_run(run_path)
                     elif run_path in chosen and run_path not in before:
                         try:
@@ -524,7 +581,9 @@ class GeneralLayout(Layout):
                 run_handler.update_groups()
                 c.set("last_inputs", value={})
                 optuna_import_trigger = (optuna_import_trigger or 0) + 1
-            checked = [index for index, row in enumerate(rows) if row["id"] in paths]
+            checked = [
+                index for index, row in enumerate(rows) if row.get("run_id", row["id"]) in paths
+            ]
 
             return (
                 [None for _ in remove_n_clicks],
@@ -897,6 +956,7 @@ class GeneralLayout(Layout):
             dcc.Store(id=CACHE_CLEARED_TRIGGER_ID, data=0),
             dcc.Store(id="general-selected-runs", data=[]),
             dcc.Store(id="general-group-trigger", data=0),
+            dcc.Store(id=OBJECTIVE_LABELS_STORE_ID, data=c.get(OBJECTIVE_LABELS_CACHE_KEY) or {}),
             dbc.Card(
                 dbc.CardBody(
                     [
@@ -927,6 +987,58 @@ class GeneralLayout(Layout):
                     ]
                 ),
                 className="general-management-card general-selected-runs-card",
+            ),
+            dbc.Card(
+                dbc.CardBody(
+                    [
+                        html.H2("Objective Labels", className="general-card-title mb-3"),
+                        dbc.Row(
+                            [
+                                dbc.Col(
+                                    [
+                                        html.Label(
+                                            "Objective", htmlFor="general-objective-label-metric"
+                                        ),
+                                        dcc.Dropdown(
+                                            id="general-objective-label-metric",
+                                            placeholder="Choose an objective",
+                                        ),
+                                    ],
+                                    md=6,
+                                ),
+                                dbc.Col(
+                                    [
+                                        dbc.Label(
+                                            "Display label", html_for="general-objective-label-text"
+                                        ),
+                                        dbc.Input(
+                                            id="general-objective-label-text",
+                                            placeholder="e.g. AP",
+                                        ),
+                                    ],
+                                    md=4,
+                                ),
+                                dbc.Col(
+                                    dbc.Button(
+                                        "Save",
+                                        id="general-objective-label-save",
+                                        disabled=True,
+                                    ),
+                                    md="auto",
+                                ),
+                            ],
+                            className="g-2 align-items-end",
+                        ),
+                        html.Div(
+                            "Save an empty label to restore the original name.",
+                            className="small text-muted mt-2",
+                        ),
+                        html.Div(
+                            id="general-objective-label-status", role="status", className="small"
+                        ),
+                    ]
+                ),
+                className="general-management-card mt-2",
             ),
             html.Div(
                 [

@@ -16,6 +16,7 @@ from deepcave.plugins.objective.performance_cost import PerformanceCost
 from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
     analysis_card,
     analysis_graph,
@@ -705,7 +706,7 @@ class CostEfficiency(StaticPlugin):
                     inputs.get("show_trend", True),
                     elite_rows=elite_rows,
                     target="objective",
-                    target_label=objective.name,
+                    target_label=objective_display_name(objective.name),
                 )
             },
             "importance_table": {

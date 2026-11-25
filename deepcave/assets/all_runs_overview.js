@@ -99,7 +99,30 @@
             (Date.now() < suppressClickUntil && event.target.closest("#all-runs-table"))) {
             event.preventDefault();
             event.stopPropagation();
+            return;
         }
+        const removeColumn = event.target.closest("#all-runs-table .column-header--delete");
+        if (removeColumn) {
+            event.preventDefault();
+            event.stopPropagation();
+            window.dash_clientside.set_props("all-runs-column-remove", {
+                data: {
+                    column: removeColumn.closest("th").getAttribute("data-dash-column"),
+                    click: event.timeStamp,
+                },
+            });
+            return;
+        }
+        const expander = event.target.closest(".all-runs-lineage-expander");
+        if (!expander) return;
+        event.preventDefault();
+        event.stopPropagation();
+        window.dash_clientside.set_props("all-runs-lineage-toggle", {
+            data: {
+                id: expander.dataset.lineageRun,
+                expanded: expander.getAttribute("aria-expanded") === "false",
+            },
+        });
     }, true);
 
     new MutationObserver(function () {

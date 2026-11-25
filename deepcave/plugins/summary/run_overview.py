@@ -16,6 +16,7 @@ from deepcave.plugins.objective.cost_over_time import CostOverTime, performance_
 from deepcave.plugins.objective.performance_cost import PerformanceCost
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
+from deepcave.utils.global_objective import objective_display_names
 from deepcave.utils.analysis_layout import analysis_card, analysis_graph
 from deepcave.utils.cost_efficiency import (
     calculate_importances,
@@ -55,7 +56,7 @@ class RunOverview(CostOverTime):
             return
         run = runs[0]
         self.objective_options = get_select_options(
-            run.get_objective_names(), run.get_objective_ids()
+            objective_display_names(run), run.get_objective_ids()
         )
         self.budget_options = get_select_options(run.get_budgets(human=True), run.get_budget_ids())
 

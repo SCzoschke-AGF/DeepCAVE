@@ -109,9 +109,6 @@ class Config:
     def PLUGINS(self) -> Dict[str, List[Any]]:
         """A list of available plugins per category."""
         from deepcave.plugins.cost_efficiency import CostEfficiency
-        from deepcave.plugins.hyperparameter.configuration_neighborhood import (
-            ConfigurationNeighborhood,
-        )
         from deepcave.plugins.hyperparameter.hpo_planning import HPOPlanning
         from deepcave.plugins.hyperparameter.importances import Importances
         from deepcave.plugins.hyperparameter.near_optimal_configurations import (
@@ -121,7 +118,6 @@ class Config:
             OneDimensionalAnalysis,
         )
         from deepcave.plugins.hyperparameter.parameter_dependencies import ParameterDependencies
-        from deepcave.plugins.hyperparameter.pdp import PartialDependencies
         from deepcave.plugins.hyperparameter.search_space_coverage import SearchSpaceCoverage
         from deepcave.plugins.hyperparameter.two_dimensional_analysis import (
             TwoDimensionalAnalysis,
@@ -141,25 +137,23 @@ class Config:
                 Overview(),
                 RunOverview(),
             ],
-            "Objective Analysis": [
-                CostOverTime(),
-                MultiMetricsComparison(),
-            ],
             "Hyperparameter Analysis": [
                 HPOPlanning(),
                 OneDimensionalAnalysis(),
                 TwoDimensionalAnalysis(),
                 CostEfficiency(),
                 Importances(),
-                PartialDependencies(),
             ],
             "Configuration Analyses": [
-                SelectCandidates(),
-                SensitivityAnalysis(),
-                ParameterDependencies(),
                 SearchSpaceCoverage(),
                 NearOptimalConfigurations(),
-                ConfigurationNeighborhood(),
+                ParameterDependencies(),
+                SensitivityAnalysis(),
+                SelectCandidates(),
+            ],
+            "Objective Analysis": [
+                CostOverTime(),
+                MultiMetricsComparison(),
             ],
         }
         return plugins

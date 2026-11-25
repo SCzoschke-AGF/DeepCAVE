@@ -37,6 +37,7 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
     get_normalized_trials,
 )
 from deepcave.runs import AbstractRun
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import analysis_graph, style_analysis_panel
 from deepcave.utils.configspace import (
     configuration_euclidean_distances,
@@ -692,7 +693,8 @@ class ConfigurationNeighborhood(DynamicPlugin):
         return {
             "objective_id": {
                 "options": get_select_options(
-                    [objective.name for objective in objectives], objective_ids
+                    [objective_display_name(objective.name) for objective in objectives],
+                    objective_ids,
                 ),
                 "value": value,
             }
@@ -712,7 +714,7 @@ class ConfigurationNeighborhood(DynamicPlugin):
             {
                 "run_id": run.id,
                 "objective_id": objective_id,
-                "objective_name": objective.name,
+                "objective_name": objective_display_name(objective.name),
                 "optimize": objective.optimize,
                 "constant_indices": [
                     index

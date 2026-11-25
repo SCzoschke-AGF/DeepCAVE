@@ -43,6 +43,7 @@ from deepcave.evaluators.ablation import Ablation
 from deepcave.evaluators.mo_ablation import MOAblation
 from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import AbstractRun
+from deepcave.utils.global_objective import objective_display_name, objective_display_names
 from deepcave.utils.cast import optional_int
 from deepcave.utils.layout import get_checklist_options, get_select_options, help_button
 from deepcave.utils.styled_plotty import get_color, save_image
@@ -225,7 +226,7 @@ class AblationPaths(StaticPlugin):
             A dictionary with the changes.
         """
         # Prepare objectives
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_value1 = inputs["objective_id1"]["value"]
         objective_value2 = inputs["objective_id2"]["value"]  # in the multi-objective case
@@ -470,7 +471,7 @@ class AblationPaths(StaticPlugin):
                 "Incumbent Value",
                 "font": {"size": config.FIGURE_FONT_SIZE + 2},
             },
-            yaxis_title=objective.name,
+            yaxis_title=objective_display_name(objective.name),
             legend={"title": "Budget"},
             margin=dict(t=50, b=0, l=0, r=0),
             xaxis=dict(tickangle=-45),
@@ -485,7 +486,7 @@ class AblationPaths(StaticPlugin):
                 "text": "Change in Objective with Respect to the Previous Ablation Step",
                 "font": {"size": config.FIGURE_FONT_SIZE + 2},
             },
-            yaxis_title=f"Change in {objective.name}",
+            yaxis_title=f"Change in {objective_display_name(objective.name)}",
             legend={"title": "Budget"},
             margin=dict(t=50, b=0, l=0, r=0),
             xaxis=dict(tickangle=-45),
@@ -521,7 +522,7 @@ class AblationPaths(StaticPlugin):
             The figure of the ablation paths.
         """
         # First selected, should always be shown first
-        objective1 = run.get_objective(inputs["objective_id1"]).name
+        objective1 = objective_display_name(run.get_objective(inputs["objective_id1"]).name)
         selected_budget_id = inputs["budget_id"]
         n_hps = inputs["n_hps"]
 

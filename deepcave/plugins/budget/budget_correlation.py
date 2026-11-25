@@ -37,6 +37,7 @@ from scipy import stats
 from deepcave import config
 from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.runs import AbstractRun, Status
+from deepcave.utils.global_objective import objective_display_names
 from deepcave.utils.layout import create_table, get_select_options
 from deepcave.utils.logs import get_logger
 from deepcave.utils.styled_plotty import get_color, save_image
@@ -101,7 +102,7 @@ class BudgetCorrelation(DynamicPlugin):
         Dict[str, Dict[str, Any]]
             A dictionary with the changes.
         """
-        objective_names = run.get_objective_names()
+        objective_names = objective_display_names(run)
         objective_ids = run.get_objective_ids()
         objective_options = get_select_options(objective_names, objective_ids)
 

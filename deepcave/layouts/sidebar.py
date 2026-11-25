@@ -36,11 +36,15 @@ from dash_extensions.enrich import Trigger
 from deepcave import app, queue
 from deepcave.layouts import Layout
 from deepcave.plugins import Plugin
+from deepcave.runs.converters.optuna import optuna_objective_names
 from deepcave.runs.group import Group
 from deepcave.utils.global_objective import (
     DEFAULT_MAIN_OBJECTIVE,
+    NATIVE_OBJECTIVE_PREFIX,
+    OBJECTIVE_LABELS_STORE_ID,
     is_user_attr_objective,
     main_objective_options,
+    objective_display_name,
 )
 from deepcave.utils.sampling import SAMPLING_METHODS_CACHE_KEY
 
@@ -229,6 +233,7 @@ class SidebarLayout(Layout):
                 Output("global-main-objective-selector", "value"),
             ],
             Input("global-run-selector", "value"),
+            Input(OBJECTIVE_LABELS_STORE_ID, "data"),
             [
                 State("global-main-objective-selector", "options"),
                 State("global-main-objective-selector", "value"),
@@ -236,10 +241,11 @@ class SidebarLayout(Layout):
         )
         def refresh_global_main_objective(
             run_id: Optional[str],
+            _labels: Any,
             current_options: List[Dict[str, Any]],
             current_value: Any,
         ) -> Any:
-            """Refresh objective choices when the selected run changes."""
+            """Refresh objective choices when the selected run or labels change."""
             options = self._get_global_objective_options(run_id)
             valid_values = {option["value"] for option in options}
             disabled = not options
@@ -252,7 +258,7 @@ class SidebarLayout(Layout):
                 )
             if options == (current_options or []) and current_value == value:
                 return no_update, no_update, no_update
-            return options, disabled, value
+            return options, disabled, value if current_value != value else no_update
 
         @app.callback(  # type: ignore
             Output("global-objective-direction-container", "hidden"),
@@ -382,6 +388,7 @@ class SidebarLayout(Layout):
                 html.Div(
                     className="position-sticky pt-3",
                     children=[
+                        *self._navigation_layout(top_level=True),
                         html.Div(
                             [
                                 dbc.Label("Run", className="small text-muted mb-1"),
@@ -486,19 +493,25 @@ class SidebarLayout(Layout):
             ],
         )
 
-    def _navigation_layout(self) -> List[Component]:
+    def _navigation_layout(self, top_level: bool = False) -> List[Component]:
         """Build the immutable categorized navigation tree once."""
         layouts = []
         for category, points in self.nav_points.items():
-            layouts.append(
-                html.H6(
-                    className=(
-                        "sidebar-heading d-flex justify-content-between align-items-center "
-                        "px-3 mt-4 mb-1 text-muted"
-                    ),
-                    children=[html.Span(category)],
+            points = [
+                point for point in points if (point[0] == "all_runs_overview") == top_level
+            ]
+            if not points:
+                continue
+            if not top_level:
+                layouts.append(
+                    html.H6(
+                        className=(
+                            "sidebar-heading d-flex justify-content-between align-items-center "
+                            "px-3 mt-4 mb-1 text-muted"
+                        ),
+                        children=[html.Span(category)],
+                    )
                 )
-            )
             point_layouts = []
             for plugin_id, name, icon in points:
                 point_layouts.append(
@@ -543,4 +556,20 @@ class SidebarLayout(Layout):
             run = run_handler.get_run(run_id)
         except RuntimeError:
             return []
-        return main_objective_options(run)
+        options = main_objective_options(run)
+        native_options = [
+            option for option in options if option["value"].startswith(NATIVE_OBJECTIVE_PREFIX)
+        ]
+        if (
+            run.prefix == "Optuna"
+            and len(native_options) == 1
+            and native_options[0]["value"] == DEFAULT_MAIN_OBJECTIVE
+            and run.get_objective_names()[0] == "Objective0"
+        ):
+            metric = run.get_meta().get("optuna_user_attrs", {}).get("objective_metric")
+            name = optuna_objective_names(1, None, metric)[0]
+            if name != "Objective0":
+                option = native_options[0]
+                label = option["label"]
+                option["label"] = objective_display_name(name, None if label == "Objective0" else label)
+        return options

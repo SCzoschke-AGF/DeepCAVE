@@ -25,6 +25,7 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
 )
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
     analysis_card,
     analysis_graph,
@@ -246,7 +247,7 @@ class ParameterDependencies(DynamicPlugin):
     """Separate sampling dependencies, performance interactions, and interpretability."""
 
     id = PLUGIN_ID
-    name = "Parameter Dependencies & Interactions"
+    name = "Parameter Dependencies"
     icon = "fas fa-th"
     help = "plugins/parameter_dependencies.html"
     activate_run_selection = True
@@ -335,7 +336,8 @@ class ParameterDependencies(DynamicPlugin):
             "conditioning": {"options": get_select_options(others), "value": conditioning},
             "objective_id": {
                 "options": get_select_options(
-                    [objective.name for objective in objectives], objective_ids
+                    [objective_display_name(objective.name) for objective in objectives],
+                    objective_ids,
                 ),
                 "value": objective_id if objective_id in objective_ids else objective_ids[0],
             },
@@ -529,6 +531,8 @@ class ParameterDependencies(DynamicPlugin):
             joint_figure(pair, target, conditioning, "deviation"),
             ranking,
             diagnostics,
-            conditional_figure(pair, effect, target, conditioning, objective.name),
+            conditional_figure(
+                pair, effect, target, conditioning, objective_display_name(objective.name)
+            ),
             joint_figure(pair, target, conditioning, "support"),
         ]

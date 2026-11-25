@@ -11,7 +11,11 @@ import plotly.graph_objects as go
 from deepcave.runs import AbstractRun
 from deepcave.utils.analysis_layout import style_analysis
 from deepcave.utils.cost_efficiency import select_elite_indices
-from deepcave.utils.global_objective import main_objective_options, resolve_main_objective_id
+from deepcave.utils.global_objective import (
+    main_objective_options,
+    objective_display_name,
+    resolve_main_objective_id,
+)
 from deepcave.utils.performance_cost import _finite, pareto_indices
 from deepcave.utils.styled_plotty import get_color
 
@@ -25,7 +29,7 @@ def candidate_data(run: AbstractRun) -> Dict[str, Any]:
     storage = meta["optuna_storage_identity"]
     objectives = {}
     keymap = {}
-    for option in main_objective_options(run):
+    for option in main_objective_options(run, use_labels=False):
         token = option["value"]
         index = resolve_main_objective_id(run, token)
         objective = run.get_objective(index)
@@ -206,7 +210,7 @@ def scatter_figure(
     label = next(
         (row["metric_info"][objective]["label"] for row in valid), objective or "Objective"
     )
-    figure.update_yaxes(title=label)
+    figure.update_yaxes(title=objective_display_name(label))
     if elite_indices:
         for axis, values in (
             ("x", [valid[i]["duration"] for i in elite_indices]),
@@ -346,10 +350,11 @@ def parallel_figure(
     info = next(
         (row["metric_info"][objective] for row in rows if objective in row["metric_info"]), {}
     )
+    label = objective_display_name(info.get("label", objective or "unavailable"))
     dimensions.extend(
         [
             _dimension(
-                "Objective · " + info.get("label", objective or "unavailable"),
+                "Objective · " + label,
                 [row["metrics"].get(objective) for row in rows],
             ),
             _dimension("Duration (s)", [row["duration"] for row in rows]),

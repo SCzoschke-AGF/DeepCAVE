@@ -1,0 +1,576 @@
+.study-lineage,
+.lineage-dialog {
+    --lineage-surface: var(--bs-tertiary-bg, #f2f3f6);
+    --lineage-border: var(--bs-border-color, #a7afbb);
+    --lineage-ink: var(--bs-body-color, #212529);
+    --lineage-muted: var(--bs-secondary-color, #526075);
+    --lineage-arrow: var(--bs-secondary-color, #697587);
+}
+
+.lineage-tab-strip,
+.lineage-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.lineage-tab-strip > .nav {
+    flex: 1 1 auto;
+}
+
+.lineage-toolbar > .form-select {
+    width: min(100%, 20rem);
+}
+
+.lineage-toolbar .btn:not(.btn-outline-danger) {
+    color: var(--lineage-ink);
+    border-color: var(--lineage-border);
+}
+
+.lineage-toolbar .btn:not(.btn-outline-danger):hover {
+    background: var(--lineage-surface);
+}
+
+.study-lineage {
+    color: var(--lineage-ink);
+}
+
+.lineage-muted {
+    color: var(--lineage-muted);
+}
+
+.lineage-workspace {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 1rem;
+}
+
+.lineage-sources {
+    background: var(--lineage-background, var(--bs-body-bg, #fff));
+    font-size: 0.875rem;
+    max-height: 60vh;
+    overflow: auto;
+}
+
+.lineage-source-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.lineage-source-table th {
+    position: sticky;
+    top: 0;
+    padding: 0.65rem 1.25rem;
+    background: var(--lineage-surface);
+    color: var(--lineage-muted);
+    font-size: inherit;
+    font-weight: 600;
+}
+
+.lineage-source-table th:first-child {
+    width: 65%;
+}
+
+.lineage-source-table td {
+    padding: 0;
+    border-top: 1px solid color-mix(in srgb, var(--lineage-border) 25%, transparent);
+    vertical-align: top;
+}
+
+.lineage-source-table .lineage-source-empty,
+.lineage-source-table .lineage-source-memberships {
+    padding: 0.5rem 1.25rem;
+    color: var(--lineage-muted);
+    overflow-wrap: anywhere;
+}
+
+.lineage-source-run {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.5rem 1.25rem;
+    border: 0;
+    background: transparent;
+    color: var(--bs-link-color, #2863ad);
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: grab;
+}
+
+.lineage-source-dot {
+    flex: 0 0 0.875rem;
+    height: 0.875rem;
+    border-radius: 50%;
+}
+
+.lineage-source-run:disabled {
+    color: var(--lineage-muted);
+    cursor: default;
+}
+
+.lineage-source-run:not(:disabled):hover {
+    background: var(--lineage-surface);
+}
+
+.lineage-source-run:focus-visible {
+    outline: 2px solid var(--bs-primary, #4563ff);
+    outline-offset: -2px;
+}
+
+.lineage-drop-zone {
+    display: grid;
+    place-items: center;
+    min-height: 3.25rem;
+    border: 1px dashed var(--lineage-border);
+    border-radius: 0.55rem;
+    color: var(--lineage-muted);
+    font-size: 1.5rem;
+}
+
+.lineage-drop-zone > span {
+    pointer-events: none;
+}
+
+.lineage-drop-zone.is-over {
+    border-color: var(--bs-primary, #4563ff);
+    background: var(--lineage-surface);
+    color: var(--bs-primary, #4563ff);
+}
+
+.lineage-graph-grid {
+    --lineage-icon-size: 1.625rem;
+    --lineage-row-inset: 2rem;
+    --lineage-row-gap: 0.85rem;
+    --lineage-port: calc(var(--lineage-row-inset) + var(--lineage-icon-size) / 2 - 1px);
+    --lineage-divider: color-mix(in srgb, var(--lineage-border) 60%, transparent);
+    display: grid;
+    position: relative;
+    align-items: stretch;
+}
+
+.lineage-graph-scroll {
+    overflow-x: auto;
+}
+
+.lineage-graph-scroll:has(.dropdown-menu.show) {
+    padding-bottom: 12rem;
+    margin-bottom: -12rem;
+}
+
+.lineage-node {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) fit-content(35%) auto;
+    align-items: start;
+    gap: var(--lineage-row-gap);
+    height: 100%;
+    padding: 0.9rem 0.85rem 0.9rem var(--lineage-row-inset);
+    background: var(--lineage-surface);
+    line-height: 1.4;
+}
+
+.lineage-graph-grid--branched {
+    --lineage-row-inset: 1rem;
+    --lineage-row-gap: 0.5rem;
+}
+
+.lineage-graph-grid--branched :is(.lineage-node, .lineage-notes) {
+    margin-right: 8px;
+}
+
+.lineage-study-icon {
+    --lineage-icon-color: #c77a22;
+    display: grid;
+    place-items: center;
+    width: var(--lineage-icon-size);
+    aspect-ratio: 1;
+    border-radius: 0.42rem;
+    background: var(--lineage-icon-color);
+}
+
+.lineage-study-icon::before,
+.lineage-study-icon::after {
+    grid-area: 1 / 1;
+    clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+    content: "";
+}
+
+.lineage-study-icon::before {
+    width: 1rem;
+    height: 1.125rem;
+    background: #fff;
+}
+
+.lineage-study-icon::after {
+    width: 0.81rem;
+    height: 0.91rem;
+    background: var(--lineage-icon-color);
+}
+
+.lineage-study-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.lineage-study-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.3rem;
+}
+
+.lineage-study-title label {
+    min-width: 0;
+}
+
+.lineage-study-name,
+.lineage-best {
+    font-weight: 700;
+}
+
+.lineage-study-name {
+    display: block;
+    field-sizing: content;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+}
+
+.lineage-study-name:focus-visible {
+    outline: 1px solid var(--bs-primary, #4563ff);
+    outline-offset: 2px;
+}
+
+.lineage-study-details {
+    margin-top: 0.12rem;
+}
+
+.lineage-study-details,
+.lineage-study-title > span {
+    font-size: 0.85rem;
+}
+
+.lineage-best {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: end;
+    gap: 0.12rem 0.6rem;
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.lineage-node .lineage-node-menu-toggle {
+    padding: 0 0.25rem;
+    color: var(--lineage-muted);
+    background: transparent;
+    border-color: transparent;
+    font-size: 0;
+    text-decoration: none;
+}
+
+.lineage-node .lineage-node-menu-toggle:hover {
+    color: var(--lineage-ink);
+}
+
+.lineage-node-menu-toggle::before {
+    content: "⋯";
+    font-size: 1.15rem;
+    line-height: 1;
+}
+
+.lineage-node-menu-toggle::after {
+    display: none;
+}
+
+.lineage-notes {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.18rem;
+    min-width: 0;
+    padding: calc(0.55rem + var(--lineage-note-top)) 0.85rem
+        calc(0.7rem + var(--lineage-note-bottom))
+        calc(var(--lineage-row-inset) + var(--lineage-icon-size) + var(--lineage-row-gap) + 0.5rem);
+    border-block: 1px solid var(--lineage-divider);
+}
+
+.lineage-endpoints {
+    font-size: 0.83rem;
+    overflow-wrap: anywhere;
+}
+
+.lineage-edge-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.18rem;
+}
+
+.lineage-edge-input {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    border-radius: 0.15rem;
+    background: transparent;
+    color: var(--lineage-ink);
+    font: inherit;
+}
+
+.lineage-edge-input::placeholder {
+    color: var(--lineage-muted);
+    opacity: 1;
+}
+
+.lineage-edge-input:focus {
+    background: var(--lineage-surface);
+    outline: 1px solid var(--bs-primary, #4563ff);
+    outline-offset: 2px;
+}
+
+.lineage-edge-description {
+    field-sizing: content;
+    resize: none;
+    line-height: 1.4;
+}
+
+.lineage-edge-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.18rem 1.2rem;
+}
+
+.lineage-edge-objective,
+.lineage-edge-selection {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+    color: var(--lineage-muted);
+    font-size: 0.875rem;
+    cursor: text;
+}
+
+.lineage-edge-selection {
+    flex: 1 1 9rem;
+}
+
+.lineage-edge-selection .lineage-edge-input {
+    min-width: 0;
+}
+
+.lineage-edge-choice {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    color: var(--lineage-ink);
+    overflow-wrap: anywhere;
+}
+
+.lineage-edge-choice .lineage-edge-input {
+    position: absolute;
+    inset: 0;
+    font-weight: 700;
+    opacity: 0;
+}
+
+.lineage-edge-choice:focus-within .lineage-edge-input {
+    opacity: 1;
+}
+
+.lineage-edge-choice:focus-within .lineage-edge-value {
+    visibility: hidden;
+}
+
+.lineage-edge-value:empty::before {
+    content: "objective";
+    color: var(--lineage-muted);
+    font-weight: 400;
+}
+
+.lineage-connector {
+    position: absolute;
+    inset: 0;
+    grid-column: 1 / -1;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lineage-arrow);
+    pointer-events: none;
+    --top-bend: 0px;
+    --bottom-bend: 0px;
+}
+
+.lineage-connector > span {
+    position: absolute;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.lineage-connector:not(.lineage-connector--bent) {
+    inset-block: -1.5rem -0.35rem;
+}
+
+.lineage-connector-start,
+.lineage-connector-end,
+.lineage-connector-rail {
+    border-left: 2px solid currentColor;
+}
+
+.lineage-connector-start {
+    left: var(--source);
+    top: 0;
+    bottom: 8px;
+}
+
+.lineage-connector--bent .lineage-connector-start {
+    height: var(--top-bend);
+    bottom: auto;
+}
+
+.lineage-connector-top {
+    top: var(--top-bend);
+    left: min(var(--source), var(--middle));
+    width: max(calc(var(--source) - var(--middle)), calc(var(--middle) - var(--source)));
+    border-top: 1px solid currentColor;
+}
+
+.lineage-connector-rail {
+    top: var(--top-bend);
+    bottom: var(--bottom-bend);
+    left: var(--middle);
+}
+
+.lineage-connector-bottom {
+    bottom: var(--bottom-bend);
+    left: var(--middle);
+    width: calc(var(--target) - var(--middle));
+    border-bottom: 1px solid currentColor;
+}
+
+.lineage-connector-end {
+    left: var(--target);
+    top: var(--top-bend);
+    bottom: 8px;
+}
+
+.lineage-connector-rail ~ .lineage-connector-end {
+    top: auto;
+    height: max(0px, calc(var(--bottom-bend) - 8px));
+}
+
+.lineage-connector::after {
+    position: absolute;
+    left: calc(var(--target) - 4px);
+    bottom: 0;
+    border-top: 9px solid currentColor;
+    border-inline: 5px solid transparent;
+    content: "";
+    pointer-events: auto;
+}
+
+.lineage-connector > span::before {
+    position: absolute;
+    inset: -3px;
+    content: "";
+}
+
+.lineage-dialog .form-label {
+    font-size: 0.92rem;
+    font-weight: 600;
+}
+
+.lineage-dialog input:placeholder-shown + .lineage-objective-clear {
+    display: none;
+}
+
+.lineage-dialog .Select-value-label {
+    color: var(--lineage-ink) !important;
+}
+
+@media (min-width: 768px) {
+    .lineage-dialog:has(.lineage-study-picker) {
+        max-width: min(48rem, calc(100% - 3.5rem));
+    }
+}
+
+.lineage-dialog .Select-menu-outer {
+    position: static;
+}
+
+.lineage-study-picker .VirtualizedSelectOption {
+    padding: 0.35rem 0.65rem;
+    border-bottom: 1px solid var(--lineage-border);
+}
+
+.lineage-study-picker .VirtualizedSelectOption .lineage-study-option-label {
+    display: -webkit-box;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: 1.3;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+.lineage-study-picker .Select--multi .Select-value {
+    display: inline-flex;
+    max-width: calc(100% - 10px);
+}
+
+.lineage-study-picker .Select-value-label {
+    min-width: 0;
+}
+
+.lineage-study-picker .Select-value-label .lineage-study-option-label {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-bs-theme="light"]) :is(.study-lineage, .lineage-dialog) {
+        --lineage-surface: var(--bs-tertiary-bg, #262a31);
+        --lineage-border: var(--bs-border-color, #565e6b);
+        --lineage-ink: #eef1f6;
+        --lineage-muted: var(--bs-secondary-color, #c0c8d5);
+        --lineage-arrow: var(--bs-secondary-color, #aab4c3);
+        --lineage-background: #1b1e24;
+    }
+}
+
+[data-bs-theme="dark"] :is(.study-lineage, .lineage-dialog) {
+    --lineage-surface: var(--bs-tertiary-bg, #262a31);
+    --lineage-border: var(--bs-border-color, #565e6b);
+    --lineage-ink: #eef1f6;
+    --lineage-muted: var(--bs-secondary-color, #c0c8d5);
+    --lineage-arrow: var(--bs-secondary-color, #aab4c3);
+    --lineage-background: var(--bs-body-bg, #1b1e24);
+}
+
+.study-lineage {
+    background: var(--lineage-background, transparent);
+}
+
+.study-lineage :is(.form-select, .dropdown-menu, .dropdown-item),
+.lineage-dialog :is(.modal-content, .form-control, .Select-control, .Select-menu-outer) {
+    background-color: var(--lineage-background, var(--bs-body-bg, #fff));
+    color: var(--lineage-ink);
+}
+
+.study-lineage .dropdown-item:hover {
+    background-color: var(--lineage-surface);
+}
+
+.lineage-dialog .VirtualizedSelectFocusedOption {
+    background: var(--lineage-surface);
+}

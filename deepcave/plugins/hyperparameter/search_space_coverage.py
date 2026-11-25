@@ -68,7 +68,6 @@ from deepcave.plugins.hyperparameter.coverage_views import (
     _growth_figure,
     _id,
     _module_summary,
-    _overview,
     _pair_legend,
     _pair_matrix,
     _pair_panel,
@@ -84,6 +83,7 @@ from deepcave.plugins.hyperparameter.performance_coverage_views import (
     register_performance_callbacks,
 )
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name
 
 PREFIX = "search_space_coverage"
 ANALYSES = {
@@ -349,11 +349,12 @@ def _elite_trials(run: Any, proportion: float) -> Tuple[List[int], str]:
         value = trial.costs[objective_id]
         if trial.status == Status.SUCCESS and value is not None and np.isfinite(value):
             rows.append({"history_index": index, "objective": float(value)})
+    label = objective_display_name(objective.name)
     if not rows:
-        return [], f"Elite unavailable: no successful trials with {objective.name}"
+        return [], f"Elite unavailable: no successful trials with {label}"
     trials, _, _ = _add_trial_statistics(pd.DataFrame(rows), objective.optimize, proportion)
     indices = trials.loc[trials["is_elite"], "history_index"].astype(int).tolist()
-    return indices, f"Elite: best {100 * proportion:g}% ({objective.name})"
+    return indices, f"Elite: best {100 * proportion:g}% ({label})"
 
 
 def _objective_values(run: Any) -> Tuple[List[Any], str, str]:
@@ -364,7 +365,7 @@ def _objective_values(run: Any) -> Tuple[List[Any], str, str]:
     objective = objectives[0]
     objective_id = run.get_objective_id(objective)
     values = [trial.costs[objective_id] for trial in run.history if trial.status == Status.SUCCESS]
-    return values, objective.name, objective.optimize
+    return values, objective_display_name(objective.name), objective.optimize
 
 
 def _analysis_panel(analysis: str, summary: bool = False) -> Any:
@@ -650,11 +651,7 @@ class SearchSpaceCoverage(Plugin):
 
     @interactive
     def __call__(self, render_button: bool = False) -> List[Any]:
-        """Build five question-focused tabs, retaining every module's explicit controls."""
-        overview = [
-            html.Div(id=_id("overview")),
-            html.Div(id=_id("definition")),
-        ]
+        """Build three question-focused tabs, retaining every module's explicit controls."""
         univariate = html.Section(
             [
                 html.Div(
@@ -1033,78 +1030,6 @@ class SearchSpaceCoverage(Plugin):
             ],
             className="coverage-global-layout",
         )
-        growth = _card(
-            "Coverage Growth",
-            [
-                dcc.Store(id=_id("global-detail")),
-                _analysis_panel("radius", summary=True),
-                html.Section(
-                    id=_id("radius-section"),
-                    style={"display": "none"},
-                    children=[
-                        html.Div(id=_id("radius-result")),
-                        html.H4("Largest uncovered regions"),
-                        html.Div(
-                            [
-                                _table(
-                                    [],
-                                    ["region", "distance"],
-                                    id=_id("regions"),
-                                    cell_selectable=True,
-                                    page_size=5,
-                                ),
-                                html.Div(id=_id("region-detail")),
-                            ],
-                            className="coverage-regions",
-                        ),
-                    ],
-                ),
-                html.Div(
-                    [_analysis_panel("growth"), _analysis_panel("growth_baseline")],
-                    className="coverage-growth-modules",
-                ),
-                html.Div(
-                    [
-                        html.Div(
-                            [
-                                dbc.Label("Metric"),
-                                dcc.Dropdown(
-                                    id=_id("growth-metric"),
-                                    value="p95_radius",
-                                    clearable=False,
-                                    options=[
-                                        {"label": label, "value": key}
-                                        for key, label in GROWTH_METRICS.items()
-                                    ],
-                                ),
-                            ],
-                            className="coverage-selector",
-                        ),
-                        dbc.Checklist(
-                            id=_id("growth-overlay"),
-                            value=[],
-                            inline=True,
-                            options=[
-                                {
-                                    "label": "+ Random expectation",
-                                    "value": "random",
-                                    "disabled": True,
-                                }
-                            ],
-                        ),
-                    ],
-                    className="coverage-toolbar",
-                ),
-                dcc.Graph(
-                    id=_id("growth-graph"),
-                    responsive=True,
-                    style={"height": "330px"},
-                    figure=_empty_figure("Run coverage growth to see its trajectory."),
-                    config={"displaylogo": False},
-                ),
-                html.Small(id=_id("growth-note")),
-            ],
-        )
         settings = dbc.Offcanvas(
             [
                 html.P(
@@ -1184,14 +1109,12 @@ class SearchSpaceCoverage(Plugin):
                     settings,
                     dbc.Tabs(
                         [
-                            dbc.Tab(overview, label="Overview", tab_id="overview"),
                             dbc.Tab(univariate, label="Univariate", tab_id="univariate"),
                             dbc.Tab(pairwise, label="Pairwise", tab_id="pairwise"),
                             dbc.Tab(global_view, label="Global", tab_id="global"),
-                            dbc.Tab(growth, label="Growth", tab_id="growth"),
                         ],
                         id=_id("tabs"),
-                        active_tab="overview",
+                        active_tab="univariate",
                     ),
                 ],
                 className="coverage-suite",
@@ -1400,8 +1323,6 @@ class SearchSpaceCoverage(Plugin):
             return missing_tuple_page(result, row, group, page)
 
         @app.callback(  # type: ignore[untyped-decorator]
-            Output(_id("overview"), "children"),
-            Output(_id("definition"), "children"),
             Output(_id("context"), "data"),
             Output(_id("header-summary"), "children"),
             Input("global-run-selector", "value"),
@@ -1411,11 +1332,11 @@ class SearchSpaceCoverage(Plugin):
         )
         def automatic(run_id: str, _: Any, revision: int, previous: Any) -> Any:
             if not run_id:
-                return html.P("Select a run to inspect its search-space coverage."), [], None, ""
+                return None, "Select a run to inspect its search-space coverage."
             if ctx.triggered_id == "general-cache-cleared-trigger":
                 clear_coverage_cache()
             run = run_handler.get_run(run_id)
-            data, marginals = _prepared(run)
+            data, _ = _prepared(run)
             sampler = _sampler(run)
             context = {
                 "run_id": run_id,
@@ -1426,10 +1347,7 @@ class SearchSpaceCoverage(Plugin):
             }
             if previous == context:
                 raise PreventUpdate
-            view = _overview(data, marginals, sampler)
             return (
-                view.children[0],
-                view.children[1],
                 context,
                 f"{data.count:,} trials · {len(data.axes)} parameters · "
                 + (f"{sampler} sampler" if sampler != "Not recorded" else "Sampler not recorded"),

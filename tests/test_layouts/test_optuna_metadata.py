@@ -10,6 +10,7 @@ from dash.development.base_component import Component
 
 from deepcave.layouts.optuna_metadata import (
     optuna_metadata_page,
+    optuna_trial_details,
     read_study_metadata,
     study_metadata_url,
 )
@@ -87,9 +88,16 @@ def test_metadata_page_resolves_database_identity_and_displays_full_values(sourc
     assert nested.children[0].children[0].children[0].children == "family"
     assert nested.children[0].children[0].children[1].children == "tree"
     assert nested.children[0].children[1].children[1].children == "1, 2"
-    trials = page[-1].children
-    assert len(trials) == 3
-    assert isinstance(trials[0].children[1], dbc.Table)
+    identifier = url.rsplit("/", 1)[-1]
+    assert page[-2].options == [
+        {"label": "Trial 0 · COMPLETE", "value": 0},
+        {"label": "Trial 1 · FAIL", "value": 1},
+        {"label": "Trial 2 · RUNNING", "value": 2},
+    ]
+    assert getattr(page[-1].children, "children", None) is None
+    assert optuna_trial_details(identifier, None, handler, str(database)) is None
+    complete = optuna_trial_details(identifier, 0, handler, str(database))
+    assert isinstance(complete, dbc.Table)
 
     def text(node):
         if isinstance(node, Component):
@@ -99,7 +107,9 @@ def test_metadata_page_resolves_database_identity_and_displays_full_values(sourc
             return " ".join(text(child) for child in node)
         return str(node)
 
-    assert "<script>example</script>" in text(trials[0])
+    assert "<script>example</script>" not in text(page)
+    assert "<script>example</script>" in text(complete)
+    assert "details" in text(optuna_trial_details(identifier, 1, handler, str(database)))
     missing = optuna_metadata_page("unknown", handler, str(database))
     assert "not available" in missing[-1].children
     no_database = optuna_metadata_page(url.rsplit("/", 1)[-1], handler, None)

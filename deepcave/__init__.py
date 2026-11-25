@@ -70,10 +70,24 @@ def get_app(title: str) -> Any:
     import dash_bootstrap_components as dbc
     from dash_extensions.enrich import (
         DashProxy,
-        MultiplexerTransform,
+        DashTransform,
         NoOutputTransform,
         TriggerTransform,
     )
+
+    class NativeDuplicateOutputs(DashTransform):
+        """Keep circular callbacks intact when several callbacks share an output."""
+
+        def apply(self, callbacks: Any, clientside_callbacks: Any) -> Any:
+            outputs: dict = {}
+            for callback in callbacks + clientside_callbacks:
+                for output in callback.outputs:
+                    outputs.setdefault(str(output), []).append(output)
+            for shared in outputs.values():
+                if len(shared) > 1:
+                    for output in shared:
+                        output.allow_duplicate = True
+            return callbacks, clientside_callbacks
 
     app = DashProxy(
         __name__,
@@ -81,11 +95,12 @@ def get_app(title: str) -> Any:
         update_title="",
         external_stylesheets=[dbc.themes.BOOTSTRAP, dbc.icons.FONT_AWESOME],
         suppress_callback_exceptions=True,
+        prevent_initial_callbacks="initial_duplicate",
         transforms=[
             # enable use of Trigger objects
             TriggerTransform(),
             # makes it possible to target an output multiple times in callbacks
-            MultiplexerTransform(),
+            NativeDuplicateOutputs(),
             # enable use of ServersideOutput objects
             # ServersideOutputTransform(),
             # enable callbacks without output

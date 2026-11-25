@@ -438,21 +438,6 @@ thead {
     overflow-wrap: anywhere;
 }
 
-#overview-show_raw_data {
-    background: #fff;
-    border-color: #cbd5e1;
-    color: #526075;
-    font-size: 0.8rem;
-    border-radius: 0.5rem;
-}
-
-#overview-show_raw_data:hover,
-#overview-show_raw_data:focus-visible {
-    background: #edf4ff;
-    border-color: #0d6efd;
-    color: #1859bd;
-}
-
 @media (max-width: 991.98px) {
     .run-metadata-grid {
         grid-template-columns: minmax(0, 1fr);
@@ -3667,27 +3652,12 @@ table.table.exclude-head tbody {
     border-top: 1px solid #e2e8f0;
 }
 
-.coverage-univariate-row > summary {
+.coverage-univariate-row {
     display: grid;
-    grid-template-columns: minmax(160px, 20%) minmax(240px, min(48%, 700px)) minmax(280px, 1fr) 16px;
+    grid-template-columns: minmax(160px, 20%) minmax(240px, min(48%, 700px)) minmax(280px, 1fr);
     align-items: center;
     gap: 1rem;
     padding: 0.4rem 1.25rem;
-    cursor: pointer;
-    list-style: none;
-}
-
-.coverage-univariate-row > summary::-webkit-details-marker {
-    display: none;
-}
-
-.coverage-univariate-row > summary:hover {
-    background: #f8fafc;
-}
-
-.coverage-univariate-row > summary:focus-visible {
-    outline: 2px solid #7067ff;
-    outline-offset: -2px;
 }
 
 .coverage-univariate-name {
@@ -3750,23 +3720,9 @@ table.table.exclude-head tbody {
     font-weight: 700;
 }
 
-.coverage-univariate-chevron {
-    font-size: 1.5rem;
-    transition: transform 0.15s;
-}
-
-.coverage-univariate-row[open] > summary .coverage-univariate-chevron {
-    transform: rotate(90deg);
-}
-
-.coverage-univariate-detail {
-    border-top: 1px solid #e2e8f0;
-    padding: 1.25rem;
-}
-
 @media (max-width: 1200px) {
-    .coverage-univariate-row > summary {
-        grid-template-columns: minmax(140px, 180px) minmax(0, 1fr) 16px;
+    .coverage-univariate-row {
+        grid-template-columns: minmax(140px, 180px) minmax(0, 1fr);
     }
 
     .coverage-univariate-metrics {
@@ -3775,10 +3731,6 @@ table.table.exclude-head tbody {
         margin-bottom: 0.5rem;
     }
 
-    .coverage-univariate-chevron {
-        grid-column: 3;
-        grid-row: 1;
-    }
 }
 
 @media (max-width: 700px) {
@@ -3787,8 +3739,8 @@ table.table.exclude-head tbody {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .coverage-univariate-row > summary {
-        grid-template-columns: minmax(0, 1fr) 16px;
+    .coverage-univariate-row {
+        grid-template-columns: minmax(0, 1fr);
         gap: 0.5rem;
         padding: 0.75rem;
     }
@@ -3797,10 +3749,6 @@ table.table.exclude-head tbody {
     .coverage-univariate-metrics {
         grid-column: 1 / -1;
         grid-row: auto;
-    }
-
-    .coverage-univariate-chevron {
-        grid-column: 2;
     }
 
     .coverage-univariate-metrics .coverage-metric {

@@ -52,6 +52,7 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
 from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import analysis_graph, style_analysis_panel
 from deepcave.utils.configspace import normalized_configuration_matrix
 from deepcave.utils.hash import string_to_hash
@@ -1516,7 +1517,11 @@ def _constraints_table(data: Dict[str, Any]) -> Component:
 def _trial_table(data: Dict[str, Any]) -> Component:
     columns = [
         {"name": "Trial", "id": "trial_id", "type": "numeric"},
-        {"name": data["objective_name"], "id": "objective", "type": "numeric"},
+        {
+            "name": objective_display_name(data["objective_name"]),
+            "id": "objective",
+            "type": "numeric",
+        },
         {"name": "Cluster", "id": "cluster", "type": "numeric"},
     ]
     columns.extend({"name": name, "id": f"hp::{name}"} for name in data["parameters"])

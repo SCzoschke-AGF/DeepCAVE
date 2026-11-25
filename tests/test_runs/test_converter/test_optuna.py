@@ -293,7 +293,11 @@ def test_converter_retains_study_name_attribute(tmp_path: Path, study_descriptio
 
 def test_converter_preserves_arbitrary_study_user_attributes(tmp_path: Path) -> None:
     study = optuna.create_study(study_name="original-name", direction="minimize")
-    attributes = {"experiment_label": "batch-42", "details": {"dataset": "example"}}
+    attributes = {
+        "experiment_label": "batch-42",
+        "details": {"dataset": "example"},
+        "objective_metric": "cv_average_precision_mean",
+    }
     for key, value in attributes.items():
         study.set_user_attr(key, value)
     study.add_trial(create_trial(value=0.4))
@@ -302,6 +306,7 @@ def test_converter_preserves_arbitrary_study_user_attributes(tmp_path: Path) -> 
 
     assert run.meta["optuna_user_attrs"] == attributes
     assert run.name == "original-name"
+    assert run.get_objective_names() == ["cv_average_precision_mean", "Time"]
 
 
 def test_converter_retains_sampler_name(tmp_path: Path) -> None:

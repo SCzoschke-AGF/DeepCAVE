@@ -11,6 +11,7 @@ from itertools import groupby
 from pathlib import Path
 
 from deepcave.evaluators.sensitivity import canonical, resolve_attribute
+from deepcave.runs.converters.optuna import optuna_objective_names
 
 REFERENCE_CACHE_KEY = "sensitivity_reference_trials"
 DATASET_KEYS = ("dataset_sha256", "dataset_hash", "data_hash", "dataset_id", "dataset")
@@ -75,11 +76,20 @@ def _trial_objectives(connection: sqlite3.Connection, trial_id: int, study_id: i
             (trial_id,),
         )
     ]
-    names_row = connection.execute(
-        "SELECT value_json FROM study_system_attributes WHERE study_id = ? AND key = 'study:metric_names'",
-        (study_id,),
+    count, metric_names, objective_metric = connection.execute(
+        """SELECT COUNT(*),
+                  (SELECT value_json FROM study_system_attributes
+                   WHERE study_id = :study_id AND key = 'study:metric_names'),
+                  (SELECT value_json FROM study_user_attributes
+                   WHERE study_id = :study_id AND key = 'objective_metric')
+           FROM study_directions WHERE study_id = :study_id""",
+        {"study_id": study_id},
     ).fetchone()
-    names = json.loads(names_row[0]) if names_row else None
+    names = optuna_objective_names(
+        count,
+        json.loads(metric_names) if metric_names else None,
+        json.loads(objective_metric) if objective_metric else None,
+    )
     attributes = {}
     for name, encoded in connection.execute(
         "SELECT key, value_json FROM trial_user_attributes WHERE trial_id = ?", (trial_id,)
@@ -89,10 +99,7 @@ def _trial_objectives(connection: sqlite3.Connection, trial_id: int, study_id: i
             attributes[name] = value
     return {
         "values": values,
-        "metrics": {
-            "metric:" + (names[index] if names else f"Objective{index}"): value
-            for index, value in enumerate(values)
-        },
+        "metrics": {"metric:" + name: value for name, value in zip(names, values)},
         "user_attrs": attributes,
     }
 
