@@ -47,9 +47,14 @@
     document.addEventListener("click", function (event) {
         const clearObjective = event.target.closest(".lineage-objective-clear");
         if (clearObjective) {
-            const input = clearObjective.previousElementSibling;
+            const input = clearObjective.parentElement.querySelector("input");
             window.dash_clientside.set_props(JSON.parse(input.id), {value: ""});
             input.focus();
+            return;
+        }
+        const membership = event.target.closest(".lineage-source-membership");
+        if (membership) {
+            window.dash_clientside.set_props("lineage-select", {value: membership.dataset.lineage});
             return;
         }
         const source = event.target.closest(".lineage-source-run:not(:disabled)");
@@ -70,18 +75,27 @@
             });
             return;
         }
-        if (!field.matches(".lineage-edge-input")) return;
+        const isPicker = field.matches(".lineage-objective-picker");
+        if (!isPicker && !field.matches(".lineage-edge-input")) return;
         const edge = field.closest("[data-edge]");
-        if (field.name === "objective") {
-            const value = field.value.trim();
-            const option = Array.from(field.list.options).find((item) => item.value === value);
-            edge.querySelector(".lineage-edge-value").textContent = option?.dataset.display || value;
+        const input = isPicker ? field.parentElement.querySelector("input") : field;
+        const value = field.value;
+        if (isPicker) {
+            window.dash_clientside.set_props(edge ? input.id : JSON.parse(input.id), {value});
+            field.value = "";
+        }
+        if (!edge) return;
+        if (input.name === "objective") {
+            const picker = edge.querySelector(".lineage-objective-picker");
+            const objective = value.trim();
+            const option = Array.from(picker?.options ?? []).find((item) => item.value === objective);
+            edge.querySelector(".lineage-edge-value").textContent = option?.textContent || objective;
         }
         send("lineage-inline-edit", {
             lineage: edge.dataset.lineage,
             edge: edge.dataset.edge,
-            field: field.name,
-            value: field.value,
+            field: input.name,
+            value,
         });
     });
 

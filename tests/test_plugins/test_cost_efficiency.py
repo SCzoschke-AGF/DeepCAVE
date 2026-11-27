@@ -75,18 +75,10 @@ def _native_links_and_no_image_export(monkeypatch):
     )
 
 
-def test_page_registration_structure_and_global_objective_only():
+def test_standalone_page_is_unregistered_and_uses_global_objective():
     plugin = CostEfficiency()
-    assert plugin.name == "Compuational Cost"
-    assert [item.name for item in Config().PLUGINS["Hyperparameter Analysis"]] == [
-        "1-D Analyses",
-        "2-D Analyses",
-        "HPO Planner",
-        "Compuational Cost",
-        "Importances",
-        "Partial Dependencies",
-    ]
-    assert "Cost & Efficiency" not in Config().PLUGINS
+    registered_ids = {item.id for items in Config().PLUGINS.values() for item in items}
+    assert plugin.id not in registered_ids
     inputs = plugin.get_input_layout(plugin.register_input)
     assert inputs == []
     filters = plugin.get_filter_layout(lambda a, b: plugin.register_input(a, b, filter=True))

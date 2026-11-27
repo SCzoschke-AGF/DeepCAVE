@@ -382,7 +382,7 @@ def _distribution_figure(row: Dict) -> go.Figure:
     )
 
 
-def _add_largest_gap(figure: go.Figure, row: Dict) -> None:
+def _add_largest_gap(figure: go.Figure, row: Dict, show_percentage: bool = False) -> None:
     """Anchor a gap bracket and trial rug to exact, unsampled CDF coordinates."""
     if row["cardinality"] is not None:
         return
@@ -494,7 +494,9 @@ def _add_largest_gap(figure: go.Figure, row: Dict) -> None:
         x=(lower + upper) / 2,
         y=1.17,
         yref="paper",
-        text="<b>Largest gap</b>",
+        text=(
+            f"<b>Largest gap · {gap['width']:.2%}</b>" if show_percentage else "<b>Largest gap</b>"
+        ),
         showarrow=False,
         yanchor="bottom",
         font=dict(color=orange, size=10),
@@ -521,7 +523,10 @@ def _add_largest_gap(figure: go.Figure, row: Dict) -> None:
     )
 
 
-def _univariate_preview(row: Dict, mode: str) -> Any:
+def univariate_preview_figure(
+    row: Dict, mode: str = "distribution", *, show_gap_percentage: bool = False
+) -> go.Figure:
+    """Build the compact univariate plot with an optional visible gap percentage."""
     continuous = row["cardinality"] is None
     ecdf = mode == "ecdf" and (continuous or row["type"] == "integer")
     if ecdf:
@@ -570,9 +575,29 @@ def _univariate_preview(row: Dict, mode: str) -> Any:
         figure.update_xaxes(type="category")
     if ecdf:
         figure.update_yaxes(range=[0, 1.05])
-    _add_largest_gap(figure, row)
+    _add_largest_gap(figure, row, show_percentage=show_gap_percentage)
+    if show_gap_percentage and not continuous:
+        if row["type"] in ("categorical", "constant"):
+            label, count = "Unseen values", row["unseen_count"]
+        else:
+            label, count = "Largest gap", row["largest_missing_run"]
+        figure.add_annotation(
+            x=1,
+            y=1,
+            xref="paper",
+            yref="paper",
+            text=f"<b>{label} · {count / row['cardinality']:.2%}</b>",
+            xanchor="right",
+            yanchor="bottom",
+            showarrow=False,
+            font=dict(color="#f4511e", size=10),
+        )
+    return figure
+
+
+def _univariate_preview(row: Dict, mode: str) -> Any:
     return dcc.Graph(
-        figure=figure,
+        figure=univariate_preview_figure(row, mode),
         responsive=True,
         style={"height": "180px"},
         config={"displayModeBar": False, "scrollZoom": False},

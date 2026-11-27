@@ -1,49 +1,47 @@
 1-D Analyses
 ============
 
-The 1-D Analyses plugin examines how one hyperparameter relates to a selected objective in an
-Optuna study. Study, objective, hyperparameter, and the proportion of trials that should be
-considered elite are selected in the toolbar at the top of the page.
+The 1-D Analyses plugin examines how one hyperparameter relates to the selected objective in an
+Optuna study. Choose the study and objective in the sidebar. The toolbar controls the hyperparameter
+and the proportion of trials considered elite.
 
-The page is one analysis view instead of three separate charts: **Observed trials** on the left is
-the raw-data and coverage check, and the two panels on the right are the range analyses. Both use
-the same ten bins, the same width, and the same axis, so they can be read as one block. The
-navigation sidebar can be collapsed with the button next to the DeepCAVE logo to give the panels
-the full window width.
-
-Observed trials
----------------
-
-Every successful trial, colored by the original Optuna trial number.
-
-Performance by range
+Objective Importance
 --------------------
 
-Per bin, the median and the good tail of the objective distribution. For maximization objectives
-the tail is the 90th percentile; for minimization objectives it is the 10th percentile.
+The left panel shows the estimated importance of each hyperparameter for the selected objective.
+Click a bar or its label to select that hyperparameter in the scatterplot.
 
-Elite enrichment
-----------------
+Trial performance
+-----------------
 
-Click **Apply** to display how strongly elite trials accumulate in each bin:
+The scatterplot shows the objective value for each successful trial at its observed hyperparameter
+value. Use the legend to turn on lines for the per-bin median, tail percentile, or best objective.
+The tail is the 90th percentile for maximization and the 10th percentile for minimization.
 
-.. math::
+Elite range
+-----------
 
-   \mathrm{enrichment} = \frac{\text{elite share in the bin}}{\text{elite share of the study}}
+Above the scatterplot, the thin purple line spans the smallest to largest parameter value among
+elite trials. The thicker section spans the 25th to 75th percentile, and the dot shows the median.
+For categorical parameters, a dot marks each category with at least one elite trial. Ties at the
+elite threshold are included.
 
-A bin at ``1.5x`` therefore contains 1.5 times as many elite trials as the study average, and the
-dashed baseline is always at ``1.0x`` regardless of the selected elite proportion. Bar colors
-encode the median global rank of the elite trials in the bin, where rank one is best and is drawn
-darkest; bins without elite trials are gray. Trial count, elite count, elite rate, enrichment, and
-median elite rank are available in the tooltip.
+Turn on **Mark elite trials** to highlight individual elite trials in both right-hand plots.
 
-A compact rug below the x-axis marks the five best trials below their corresponding bins. The
-numbered diamonds follow objective rank, with ``1`` denoting the best trial. Multiple markers in
-one bin are distributed side by side and centered under the bar.
-For small numeric ranges, a shared power-of-ten factor is shown once in the x-axis title instead
-of being repeated in every tick label.
+Computational cost
+------------------
 
-Changing the study, objective, hyperparameter, or elite proportion resets the enrichment panel
-until it is processed again. Ties at the elite threshold are included, so the resulting number of
-elite trials can be slightly larger than the requested proportion; the enrichment is measured
-against the elite share the study actually contains.
+The lower row shows **Cost Importance** on the left and trial duration in seconds on the right.
+Both rows share the hyperparameter
+selection. Clicking a bar or its label in either importance plot updates both plots on the right.
+For numeric parameters, the duration scatterplot includes the binned median and interquartile
+range. Categorical parameters use box plots with individual trial points.
+
+Univariate coverage
+-------------------
+
+Below the two rows, the coverage histogram shows how successful trials are distributed across
+the selected hyperparameter's defined search space. For continuous parameters, the gap label
+reports the largest unobserved interval as a share of the full sampling space. For ordered
+discrete parameters, it reports the longest run of unseen values as a share of all allowed
+values. For unordered categories, it reports the overall share of unseen values.

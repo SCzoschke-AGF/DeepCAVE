@@ -7,16 +7,11 @@
     --lineage-arrow: var(--bs-secondary-color, #697587);
 }
 
-.lineage-tab-strip,
 .lineage-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
-}
-
-.lineage-tab-strip > .nav {
-    flex: 1 1 auto;
 }
 
 .lineage-toolbar > .form-select {
@@ -86,10 +81,23 @@
     overflow-wrap: anywhere;
 }
 
+.lineage-source-membership {
+    display: block;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--bs-link-color, #2863ad);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.lineage-source-membership:hover {
+    text-decoration: underline;
+}
+
 .lineage-source-run {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
+    display: block;
     width: 100%;
     padding: 0.5rem 1.25rem;
     border: 0;
@@ -99,12 +107,6 @@
     text-align: left;
     overflow-wrap: anywhere;
     cursor: grab;
-}
-
-.lineage-source-dot {
-    flex: 0 0 0.875rem;
-    height: 0.875rem;
-    border-radius: 50%;
 }
 
 .lineage-source-run:disabled {
@@ -191,23 +193,18 @@
     background: var(--lineage-icon-color);
 }
 
-.lineage-study-icon::before,
-.lineage-study-icon::after {
-    grid-area: 1 / 1;
-    clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
-    content: "";
-}
-
 .lineage-study-icon::before {
+    content: "";
     width: 1rem;
-    height: 1.125rem;
-    background: #fff;
-}
-
-.lineage-study-icon::after {
-    width: 0.81rem;
-    height: 0.91rem;
-    background: var(--lineage-icon-color);
+    height: 1rem;
+    border-left: 2px solid #fff;
+    border-bottom: 2px solid #fff;
+    background:
+        radial-gradient(circle at 22% 33%, #fff 1px, transparent 1.4px),
+        radial-gradient(circle at 22% 77%, #fff 1px, transparent 1.4px),
+        radial-gradient(circle at 49% 53%, #fff 1px, transparent 1.4px),
+        radial-gradient(circle at 79% 20%, #fff 1px, transparent 1.4px),
+        radial-gradient(circle at 79% 69%, #fff 1px, transparent 1.4px);
 }
 
 .lineage-study-label {
@@ -340,15 +337,7 @@
     line-height: 1.4;
 }
 
-.lineage-edge-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.18rem 1.2rem;
-}
-
-.lineage-edge-objective,
-.lineage-edge-selection {
+.lineage-edge-objective {
     display: flex;
     align-items: center;
     gap: 0.55rem;
@@ -358,17 +347,23 @@
     cursor: text;
 }
 
-.lineage-edge-selection {
-    flex: 1 1 9rem;
+.lineage-objective-picker {
+    flex: 0 0 auto;
+    width: 1.25rem;
+    border: 0;
+    background-color: transparent;
+    color: var(--lineage-muted);
+    font: inherit;
+    cursor: pointer;
 }
 
-.lineage-edge-selection .lineage-edge-input {
-    min-width: 0;
+.lineage-edge-objective:not(:focus-within) .lineage-objective-picker {
+    visibility: hidden;
 }
 
 .lineage-edge-choice {
     position: relative;
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     color: var(--lineage-ink);
     overflow-wrap: anywhere;
@@ -382,11 +377,15 @@
 }
 
 .lineage-edge-choice:focus-within .lineage-edge-input {
+    position: static;
+    width: auto;
+    max-width: 100%;
+    field-sizing: content;
     opacity: 1;
 }
 
 .lineage-edge-choice:focus-within .lineage-edge-value {
-    visibility: hidden;
+    display: none;
 }
 
 .lineage-edge-value:empty::before {
@@ -487,7 +486,13 @@
     font-weight: 600;
 }
 
-.lineage-dialog input:placeholder-shown + .lineage-objective-clear {
+.lineage-dialog-objective .form-control {
+    width: auto;
+    min-width: 0;
+    field-sizing: content;
+}
+
+.lineage-dialog-objective input:placeholder-shown ~ .lineage-objective-clear {
     display: none;
 }
 

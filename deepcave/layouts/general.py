@@ -1117,7 +1117,7 @@ class GeneralLayout(Layout):
                 dbc.CardBody(
                     [
                         html.H2(
-                            "Objective Labels (Set labels to abbreviate your technical objective names)",
+                            "Objective Labels (set labels to abbreviate your technical objective names)",
                             className="general-card-title mb-3",
                         ),
                         dbc.Row(
@@ -1156,11 +1156,6 @@ class GeneralLayout(Layout):
                                 ),
                             ],
                             className="align-items-center gx-3 gy-0 mb-2",
-                        ),
-                        html.Div(
-                            "Leave the field or press Enter to save. An empty label restores "
-                            "the original name.",
-                            className="small text-muted",
                         ),
                         html.Div(
                             id="general-objective-label-status", role="status", className="small"

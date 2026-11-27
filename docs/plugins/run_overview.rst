@@ -27,8 +27,8 @@ The segmented Importance control below the importance plot switches between
 Objective Importance bars (the default),
 Cost Importance bars, and a scatterplot with Cost Importance on the x-axis and
 Objective Importance on the y-axis. Switching views reuses the calculated estimates.
-Feature importance uses the same objective and duration main-effect calculations and valid trials
-as the Computational Cost analysis, restricted to the overview's selected budget.
+Feature importance estimates main effects for the objective and trial duration using valid
+trials at the overview's selected budget.
 Both targets are normalized before forest fitting: the objective uses its bounds and
 optimization direction, matching the Importances analysis; duration uses the selected trial
 range and is minimized. The plotted trial values remain in their original units.

@@ -108,7 +108,6 @@ class Config:
     @property
     def PLUGINS(self) -> Dict[str, List[Any]]:
         """A list of available plugins per category."""
-        from deepcave.plugins.cost_efficiency import CostEfficiency
         from deepcave.plugins.hyperparameter.hpo_planning import HPOPlanning
         from deepcave.plugins.hyperparameter.importances import Importances
         from deepcave.plugins.hyperparameter.near_optimal_configurations import (
@@ -141,7 +140,6 @@ class Config:
                 HPOPlanning(),
                 OneDimensionalAnalysis(),
                 TwoDimensionalAnalysis(),
-                CostEfficiency(),
                 Importances(),
             ],
             "Configuration Analyses": [

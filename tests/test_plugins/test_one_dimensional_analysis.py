@@ -1,3 +1,4 @@
+from math import log10, sqrt
 from types import SimpleNamespace
 
 import pandas as pd
@@ -40,6 +41,7 @@ def test_every_control_shares_the_single_toolbar_row():
     assert registered == [
         "hyperparameter_name",
         "elite_proportion",
+        "mark_elite",
     ]
     assert "analysis-toolbar" in toolbar.className
 
@@ -101,49 +103,6 @@ def test_numeric_hyperparameters_use_linear_or_logarithmic_bins():
     assert 10.0 in logarithmic_groups.cat.categories[4]
 
 
-def test_small_range_ticks_move_the_shared_exponent_into_the_axis_title():
-    figure = go.Figure()
-    ranges = ["(0.004, 0.007]", "(0.007, 0.009]", "(0.009, 0.011]"]
-
-    axis_title = analysis._range_axis(figure, ranges, "depth")
-
-    assert axis_title == "depth (×10⁻³)"
-    assert figure.layout.xaxis.title.text == axis_title
-    assert list(figure.layout.xaxis.ticktext) == [
-        "4\u2060–\u20607",
-        "7\u2060–\u20609",
-        "9\u2060–\u206011",
-    ]
-
-
-def test_summary_uses_median_elite_rank_instead_of_mean():
-    hyperparameter = CategoricalHyperparameter("group", choices=["a", "b"])
-    trials = pd.DataFrame(
-        {
-            "trial_number": range(8),
-            "hyperparameter_value": ["a", "a", "b", "a", "b", "b", "b", "b"],
-            "objective": [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0],
-        }
-    )
-
-    summary, tail_quantile, threshold, elite_count = analysis._summarize_trials(
-        trials,
-        hyperparameter,
-        optimize="upper",
-        elite_proportion=0.5,
-    )
-
-    group_a = next(row for row in summary if row["range"] == "a")
-    assert group_a["elite_median_rank"] == pytest.approx(2.0)
-    assert group_a["elite_median_rank"] != pytest.approx((1 + 2 + 4) / 3)
-    assert group_a["elite_rate_pct"] == pytest.approx(100.0)
-    # 100% elite in the bin against a 50% global elite share.
-    assert group_a["elite_enrichment"] == pytest.approx(2.0)
-    assert tail_quantile == pytest.approx(0.9)
-    assert threshold == pytest.approx(6.5)
-    assert elite_count == 4
-
-
 def test_minimization_uses_lower_tail_and_lower_values_as_elite():
     hyperparameter = CategoricalHyperparameter("group", choices=["a", "b"])
     trials = pd.DataFrame(
@@ -154,7 +113,7 @@ def test_minimization_uses_lower_tail_and_lower_values_as_elite():
         }
     )
 
-    summary, tail_quantile, threshold, elite_count = analysis._summarize_trials(
+    summary, tail_quantile, threshold = analysis._summarize_trials(
         trials,
         hyperparameter,
         optimize="lower",
@@ -163,12 +122,15 @@ def test_minimization_uses_lower_tail_and_lower_values_as_elite():
 
     assert tail_quantile == pytest.approx(0.1)
     assert threshold == pytest.approx(1.8)
-    assert elite_count == 1
-    assert summary[0]["elite_median_rank"] == pytest.approx(1.0)
-    assert summary[1]["elite_median_rank"] is None
+    assert summary[0]["objective_tail"] == pytest.approx(1.1)
+    assert summary[1]["objective_tail"] == pytest.approx(3.2)
 
 
-def test_dependencies_exclude_time_and_preserve_analysis_controls():
+@pytest.mark.parametrize(
+    ("elite_value", "expected_elite_value"),
+    [(0.2, 0.2), (None, analysis.ELITE_PROPORTION_DEFAULT)],
+)
+def test_dependencies_exclude_time_and_preserve_analysis_controls(elite_value, expected_elite_value):
     objectives = [
         Objective("Loss", optimize="lower"),
         Objective("Accuracy", optimize="upper"),
@@ -193,7 +155,7 @@ def test_dependencies_exclude_time_and_preserve_analysis_controls():
     inputs = {
         "objective_id": {"value": 1},
         "hyperparameter_name": {"value": "x"},
-        "elite_proportion": {"value": 0.2},
+        "elite_proportion": {"value": elite_value},
     }
     previous_inputs = {
         **inputs,
@@ -212,7 +174,7 @@ def test_dependencies_exclude_time_and_preserve_analysis_controls():
         "Accuracy",
     ]
     assert result["objective_id"]["value"] == 1
-    assert result["elite_proportion"]["value"] == pytest.approx(0.2)
+    assert result["elite_proportion"]["value"] == pytest.approx(expected_elite_value)
 
 
 def test_all_plots_are_immediate(monkeypatch):
@@ -220,11 +182,21 @@ def test_all_plots_are_immediate(monkeypatch):
     objective = Objective("Accuracy", optimize="upper")
     hyperparameter = CategoricalHyperparameter("kind", choices=["a", "b"])
     run = SimpleNamespace(
-        configspace={"x": UniformFloatHyperparameter("x", 0.0, 1.0), "kind": hyperparameter},
+        id="study",
+        latest_change=1.0,
+        configspace=ConfigurationSpace(
+            space=[UniformFloatHyperparameter("x", 0.0, 1.0), hyperparameter]
+        ),
         get_objective=lambda _objective_id: objective,
+        get_objectives=lambda: [objective],
+        history=[],
     )
     outputs = {
-        "importances": {"objective": {"x": 0.2, "kind": 0.7}, "errors": {}},
+        "importances": {
+            "objective": {"x": 0.2, "kind": 0.7},
+            "cost": {"x": 0.6, "kind": 0.1},
+            "errors": {},
+        },
         "trials": [
             {"trial_number": 2, "hyperparameter_value": "a", "objective": 0.7},
             {"trial_number": 5, "hyperparameter_value": "b", "objective": 0.9},
@@ -263,17 +235,23 @@ def test_all_plots_are_immediate(monkeypatch):
         "elite_proportion": 0.1,
     }
 
-    importance_figure, trials_figure, enrichment_figure = (
-        analysis.OneDimensionalAnalysis.load_outputs(
-            run,
-            base_inputs,
-            outputs,
-        )
+    importance_figure, trials_figure, cost_figure, duration_figure, coverage_figure = (
+        analysis.OneDimensionalAnalysis.load_outputs(run, base_inputs, outputs)
     )
     assert importance_figure.layout.xaxis.title.text == "Objective Importance"
     assert list(importance_figure.data[0].customdata) == ["kind", "x"]
     assert importance_figure.data[0].orientation == "h"
     assert importance_figure.layout.annotations[0].captureevents is True
+    assert cost_figure.layout.xaxis.title.text == "Cost Importance"
+    assert list(cost_figure.data[0].customdata) == ["x", "kind"]
+    assert cost_figure.layout.annotations[0].captureevents is True
+    for figure in (importance_figure, cost_figure):
+        assert {label.name: label.font.weight for label in figure.layout.annotations} == {
+            "kind": 700,
+            "x": None,
+        }
+    assert "No valid completed trials" in duration_figure.layout.annotations[0].text
+    assert coverage_figure.layout.annotations[0].text == "<b>Unseen values · 100.00%</b>"
     assert [trace.type for trace in trials_figure.data] == ["scatter"] * 7
     assert trials_figure.data[0].marker.color == importance_figure.data[0].marker.color[0]
     assert trials_figure.data[0].marker.colorscale is None
@@ -313,49 +291,22 @@ def test_all_plots_are_immediate(monkeypatch):
     assert trials_figure.layout.legend.itemdoubleclick is False
     assert trials_figure.layout.legend.orientation == "h"
     assert trials_figure.layout.legend.yref == "container"
-    ranked, without_rank, baseline = enrichment_figure.data
-    assert list(ranked.y) == pytest.approx([2.0])
-    assert list(ranked.marker.color) == pytest.approx([1.0])
-    assert ranked.marker.reversescale is True
-    assert "Median elite rank" in ranked.hovertemplate
-    assert without_rank.marker.color == analysis.DEPLETED_COLOR
-    assert without_rank.customdata[0][-1] == "n/a"
-    assert list(baseline.y) == pytest.approx([1.0, 1.0])
-    assert baseline.name == "1.0× baseline"
-    assert enrichment_figure.layout.xaxis.title.text is None
-    x_title = next(
-        annotation
-        for annotation in enrichment_figure.layout.annotations
-        if annotation.name == "enrichment_x_title"
-    )
-    assert x_title.text == "kind"
-    assert x_title.y == pytest.approx(analysis.ENRICHMENT_X_TITLE_Y)
-    assert x_title.y < analysis.TOP_TRIAL_RUG_Y
-    markers = [
-        annotation
-        for annotation in enrichment_figure.layout.annotations
-        if annotation.name and annotation.name.startswith("top_trial_marker_")
-    ]
-    ranks = [
-        annotation
-        for annotation in enrichment_figure.layout.annotations
-        if annotation.name and annotation.name.startswith("top_trial_rank_")
-    ]
-    assert [marker.x for marker in markers] == pytest.approx([0.75, 0.25])
-    assert [marker.text for marker in markers] == ["◆", "◆"]
-    assert [rank.text for rank in ranks] == ["1", "2"]
-    assert any(
-        annotation.text == "Top 5 trials" for annotation in enrichment_figure.layout.annotations
-    )
 
 
-def test_top_trials_rug_uses_exact_continuous_positions_and_objective_order(monkeypatch):
+@pytest.mark.parametrize(
+    ("log_scale", "label_x"), [(False, 0.1245), (True, log10(sqrt(0.123 * 0.126)))]
+)
+def test_elite_range_shows_minimum_maximum_iqr_and_median(monkeypatch, log_scale, label_x):
     monkeypatch.setattr(analysis, "save_image", lambda *_args: None)
     objective = Objective("Loss", optimize="lower")
-    hyperparameter = UniformFloatHyperparameter("x", lower=0.0, upper=1.0)
+    hyperparameter = UniformFloatHyperparameter("x", lower=0.01, upper=1.0, log=log_scale)
     run = SimpleNamespace(
-        configspace={"x": hyperparameter},
+        id="study",
+        latest_change=1.0,
+        configspace=ConfigurationSpace(space=[hyperparameter]),
         get_objective=lambda _objective_id: objective,
+        get_objectives=lambda: [objective],
+        history=[],
     )
     trials = pd.DataFrame(
         {
@@ -364,14 +315,14 @@ def test_top_trials_rug_uses_exact_continuous_positions_and_objective_order(monk
             "objective": [6.0, 1.0, 2.0, 4.0, 5.0, 3.0],
         }
     )
-    summary, tail_quantile, elite_threshold, elite_count = analysis._summarize_trials(
+    summary, tail_quantile, elite_threshold = analysis._summarize_trials(
         trials,
         hyperparameter,
         objective.optimize,
         0.2,
     )
 
-    _, _, enrichment_figure = analysis.OneDimensionalAnalysis.load_outputs(
+    _, trials_figure, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -379,45 +330,27 @@ def test_top_trials_rug_uses_exact_continuous_positions_and_objective_order(monk
             "elite_proportion": 0.2,
         },
         {
-            "importances": {"objective": {"x": 0.7}, "errors": {}},
+            "importances": {"objective": {"x": 0.7}, "cost": {}, "errors": {}},
             "trials": trials.to_dict(orient="records"),
             "summary": summary,
             "tail_quantile": tail_quantile,
             "elite_threshold": elite_threshold,
-            "elite_count": elite_count,
         },
     )
 
-    markers = [
-        annotation
-        for annotation in enrichment_figure.layout.annotations
-        if annotation.name and annotation.name.startswith("top_trial_marker_")
-    ]
-    ranks = [
-        annotation
-        for annotation in enrichment_figure.layout.annotations
-        if annotation.name and annotation.name.startswith("top_trial_rank_")
-    ]
-    assert [marker.xref for marker in markers] == ["paper"] * 5
-    assert [marker.x for marker in markers] == pytest.approx([0.1, 0.125, 0.15, 0.375, 0.625])
-    assert [rank.text for rank in ranks] == ["1", "2", "3", "4", "5"]
-    assert "Trial: 2" in markers[0].hovertext
-    assert [marker.y for marker in markers] == [analysis.TOP_TRIAL_RUG_Y] * 5
-    assert "xaxis2" not in enrichment_figure.layout
-    assert len(enrichment_figure.layout.shapes) == 1
-    rug_line = enrichment_figure.layout.shapes[0]
-    assert rug_line.y0 == pytest.approx(analysis.TOP_TRIAL_RUG_Y)
-    assert rug_line.y1 == pytest.approx(analysis.TOP_TRIAL_RUG_Y)
-
-
-def test_rug_markers_are_centered_and_spread_horizontally_inside_their_bin():
-    positions = analysis._center_rug_positions_in_bins(
-        [1, 1, 1, 3, 3],
-        bin_count=5,
+    full_range, central_range, median = trials_figure.layout.shapes
+    assert (full_range.x0, full_range.x1) == (0.123, 0.126)
+    assert (central_range.x0, central_range.x1) == pytest.approx((0.12375, 0.12525))
+    (label,) = trials_figure.layout.annotations
+    assert "IQR (Q25–Q75)" in label.hovertext
+    assert (label.xref, label.xanchor) == ("x", "center")
+    assert label.x == pytest.approx(label_x)
+    assert median.xanchor == pytest.approx(0.1245)
+    assert all(
+        (shape.xref, shape.yref, shape.ysizemode, shape.yanchor) == ("x", "paper", "pixel", 1)
+        and shape.y0 > 0
+        for shape in trials_figure.layout.shapes
     )
-
-    assert positions[:3] == pytest.approx([0.275, 0.3, 0.325])
-    assert positions[3:] == pytest.approx([0.6875, 0.7125])
 
 
 def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkeypatch):
@@ -437,20 +370,17 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
         id="study",
         latest_change=1.0,
         history=[],
-        configspace={"kind": hyperparameter},
+        configspace=ConfigurationSpace(space=[hyperparameter]),
         get_objective=lambda _objective_id: objective,
+        get_objectives=lambda: [objective],
     )
     outputs = {
-        "importances": {"objective": {"kind": 0.7}, "errors": {}},
+        "importances": {"objective": {"kind": 0.7}, "cost": {}, "errors": {}},
         "trials": [{"trial_number": 2, "hyperparameter_value": "a", "objective": 0.7}],
         "summary": [
             {
                 "range": "a",
                 "n": 1,
-                "elite": 1,
-                "elite_rate_pct": 100.0,
-                "elite_enrichment": 1.0,
-                "elite_median_rank": 1.0,
                 "objective_median": 0.7,
                 "objective_tail": 0.7,
                 "objective_max": 0.7,
@@ -458,10 +388,9 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
         ],
         "tail_quantile": 0.9,
         "elite_threshold": 0.5,
-        "elite_count": 1,
     }
 
-    _, trials_figure, enrichment_figure = analysis.OneDimensionalAnalysis.load_outputs(
+    _, trials_figure, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -470,7 +399,7 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
         },
         outputs,
     )
-    _, updated_figure, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, updated_figure, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -481,7 +410,10 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
     )
     assert len(calls) == 1
     assert len(trials_figure.data) == len(updated_figure.data) == 7
-    assert not trials_figure.layout.shapes
+    for figure in (trials_figure, updated_figure):
+        (elite_marker,) = figure.layout.shapes
+        assert elite_marker.type == "circle"
+        assert elite_marker.xanchor == "a"
     assert [trace.legendgroup for trace in updated_figure.data] == [
         None,
         "tail",
@@ -493,14 +425,9 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
     ]
 
     assert list(trials_figure.layout.xaxis.categoryarray) == ["a", "b"]
-    assert list(enrichment_figure.layout.xaxis.categoryarray) == ["a"]
-    for figure in (trials_figure, enrichment_figure):
-        assert figure.layout.xaxis.categoryorder == "array"
-        assert figure.layout.margin.l == analysis.PANEL_LEFT_MARGIN
+    assert trials_figure.layout.xaxis.categoryorder == "array"
     assert trials_figure.layout.xaxis.automargin is True
     assert trials_figure.layout.yaxis.automargin is True
-    assert enrichment_figure.layout.xaxis.automargin is False
-    assert enrichment_figure.layout.yaxis.automargin is False
 
     assert trials_figure.layout.showlegend is True
 
@@ -556,32 +483,28 @@ def test_discrete_numeric_summary_lines_keep_numeric_coordinates():
         assert list(trace.y) == [4.0, 2.0]
 
 
-def test_output_layout_places_importance_left_of_combined_plot_above_enrichment():
+def test_output_layout_places_coverage_below_objective_and_cost_pairs():
     registered = []
     layout = analysis.OneDimensionalAnalysis.get_output_layout(
         lambda name, *_args, **_kwargs: registered.append(name) or name
     )
 
-    (grid,) = layout
+    grid, coverage = layout
     assert grid.className == "analysis-grid analysis-grid--one-dimensional"
     assert registered == [
         "importance_graph",
         "trials_graph",
-        "enrichment_graph",
+        "cost_importance",
+        "parameter_duration",
+        "coverage_graph",
     ]
-    assert [card.className for card in grid.children] == [
-        "analysis-card",
-        "analysis-card",
-        "analysis-card",
-    ]
-    assert grid.children[-1].style == {"gridColumn": "1 / -1"}
-    (graph,) = grid.children[1].children
-    assert graph.id == "trials_graph"
-    assert "height" not in graph.style
-    assert "minHeight" not in graph.style
-    assert grid.children[1].style == {"alignSelf": "start"}
-    assert grid.children[0].children.className == graph.className == "one-dimensional-primary-graph"
-    assert "height" not in grid.children[0].children.style
+    assert [card.children.id for card in grid.children] == registered[:4]
+    assert coverage.children.id == registered[4]
+    for card in grid.children:
+        assert card.className == "analysis-card"
+        assert card.children.className == "one-dimensional-primary-graph"
+        assert "height" not in card.children.style
+        assert "minHeight" not in card.children.style
     assert not analysis.OneDimensionalAnalysis.output_view_inputs
 
 
@@ -619,19 +542,16 @@ def test_bin_means_weight_finite_bins_equally_and_share_native_legend_groups():
     assert figure.data[0].visible is None
 
 
-@pytest.mark.parametrize("event_index", [0, 1])
+@pytest.mark.parametrize("event_index", [0, 1, 2, 3])
 def test_importance_click_selects_parameter_and_ignores_stale_events(monkeypatch, event_index):
     plugin = analysis.OneDimensionalAnalysis()
     event_name, component_id, property_name = plugin.input_update_inputs[event_index]
     context = SimpleNamespace(triggered_prop_ids={f"{component_id}.{property_name}": component_id})
     monkeypatch.setattr(analysis, "ctx", context)
-    events = {
-        "importance_click": {"points": [{"customdata": "old"}]},
-        "importance_label_click": {"annotation": {"name": "old"}},
-    }
+    events = {"importance_click": {"points": [{"customdata": "old"}]}}
     events[event_name] = (
         {"points": [{"customdata": "kind"}]}
-        if event_index == 0
+        if property_name == "clickData"
         else {"annotation": {"name": "kind"}}
     )
     assert plugin.load_input_updates(events) == {"hyperparameter_name": {"value": "kind"}}
@@ -674,6 +594,47 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert set(first["importances"]["objective"]) == {"x", "kind"}
     assert first["importances"] == second["importances"]
     assert {row["hyperparameter_value"] for row in second["trials"]} == {"a", "b"}
+
+    analysis.clear_one_dimensional_figure_cache()
+    cached = {key: value for key, value in first.items() if key != "importances"}
+    importance, trials, cost, duration, coverage = analysis.OneDimensionalAnalysis.load_outputs(
+        run, inputs, cached
+    )
+    assert importance.data[0].x is not None
+    assert trials.layout.annotations[0].text == "Elite range"
+    assert dict(zip(cost.data[0].y, cost.data[0].x)) == first["importances"]["cost"]
+    assert duration.layout.yaxis.title.text == "Trial duration [s]"
+    assert duration.layout.xaxis.title.text == "x"
+    assert list(duration.data[0].y) == list(range(1, 13))
+    assert [trace.name for trace in duration.data[1:]] == [
+        "25th–75th percentile",
+        "Binned median",
+    ]
+    assert coverage.data[0].type == "bar"
+    assert sum(coverage.data[0].y) == 12
+    assert any(label.text == "<b>Largest gap · 8.33%</b>" for label in coverage.layout.annotations)
+    assert calls == [1, 1]
+
+    _, marked_trials, _, marked_duration, _ = analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**inputs, "mark_elite": True}, cached
+    )
+    for unmarked, marked in ((trials, marked_trials), (duration, marked_duration)):
+        assert len(marked.data) == len(unmarked.data) + 1
+        assert marked.data[-1].name == "Elite trials"
+        assert marked.data[-1].marker.symbol == "diamond"
+        assert list(marked.data[-1].x) == pytest.approx([0, 1 / 12])
+    assert list(marked_trials.data[-1].y) == [0, 1]
+    assert list(marked_duration.data[-1].y) == [1, 2]
+    assert calls == [1, 1]
+
+    analysis.clear_one_dimensional_figure_cache()
+    _, _, _, duration, coverage = analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**inputs, "hyperparameter_name": "kind"}, second
+    )
+    assert duration.layout.xaxis.title.text == "kind"
+    assert duration.data[0].type == "box"
+    assert list(coverage.data[0].x) == ["a", "b"]
+    assert calls == [1, 1]
 
 
 def test_optuna_studies_and_optuna_only_groups_are_compatible():

@@ -15,9 +15,10 @@
 # noqa: D400
 """One-dimensional trial and elite-distribution analysis for Optuna studies."""
 
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from collections import OrderedDict
+from operator import ge, le
 from threading import RLock
 
 import dash_bootstrap_components as dbc
@@ -30,28 +31,24 @@ from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
 from deepcave import config
-from deepcave.plugins.cost_efficiency import importance_bar_figure
+from deepcave.plugins.cost_efficiency import (
+    elite_trial_marker,
+    importance_bar_figure,
+    parameter_figure,
+)
 from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.plugins.hyperparameter.analysis_utils import (
-    _add_trial_statistics,
     _collect_trials,
     _get_objectives_without_time,
     _group_parameter_values,
     _is_optuna_run_or_group,
 )
+from deepcave.plugins.hyperparameter.coverage_views import univariate_preview_figure
+from deepcave.plugins.hyperparameter.search_space_coverage import _prepared as _prepared_coverage
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
 from deepcave.utils.global_objective import objective_display_name
-from deepcave.utils.analysis_layout import (
-    add_colorbar_label,
-    analysis_graph,
-    analysis_toolbar_item,
-    bin_label,
-    bin_scale_exponent,
-    horizontal_colorbar,
-    style_analysis,
-    superscript_exponent,
-)
+from deepcave.utils.analysis_layout import analysis_toolbar_item, style_analysis
 from deepcave.utils.cost_efficiency import calculate_importances
 from deepcave.utils.layout import get_select_options
 from deepcave.utils.performance_cost import extract_trial_data
@@ -66,50 +63,43 @@ PERFORMANCE_SERIES = (
     ("median", "objective_median", "Median", MEDIAN_COLOR),
     ("best", "objective_max", "Best", BEST_COLOR),
 )
-DEPLETED_COLOR = "#C9CFD8"
-BASELINE_COLOR = "#D62728"
-TOP_TRIAL_COLOR = "#27364A"
-
-# Positions in paper coordinates inside the enrichment panel's existing bottom margin. The
-# line runs through the marker centers and visually defines the compact rug above the colorbar.
-TOP_TRIAL_RUG_Y = -0.22
-TOP_TRIAL_RUG_LINE_Y = TOP_TRIAL_RUG_Y
-ENRICHMENT_X_TITLE_Y = -0.415
-
-ENRICHMENT_HEIGHT = 314
-ENRICHMENT_BOTTOM_MARGIN = 128
-PANEL_LEFT_MARGIN = 75
-TOP_MARGIN = 44
+ELITE_RANGE_COLOR = "#440154"
 TRIAL_FIGURE_CACHE_SIZE = 8
 
 _TRIAL_FIGURE_CACHE: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
 _TRIAL_FIGURE_CACHE_LOCK = RLock()
-_IMPORTANCE_CACHE: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
+_COST_DATA_CACHE: "OrderedDict[Tuple[Any, ...], Tuple[List[Dict[str, Any]], Dict[str, Any]]]" = (
+    OrderedDict()
+)
 
 
 def clear_one_dimensional_figure_cache() -> None:
-    """Clear reusable in-process raw-trial figures."""
+    """Clear reusable raw-trial figures and cost data."""
     with _TRIAL_FIGURE_CACHE_LOCK:
         _TRIAL_FIGURE_CACHE.clear()
-        _IMPORTANCE_CACHE.clear()
+        _COST_DATA_CACHE.clear()
 
 
-def _objective_importances(run: AbstractRun, objective_id: int) -> Dict[str, Any]:
-    """Reuse computational-cost importance samples across parameter and elite selections."""
+def _cost_data(
+    run: AbstractRun, objective_id: int, importances: Optional[Dict[str, Any]] = None
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Reuse timed trials and importance estimates across parameter and elite selections."""
     key = _trial_figure_cache_key(run, objective_id, "")
     with _TRIAL_FIGURE_CACHE_LOCK:
-        if key is not None and key in _IMPORTANCE_CACHE:
-            _IMPORTANCE_CACHE.move_to_end(key)
-            return _IMPORTANCE_CACHE[key]
+        if key is not None and key in _COST_DATA_CACHE:
+            _COST_DATA_CACHE.move_to_end(key)
+            return _COST_DATA_CACHE[key]
         rows = extract_trial_data(run, objective_id)
         sources = run.runs if isinstance(run, Group) else [run]
         for row in rows:
             row["configuration"] = dict(sources[row["source_index"]].get_config(row["config_id"]))
-        result = calculate_importances(run, rows, objective_id=objective_id)
+        if importances is None:
+            importances = calculate_importances(run, rows, objective_id=objective_id)
+        result = rows, importances
         if key is not None:
-            _IMPORTANCE_CACHE[key] = result
-            while len(_IMPORTANCE_CACHE) > TRIAL_FIGURE_CACHE_SIZE:
-                _IMPORTANCE_CACHE.popitem(last=False)
+            _COST_DATA_CACHE[key] = result
+            while len(_COST_DATA_CACHE) > TRIAL_FIGURE_CACHE_SIZE:
+                _COST_DATA_CACHE.popitem(last=False)
         return result
 
 
@@ -173,96 +163,32 @@ def _summarize_trials(
     hyperparameter: Hyperparameter,
     optimize: str,
     elite_proportion: float,
-) -> Tuple[List[Dict[str, Any]], float, float, int]:
-    """Summarize objective location and elite enrichment for each observed bin."""
-    tail_quantile = 0.90 if optimize == "upper" else 0.10
-    trials, elite_threshold, elite_count = _add_trial_statistics(
-        trials,
-        optimize,
-        elite_proportion,
-    )
+) -> Tuple[List[Dict[str, Any]], float, float]:
+    """Summarize the objective by bin and determine the elite threshold."""
+    if optimize == "upper":
+        tail_quantile = 0.90
+        threshold_quantile = 1 - elite_proportion
+    else:
+        tail_quantile = 0.10
+        threshold_quantile = elite_proportion
+    elite_threshold = float(trials["objective"].quantile(threshold_quantile))
     grouped_trials = trials.assign(
         _group=_group_parameter_values(trials["hyperparameter_value"], hyperparameter),
     )
 
-    # The realized elite share can deviate from the requested proportion (ties, few trials),
-    # so enrichment is measured against what the study actually contains.
-    elite_share = elite_count / len(trials) if len(trials) else 0.0
-
     summary = []
     for group, group_trials in grouped_trials.groupby("_group", observed=True, sort=True):
-        group_elite_count = int(group_trials["is_elite"].sum())
-        group_elite_rate = group_elite_count / len(group_trials)
-        elite_ranks = group_trials["elite_rank"].dropna()
-        median_rank = float(elite_ranks.median()) if not elite_ranks.empty else None
         summary.append(
             {
                 "range": str(group),
                 "n": int(len(group_trials)),
-                "elite": group_elite_count,
-                "elite_rate_pct": float(100 * group_elite_rate),
-                "elite_enrichment": float(group_elite_rate / elite_share) if elite_share else 0.0,
-                "elite_median_rank": median_rank,
                 "objective_median": float(group_trials["objective"].median()),
                 "objective_tail": float(group_trials["objective"].quantile(tail_quantile)),
                 "objective_max": float(group_trials["objective"].max()),
             }
         )
 
-    return summary, tail_quantile, elite_threshold, elite_count
-
-
-def _style_panel(
-    figure: go.Figure,
-    title: str,
-    height: int,
-    bottom: int,
-    show_legend: bool = False,
-) -> None:
-    """Apply the established 1-D card styling and fixed plot alignment."""
-    style_analysis(figure, height=height, show_legend=show_legend)
-    figure.update_layout(
-        title={
-            "text": f"<b>{title}</b>",
-            "x": 0.02,
-            "xanchor": "left",
-            "y": 0.98,
-            "yanchor": "top",
-            "font": {"size": 15},
-        },
-        margin={"t": TOP_MARGIN, "b": bottom, "l": PANEL_LEFT_MARGIN, "r": 22},
-        legend={
-            "orientation": "h",
-            "x": 1,
-            "xanchor": "right",
-            "y": 1.01,
-            "yanchor": "bottom",
-            "font": {"size": 12},
-        },
-    )
-    figure.update_yaxes(automargin=False)
-    figure.update_xaxes(automargin=False)
-
-
-def _range_axis(figure: go.Figure, ranges: List[str], hyperparameter_name: str) -> str:
-    """Give a range panel the shared bins, order and tick labels."""
-    scale_exponent = bin_scale_exponent(ranges)
-    axis_title = hyperparameter_name
-    if scale_exponent is not None:
-        axis_title += f" (×10{superscript_exponent(scale_exponent)})"
-
-    figure.update_xaxes(
-        title_text=axis_title,
-        tickmode="array",
-        tickvals=ranges,
-        ticktext=[
-            bin_label(value, multiline=False, scale_exponent=scale_exponent) for value in ranges
-        ],
-        tickangle=0,
-        categoryorder="array",
-        categoryarray=ranges,
-    )
-    return axis_title
+    return summary, tail_quantile, elite_threshold
 
 
 def _trials_figure(
@@ -419,236 +345,72 @@ def _add_bin_means(figure: go.Figure, summary: pd.DataFrame) -> None:
             )
 
 
-def _enrichment_figure(
-    summary: pd.DataFrame,
-    trials: pd.DataFrame,
-    hyperparameter: Hyperparameter,
-    hyperparameter_name: str,
-    objective_name: str,
-    optimize: str,
-    elite_percent: float,
-    rank_maximum: int,
-) -> go.Figure:
-    """Plot where elite trials accumulate, relative to the study-wide elite share."""
-    ranges = summary["range"].tolist()
-    title = f"Elite enrichment (best {elite_percent:.0f}%)"
-    figure = go.Figure()
-
-    hover = (
-        "%{customdata[0]}<br>Trials: %{customdata[1]}<br>"
-        "Elite trials: %{customdata[2]} (%{customdata[3]:.1f}%)<br>"
-        "Enrichment: %{customdata[4]:.2f}×<br>"
-        "Median elite rank: %{customdata[5]}<extra></extra>"
-    )
-    with_elite = summary[summary["elite_median_rank"].notna()]
-    without_elite = summary[summary["elite_median_rank"].isna()]
-    figure.add_trace(
-        go.Bar(
-            x=with_elite["range"],
-            y=with_elite["elite_enrichment"],
-            marker={
-                "color": with_elite["elite_median_rank"],
-                "colorscale": "Blues",
-                "reversescale": True,
-                "cmin": 1,
-                "cmax": rank_maximum,
-                "showscale": True,
-                "colorbar": horizontal_colorbar(),
-            },
-            customdata=_enrichment_customdata(with_elite),
-            hovertemplate=hover,
-            showlegend=False,
-        )
-    )
-    figure.add_trace(
-        go.Bar(
-            x=without_elite["range"],
-            y=without_elite["elite_enrichment"],
-            marker={"color": DEPLETED_COLOR},
-            customdata=_enrichment_customdata(without_elite),
-            hovertemplate=hover,
-            showlegend=False,
-        )
-    )
-    figure.add_trace(
-        go.Scatter(
-            x=ranges,
-            y=[1.0] * len(ranges),
-            mode="lines",
-            name="1.0× baseline",
-            line={"color": BASELINE_COLOR, "dash": "dash", "width": 1.5},
-            hoverinfo="skip",
-        )
-    )
-    axis_title = _range_axis(figure, ranges, hyperparameter_name)
-    figure.update_yaxes(
-        title_text="Enrichment",
-        ticksuffix="×",
-        range=[0, max(1.35, 1.15 * float(summary["elite_enrichment"].max()))],
-    )
-    figure.update_layout(barmode="overlay", bargap=0.2)
-    _style_panel(
-        figure,
-        title,
-        ENRICHMENT_HEIGHT,
-        bottom=ENRICHMENT_BOTTOM_MARGIN,
-        show_legend=True,
-    )
-    # Plotly may pull a native axis title back into the rug when horizontal space is tight.
-    # A paper-anchored title keeps its distance from the markers at every responsive width.
-    figure.update_xaxes(title_text=None)
-    figure.add_annotation(
-        name="enrichment_x_title",
-        text=axis_title,
-        xref="paper",
-        yref="paper",
-        x=0.5,
-        y=ENRICHMENT_X_TITLE_Y,
-        xanchor="center",
-        yanchor="middle",
-        showarrow=False,
-        font={"size": 13},
-    )
-    _add_top_trials_rug(
-        figure,
-        trials,
-        hyperparameter,
-        summary["range"].tolist(),
-        hyperparameter_name,
-        objective_name,
-        optimize,
-    )
-    add_colorbar_label(
-        figure,
-        "Median elite rank (1 = best)",
-        ENRICHMENT_HEIGHT,
-        ENRICHMENT_BOTTOM_MARGIN,
-        top=TOP_MARGIN,
-    )
-    return figure
-
-
-def _add_top_trials_rug(
-    figure: go.Figure,
-    trials: pd.DataFrame,
-    hyperparameter: Hyperparameter,
-    ranges: List[str],
-    hyperparameter_name: str,
-    objective_name: str,
-    optimize: str,
-) -> None:
-    """Add the five best trials below the x-axis without changing the binned plot."""
-    top_trials = (
-        trials.sort_values(
-            ["objective", "trial_number"],
-            ascending=[optimize == "lower", True],
-            kind="mergesort",
-        )
-        .head(5)
-        .copy()
-    )
-    if top_trials.empty:
+def _add_elite_range(figure: go.Figure, values: pd.Series) -> None:
+    """Draw the elite distribution above the scatterplot on its parameter axis."""
+    if values.empty:
         return
 
-    top_trials["top_rank"] = range(1, len(top_trials) + 1)
-    groups = _group_parameter_values(trials["hyperparameter_value"], hyperparameter)
-    is_binned = bool(len(groups.cat.categories)) and all(
-        isinstance(category, pd.Interval) for category in groups.cat.categories
-    )
-
-    if is_binned:
-        displayed_indices = {value: index for index, value in enumerate(ranges)}
-        bin_indices = [displayed_indices[str(groups.loc[index])] for index in top_trials.index]
+    # Anchor the marks to the top of the plotting area with a fixed pixel offset.
+    position = dict(xref="x", yref="paper", ysizemode="pixel", yanchor=1)
+    center = 14
+    if figure.layout.xaxis.type == "category":
+        markers = values.map(str).unique()
+        details = f"{len(values)} elite trials across {len(markers)} observed categories"
+        label_position = dict(xref="paper", x=0, xanchor="left")
     else:
-        values = top_trials["hyperparameter_value"].map(str).tolist()
-        category_positions = {value: index for index, value in enumerate(ranges)}
-        bin_indices = [category_positions[value] for value in values]
+        minimum, q25, median, q75, maximum = values.quantile([0, 0.25, 0.5, 0.75, 1])
+        # Plotly annotations use log10 coordinates on a logarithmic axis.
+        if figure.layout.xaxis.type == "log":
+            label_x = (np.log10(minimum) + np.log10(maximum)) / 2
+        else:
+            label_x = (minimum + maximum) / 2
+        label_position = dict(xref="x", x=label_x, xanchor="center")
+        for start, end, width, opacity in (
+            (minimum, maximum, 3, 0.2),
+            (q25, q75, 7, 0.38),
+        ):
+            figure.add_shape(
+                type="line",
+                x0=start,
+                x1=end,
+                y0=center,
+                y1=center,
+                line=dict(color=ELITE_RANGE_COLOR, width=width),
+                opacity=opacity,
+                **position,
+            )
+        markers = [median]
+        details = (
+            f"Min–max: {minimum:.4g}–{maximum:.4g}<br>"
+            f"IQR (Q25–Q75): {q25:.4g}–{q75:.4g}<br>"
+            f"Median: {median:.4g} ({len(values)} elite trials)"
+        )
 
-    normalized_x = _center_rug_positions_in_bins(bin_indices, len(ranges))
+    for value in markers:
+        figure.add_shape(
+            type="circle",
+            xsizemode="pixel",
+            xanchor=value,
+            x0=-4,
+            x1=4,
+            y0=center - 4,
+            y1=center + 4,
+            fillcolor=ELITE_RANGE_COLOR,
+            line=dict(color="white", width=1),
+            **position,
+        )
 
-    for x_value, (_, trial) in zip(normalized_x, top_trials.iterrows()):
-        rank = int(trial["top_rank"])
-        hovertext = (
-            f"Rank {rank}<br>Trial: {int(trial['trial_number'])}<br>"
-            f"{hyperparameter_name}: {trial['hyperparameter_value']}<br>"
-            f"{objective_name}: {trial['objective']:.4g}"
-        )
-        annotation = {
-            "x": x_value,
-            "xref": "paper",
-            "y": TOP_TRIAL_RUG_Y,
-            "yref": "paper",
-            "xanchor": "center",
-            "yanchor": "middle",
-            "showarrow": False,
-            "hovertext": hovertext,
-            "captureevents": True,
-        }
-        figure.add_annotation(
-            **annotation,
-            text="◆",
-            font={"color": TOP_TRIAL_COLOR, "size": 17},
-            name=f"top_trial_marker_{rank}",
-        )
-        figure.add_annotation(
-            **annotation,
-            text=str(rank),
-            font={"color": "#FFFFFF", "size": 8},
-            name=f"top_trial_rank_{rank}",
-        )
     figure.add_annotation(
-        text="Top 5 trials",
-        xref="paper",
+        text="Elite range",
+        hovertext=details,
         yref="paper",
-        x=0,
-        xshift=-5,
-        xanchor="right",
-        y=TOP_TRIAL_RUG_Y,
-        yanchor="middle",
+        y=1,
+        yshift=21,
+        yanchor="bottom",
         showarrow=False,
-        font={"size": 9, "color": TOP_TRIAL_COLOR},
+        font=dict(size=11, color=ELITE_RANGE_COLOR),
+        **label_position,
     )
-    figure.add_shape(
-        type="line",
-        xref="paper",
-        yref="paper",
-        x0=0,
-        x1=1,
-        y0=TOP_TRIAL_RUG_LINE_Y,
-        y1=TOP_TRIAL_RUG_LINE_Y,
-        line={"color": "#D9DEE7", "width": 1},
-    )
-
-
-def _center_rug_positions_in_bins(bin_indices: List[int], bin_count: int) -> List[float]:
-    """Center each bin's markers under its bar and distribute them side by side."""
-    positions = [0.0] * len(bin_indices)
-    bin_width = 1 / bin_count
-    minimum_gap = min(0.025, 0.2 * bin_width)
-
-    for bin_index in set(bin_indices):
-        members = [index for index, value in enumerate(bin_indices) if value == bin_index]
-        center = (bin_index + 0.5) * bin_width
-        start = center - minimum_gap * (len(members) - 1) / 2
-        for offset, member in enumerate(members):
-            positions[member] = start + offset * minimum_gap
-
-    return positions
-
-
-def _enrichment_customdata(rows: pd.DataFrame) -> List[List[Any]]:
-    """Bundle the bin facts for the hover, including the optional median elite rank."""
-    return [
-        [
-            row["range"],
-            row["n"],
-            row["elite"],
-            row["elite_rate_pct"],
-            row["elite_enrichment"],
-            "n/a" if pd.isna(row["elite_median_rank"]) else f"{row['elite_median_rank']:.1f}",
-        ]
-        for _, row in rows.iterrows()
-    ]
 
 
 class OneDimensionalAnalysis(DynamicPlugin):
@@ -668,6 +430,12 @@ class OneDimensionalAnalysis(DynamicPlugin):
             "one_dimensional_analysis-importance_graph-output",
             "clickAnnotationData",
         ),
+        ("cost_click", "one_dimensional_analysis-cost_importance-output", "clickData"),
+        (
+            "cost_label_click",
+            "one_dimensional_analysis-cost_importance-output",
+            "clickAnnotationData",
+        ),
     )
 
     def load_input_updates(self, events: Dict[str, Any]) -> Dict[str, Any]:
@@ -676,7 +444,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
             if f"{component_id}.{property_name}" not in ctx.triggered_prop_ids:
                 continue
             event = events.get(name) or {}
-            if name == "importance_label_click":
+            if property_name == "clickAnnotationData":
                 parameter = event.get("annotation", {}).get("name")
             else:
                 points = event.get("points") or []
@@ -715,6 +483,8 @@ class OneDimensionalAnalysis(DynamicPlugin):
                         dbc.Input(
                             id=register("elite_proportion", "value", type=float),
                             type="number",
+                            value=ELITE_PROPORTION_DEFAULT,
+                            debounce=True,
                             min=0.01,
                             max=0.99,
                             step=0.01,
@@ -724,6 +494,11 @@ class OneDimensionalAnalysis(DynamicPlugin):
                             "Fraction of the best trials considered elite. For example, "
                             "0.10 selects the best 10%."
                         ),
+                    ),
+                    dbc.Checkbox(
+                        id=register("mark_elite", "value", filter=True),
+                        label="Mark elite trials",
+                        value=False,
                     ),
                 ],
                 className="analysis-toolbar d-flex flex-wrap align-items-center gap-2",
@@ -741,6 +516,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
             "objective_id": {"options": [], "value": None},
             "hyperparameter_name": {"options": [], "value": None},
             "elite_proportion": {"value": ELITE_PROPORTION_DEFAULT},
+            "mark_elite": {"value": False},
         }
 
     def load_dependency_inputs(
@@ -761,6 +537,10 @@ class OneDimensionalAnalysis(DynamicPlugin):
         if hyperparameter_value not in hyperparameter_names:
             hyperparameter_value = hyperparameter_names[0]
 
+        elite_proportion = inputs["elite_proportion"]["value"]
+        if elite_proportion is None:
+            elite_proportion = ELITE_PROPORTION_DEFAULT
+
         return {
             "objective_id": {
                 "options": get_select_options(
@@ -773,7 +553,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
                 "options": get_select_options(hyperparameter_names),
                 "value": hyperparameter_value,
             },
-            "elite_proportion": {"value": inputs["elite_proportion"]["value"]},
+            "elite_proportion": {"value": elite_proportion},
         }
 
     @staticmethod
@@ -795,30 +575,30 @@ class OneDimensionalAnalysis(DynamicPlugin):
 
         trials = trials.rename(columns={hyperparameter_name: "hyperparameter_value"})
         trials = trials.sort_values("trial_number").reset_index(drop=True)
-        summary, tail_quantile, elite_threshold, elite_count = _summarize_trials(
+        summary, tail_quantile, elite_threshold = _summarize_trials(
             trials,
             hyperparameter,
             objective.optimize,
             elite_proportion,
         )
+        _, importances = _cost_data(run, inputs["objective_id"])
         return {
-            "importances": _objective_importances(run, inputs["objective_id"]),
+            "importances": importances,
             "trials": trials.to_dict(orient="records"),
             "summary": summary,
             "tail_quantile": tail_quantile,
             "elite_threshold": elite_threshold,
-            "elite_count": elite_count,
         }
 
     @staticmethod
     def get_output_layout(register: Callable) -> List[Any]:
-        """Put importance and combined performance above elite enrichment."""
+        """Place the univariate coverage distribution below the objective and cost plot pairs."""
         return [
             html.Div(
                 [
                     html.Div(
                         dcc.Graph(
-                            id=register("importance_graph", "figure"),
+                            id=register(name, "figure"),
                             responsive=True,
                             className="one-dimensional-primary-graph",
                             style={"width": "100%"},
@@ -827,34 +607,31 @@ class OneDimensionalAnalysis(DynamicPlugin):
                             },
                         ),
                         className="analysis-card",
-                    ),
-                    html.Div(
-                        [
-                            dcc.Graph(
-                                id=register("trials_graph", "figure"),
-                                responsive=True,
-                                className="one-dimensional-primary-graph",
-                                style={"width": "100%"},
-                                config={
-                                    "toImageButtonOptions": {"scale": config.FIGURE_DOWNLOAD_SCALE}
-                                },
-                            ),
-                        ],
-                        className="analysis-card",
-                        style={"alignSelf": "start"},
-                    ),
-                    html.Div(
-                        analysis_graph(
-                            register("enrichment_graph", "figure"),
-                            ENRICHMENT_HEIGHT,
-                            config.FIGURE_DOWNLOAD_SCALE,
+                        style=(
+                            {"alignSelf": "start"}
+                            if name in ("trials_graph", "parameter_duration")
+                            else {}
                         ),
-                        className="analysis-card",
-                        style={"gridColumn": "1 / -1"},
-                    ),
+                    )
+                    for name in (
+                        "importance_graph",
+                        "trials_graph",
+                        "cost_importance",
+                        "parameter_duration",
+                    )
                 ],
                 className="analysis-grid analysis-grid--one-dimensional",
-            )
+            ),
+            html.Div(
+                dcc.Graph(
+                    id=register("coverage_graph", "figure"),
+                    responsive=True,
+                    style={"height": "180px"},
+                    config={"displayModeBar": False, "scrollZoom": False},
+                ),
+                className="analysis-card",
+                style={"marginTop": "0.75rem", "backgroundColor": "#fff"},
+            ),
         ]
 
     @staticmethod
@@ -863,7 +640,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
         inputs: Dict[str, Any],
         outputs: Dict[str, Any],
     ) -> List[Any]:
-        """Build selectable importance, raw trials and coupled range analyses."""
+        """Build the objective, cost and coverage figures for the selected hyperparameter."""
         objective = run.get_objective(inputs["objective_id"])
         if objective is None:
             raise PreventUpdate
@@ -873,7 +650,6 @@ class OneDimensionalAnalysis(DynamicPlugin):
         trials = pd.DataFrame(outputs["trials"])
         summary = pd.DataFrame(outputs["summary"])
         tail_percent = int(round(100 * outputs["tail_quantile"]))
-        elite_percent = 100 * float(inputs["elite_proportion"])
         label = objective_display_name(objective.name)
 
         trials_figure = _cached_trials_figure(
@@ -897,26 +673,67 @@ class OneDimensionalAnalysis(DynamicPlugin):
             tail_percent,
         )
         _add_bin_means(trials_figure, summary)
-        enrichment_figure = _enrichment_figure(
-            summary,
-            trials,
-            hyperparameter,
-            hyperparameter_name,
-            label,
-            objective.optimize,
-            elite_percent,
-            max(2, int(outputs["elite_count"])),
-        )
+        elite_threshold = outputs["elite_threshold"]
+        meets_threshold = ge if objective.optimize == "upper" else le
+        elite_trials = trials.loc[meets_threshold(trials["objective"], elite_threshold)]
+        elite_values = elite_trials["hyperparameter_value"]
+        _add_elite_range(trials_figure, elite_values)
+        mark_elite = inputs.get("mark_elite", False)
+        if mark_elite and not elite_trials.empty:
+            base_trace = trials_figure.data[0]
+            trials_figure.add_trace(
+                go.Scatter(
+                    x=(
+                        elite_values.map(str)
+                        if trials_figure.layout.xaxis.type == "category"
+                        else elite_values
+                    ),
+                    y=elite_trials["objective"],
+                    mode="markers",
+                    name="Elite trials",
+                    showlegend=False,
+                    marker=elite_trial_marker(base_trace.marker.color),
+                    customdata=elite_trials[["trial_number"]],
+                    hovertemplate=base_trace.hovertemplate,
+                )
+            )
 
         save_image(trials_figure, "one_dimensional_trials.pdf")
-        save_image(enrichment_figure, "one_dimensional_enrichment.pdf")
 
-        importance = outputs["importances"]
+        timed_trials, importance = _cost_data(
+            run, inputs["objective_id"], outputs.get("importances")
+        )
         importance_figure = importance_bar_figure(
             run,
             importance["objective"],
             "Objective Importance",
             importance["errors"].get("objective"),
+            selected_parameter=hyperparameter_name,
         )
         importance_figure.update_layout(height=None, margin_b=trials_figure.layout.margin.b)
-        return [importance_figure, trials_figure, enrichment_figure]
+        cost_figure = importance_bar_figure(
+            run,
+            importance["cost"],
+            "Cost Importance",
+            importance["errors"].get("cost"),
+            selected_parameter=hyperparameter_name,
+        )
+        elite_timed_trials = (
+            [
+                row
+                for row in timed_trials
+                if row["configuration"].get(hyperparameter_name) is not None
+                and meets_threshold(row["objective"], elite_threshold)
+            ]
+            if mark_elite
+            else None
+        )
+        duration_figure = parameter_figure(
+            run, timed_trials, hyperparameter_name, show_trend=True, elite_rows=elite_timed_trials
+        )
+        cost_figure.update_layout(height=None)
+        duration_figure.update_layout(height=None)
+        _, coverage_rows = _prepared_coverage(run)
+        coverage_row = next(row for row in coverage_rows if row["name"] == hyperparameter_name)
+        coverage_figure = univariate_preview_figure(coverage_row, show_gap_percentage=True)
+        return [importance_figure, trials_figure, cost_figure, duration_figure, coverage_figure]

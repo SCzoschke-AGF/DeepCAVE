@@ -335,10 +335,13 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     plugin = object.__new__(AllRunsOverview)
     AllRunsOverview.register_callbacks.__wrapped__(plugin)
     layout = list(components(plugin()))
+    component_ids = [getattr(item, "id", None) for item in layout]
+    assert "lineage-create" not in component_ids
+    assert "lineage-new" in component_ids
     assert not plugin.requires_run
     handler.get_runs.assert_not_called()
     table = next(item for item in layout if isinstance(item, dash_table.DataTable))
-    assert table.sort_action == table.filter_action == "native"
+    assert table.sort_action == "native"
     assert table.sort_mode == "multi"
     assert table.data == []
     assert table.row_selectable == "multi"
@@ -346,7 +349,7 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     selection = next(item for item in layout if getattr(item, "id", None) == "all-runs-columns")
     assert isinstance(selection, dcc.Store)
     restore = callbacks["restore_columns"]
-    assert restore(selection.id) == ["successful", column("objective", "Objective0", "max")]
+    assert restore(selection.id) == ["successful"]
     assert callbacks["show_studies"]("selected-studies") == (
         {"display": "none"}, {"display": "block"}, {"display": "none"}
     )
@@ -358,33 +361,40 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     )
     assert callbacks["toggle_group_filter"](False) == (True, True, True)
     assert callbacks["toggle_group_filter"](True) == (False, False, False)
-    with pytest.raises(PreventUpdate):
-        callbacks["reset_grouping"](0)
-    assert callbacks["reset_grouping"](1) == ([], False)
+    with monkeypatch.context() as patch:
+        patch.setattr(all_runs_overview, "ctx", SimpleNamespace(triggered_id="all-runs-group-reset"))
+        with pytest.raises(PreventUpdate):
+            callbacks["reset_grouping"](0)
+        assert callbacks["reset_grouping"](1) == ([], False)
+        patch.setattr(all_runs_overview, "ctx", SimpleNamespace(triggered_id={"group": "lineage"}))
+        assert callbacks["reset_grouping"](1, [1]) == (no_update, False)
     assert callbacks["count_visible_runs"](None) == "0 runs"
     assert any(getattr(item, "id", None) == "all-runs-column-search" for item in layout)
     assert {item.id for item in layout if isinstance(item, dcc.Dropdown)} == {
         "all-runs-group-by", "all-runs-group-target",
     }
     run_style = table.style_cell_conditional[0]
-    assert run_style["maxWidth"] == "260px"
-    assert run_style["textOverflow"] == "ellipsis"
+    assert run_style["minWidth"] == "340px"
+    assert table.style_cell["textOverflow"] == "ellipsis"
     with pytest.raises(PreventUpdate):
         callbacks["load_runs"](0, None)
     summary, message = callbacks["load_runs"](1, None)
     assert message == "1 runs loaded"
     assert callbacks["count_visible_runs"](summary["rows"]) == "1 run"
-    style, chips = callbacks["show_group_chips"](
+    hidden, chips = callbacks["show_group_chips"](
         summary, True, ["optimizer"], column("objective", "score", "max"), "max"
     )
-    assert style == {"display": "flex"}
+    assert not hidden
     assert [chip.children for chip in chips] == ["Optimizer", "score · max"]
     assert callbacks["show_group_chips"](
         summary, False, ["optimizer"], column("objective", "score", "max"), "max"
-    ) == ({"display": "none"}, [])
+    ) == (True, [])
     assert callbacks["show_group_chips"](
         summary, True, [], column("objective", "score", "max"), "max"
-    ) == ({"display": "none"}, [])
+    ) == (True, [])
+    name = summary["rows"][0]["run"]
+    assert callbacks["select_columns"](summary, ["successful"], search=name.upper())[1]
+    assert callbacks["select_columns"](summary, ["successful"], search=f"{name} missing")[1] == []
     assert [item["label"] for item in summary["metrics"]].count("score (objective)") == 1
     groups, targets = callbacks["group_filter_options"](summary)
     assert {item["value"] for item in targets} < {item["value"] for item in groups}
@@ -706,7 +716,7 @@ def test_group_lineage_rows_keeps_endpoints_and_expands_their_own_predecessors(t
     ]
     grouped = all_runs_overview.group_lineage_rows(rows, {"lineage": lineage}, [], [])
     assert [row["run"] for row in grouped] == ["right", "left", "outside"]
-    assert all("+" in row["lineage_expander"] for row in grouped[:2])
+    assert all('aria-expanded="false"' in row["lineage_expander"] for row in grouped[:2])
     assert grouped[2]["lineage_expander"] == ""
 
     sort_by = [{"column_id": "run", "direction": "asc"}]

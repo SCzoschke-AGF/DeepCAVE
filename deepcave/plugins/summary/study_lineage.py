@@ -13,7 +13,6 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
 from deepcave.layouts.optuna_metadata import study_metadata_url
-from deepcave.utils.styled_plotty import get_color
 from deepcave.utils.global_objective import OBJECTIVE_LABELS_STORE_ID
 from deepcave.utils.study_lineage import (
     edit_lineage,
@@ -28,7 +27,6 @@ from deepcave.utils.study_lineage import (
 
 EDITOR_ACTIONS = {
     "new": ("New Lineage", "Create"),
-    "create": ("Create Lineage", "Create"),
     "rename": ("Rename Lineage", "Save"),
     "delete": ("Delete Lineage", "Delete"),
     "predecessor": ("Add Predecessor", "Add"),
@@ -247,6 +245,19 @@ def _objective_list(identifier: str, objectives: list[str]) -> html.Datalist:
     )
 
 
+def _objective_picker(objectives: list[str]) -> html.Select | None:
+    if not objectives:
+        return None
+    return html.Select(
+        [
+            html.Option("", value="", hidden=True),
+            *(html.Option(objective_label(name), value=name) for name in objectives),
+        ],
+        className="lineage-objective-picker",
+        **{"aria-label": "Choose an objective"},
+    )
+
+
 def _annotation(
     key: str,
     edge: dict,
@@ -256,7 +267,7 @@ def _annotation(
     objectives: list[str],
 ) -> html.Div:
     parent, child = names[edge["parent"]], names[edge["child"]]
-    identifier = f"lineage-objectives-{key}"
+    identifier = f"lineage-objective-{key}"
     objective = edge["objective"] or ""
     return html.Div(
         [
@@ -282,52 +293,33 @@ def _annotation(
                     ),
                     html.Div(
                         [
-                            html.Label(
+                            html.I(className="fas fa-bullseye", **{"aria-hidden": "true"}),
+                            html.Label("Guiding objective:", htmlFor=identifier),
+                            html.Span(
                                 [
-                                    html.I(className="fas fa-bullseye", **{"aria-hidden": "true"}),
-                                    html.Span("Guiding objective:"),
-                                    html.Span(
-                                        [
-                                            html.Strong(
-                                                objective_label(objective) if objective else "",
-                                                className="lineage-edge-value",
-                                                **{"aria-hidden": "true"},
-                                            ),
-                                            dcc.Input(
-                                                name="objective",
-                                                value=objective,
-                                                placeholder="objective",
-                                                list=identifier,
-                                                autoComplete="off",
-                                                className="lineage-edge-input",
-                                            ),
-                                        ],
-                                        className="lineage-edge-choice",
+                                    html.Strong(
+                                        objective_label(objective) if objective else "",
+                                        className="lineage-edge-value",
+                                        **{"aria-hidden": "true"},
                                     ),
-                                ],
-                                className="lineage-edge-objective",
-                            ),
-                            html.Label(
-                                [
-                                    html.Span("Selection by:"),
                                     dcc.Input(
-                                        name="selection",
-                                        value=edge.get("selection", ""),
-                                        placeholder="Add details",
+                                        id=identifier,
+                                        name="objective",
+                                        value=objective,
+                                        placeholder="objective",
                                         autoComplete="off",
-                                        spellCheck=False,
                                         className="lineage-edge-input",
                                     ),
                                 ],
-                                className="lineage-edge-selection",
+                                className="lineage-edge-choice",
                             ),
+                            _objective_picker(objectives),
                         ],
-                        className="lineage-edge-meta",
+                        className="lineage-edge-objective",
                     ),
                 ],
                 className="lineage-edge-fields",
             ),
-            _objective_list(identifier, objectives),
         ],
         **{"data-edge": key, "data-lineage": active or ""},
     )
@@ -549,12 +541,12 @@ def _dialog_fields(edit: dict, lineage: dict, catalog: dict, data: dict) -> list
                         [
                             dcc.Input(
                                 id={"type": "lineage-field", "name": "objective"},
-                                list="lineage-dialog-objectives",
                                 className="form-control",
                                 autoComplete="off",
                                 value=nodes[node_key].get("objective", ""),
                                 placeholder="All objectives",
                             ),
+                            _objective_picker(card.get("objectives", [])),
                             html.Button(
                                 "×",
                                 type="button",
@@ -563,7 +555,7 @@ def _dialog_fields(edit: dict, lineage: dict, catalog: dict, data: dict) -> list
                                 **{"aria-label": "Clear objective"},
                             ),
                         ],
-                        className="d-flex gap-2",
+                        className="lineage-dialog-objective d-flex align-items-center gap-2",
                     ),
                 ],
                 className="mb-2",
@@ -574,7 +566,6 @@ def _dialog_fields(edit: dict, lineage: dict, catalog: dict, data: dict) -> list
                 dbc.Input,
                 value=nodes[node_key].get("objective_label", ""),
             ),
-            _objective_list("lineage-dialog-objectives", card.get("objectives", [])),
         ]
     if action == "sampling":
         card = study_cards({node_key: nodes[node_key]}, catalog).get(node_key, {})
@@ -647,23 +638,22 @@ def _source_runs(catalog: dict, nodes: dict, lineages: dict) -> list:
             )
         ]
     rows = []
-    for index, (key, entry) in enumerate(catalog.items()):
+    for key, entry in catalog.items():
         ref = entry["ref"]
         in_active_lineage = key in nodes
         memberships = [
-            html.Div(lineage["name"])
-            for lineage in lineages.values()
+            html.Button(
+                lineage["name"],
+                className="lineage-source-membership",
+                type="button",
+                disable_n_clicks=True,
+                **{"data-lineage": lineage_id},
+            )
+            for lineage_id, lineage in lineages.items()
             if key in lineage["nodes"] and same_study(ref, lineage["nodes"][key]["study"])
         ]
         button = html.Button(
-            [
-                html.Span(
-                    className="lineage-source-dot",
-                    style={"backgroundColor": get_color(index % 10)},
-                    **{"aria-hidden": "true"},
-                ),
-                html.Span(ref["name"]),
-            ],
+            ref["name"],
             className="lineage-source-run",
             type="button",
             disable_n_clicks=True,
@@ -686,23 +676,6 @@ def _source_runs(catalog: dict, nodes: dict, lineages: dict) -> list:
 
 def register_lineage_callbacks(app: Any, cache_filename: Callable[[], Path]) -> None:
     """Wire the graph and its single editor dialog into the Load Runs callbacks."""
-
-    @app.callback(
-        Output("lineage-create", "style"),
-        Input("general-selected-runs", "data"),
-    )
-    def show_create_lineage(paths: list | None) -> dict:
-        return {} if paths else HIDDEN
-
-    @app.callback(
-        Output("all-runs-tabs", "active_tab"),
-        Input("lineage-create", "n_clicks"),
-        prevent_initial_call=True,
-    )
-    def show_lineage_tab(clicks: int | None) -> str:
-        if not clicks:
-            raise PreventUpdate
-        return "study-lineage"
 
     @app.callback(
         Output("lineage-select", "options"),
@@ -792,7 +765,6 @@ def register_lineage_callbacks(app: Any, cache_filename: Callable[[], Path]) -> 
         Output("lineage-edit", "data"),
         Output("lineage-change", "data"),
         Output("lineage-dialog-error", "children"),
-        Input("lineage-create", "n_clicks"),
         Input("lineage-new", "n_clicks"),
         Input("lineage-rename", "n_clicks"),
         Input("lineage-delete", "n_clicks"),
@@ -809,7 +781,6 @@ def register_lineage_callbacks(app: Any, cache_filename: Callable[[], Path]) -> 
         prevent_initial_call=True,
     )
     def lineage_dialog(
-        _create: int,
         _new: int,
         _rename: int,
         _delete: int,
@@ -864,9 +835,9 @@ def register_lineage_callbacks(app: Any, cache_filename: Callable[[], Path]) -> 
                     raise PreventUpdate
         else:
             action = trigger.removeprefix("lineage-")
-        if not lineage and action not in ("new", "create"):
+        if not lineage and action != "new":
             raise PreventUpdate
-        edit["action"] = "new" if action == "create" else action
+        edit["action"] = action
         title, label = EDITOR_ACTIONS[action]
         fields = _dialog_fields(edit, lineage, catalog, data)
         color = "danger" if action in ("delete", "remove-node") else "primary"

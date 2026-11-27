@@ -95,10 +95,15 @@ def test_editor_persists_a_dag_and_applies_edits_atomically(tmp_path):
     assert edited["nodes"]["left"]["sampling"] == ["TPE", "Coverage-guided"]
     assert edited["nodes"]["left"]["objective"] == "Custom objective"
     assert edited["nodes"]["left"]["objective_label"] == "Short"
-    objective_field = _dialog_fields({"action": "objective", "node": "left"}, edited, {}, {})[0]
-    objective_input, clear_button = objective_field.children[1].children
+    objective_catalog = {"left": {**catalog["left"], "card": {"objectives": ["AP", "Loss"]}}}
+    objective_field = _dialog_fields(
+        {"action": "objective", "node": "left"}, edited, objective_catalog, {}
+    )[0]
+    objective_input, picker, clear_button = objective_field.children[1].children
     assert objective_input.id == {"type": "lineage-field", "name": "objective"}
     assert objective_input.value == "Custom objective"
+    assert getattr(objective_input, "list", None) is None
+    assert [option.value for option in picker.children if option.value] == ["AP", "Loss"]
     assert clear_button.type == "button"
     assert clear_button.title == "Clear objective"
     card = _node_card(
@@ -130,7 +135,11 @@ def test_editor_persists_a_dag_and_applies_edits_atomically(tmp_path):
     other = save("create", {"name": "Second lineage"}, selected=["root", "right"])
     lineages = read_lineages(file)
     root, left, right, merged = _source_runs(catalog, lineages[other]["nodes"], lineages)
-    assert [name.children for name in root.children[1].children] == ["Renamed", "Second lineage"]
+    memberships = root.children[1].children
+    assert [(button.children, getattr(button, "data-lineage")) for button in memberships] == [
+        ("Renamed", lineage_id),
+        ("Second lineage", other),
+    ]
     assert left.children[1].children == "—"
     assert [name.children for name in right.children[1].children] == ["Renamed", "Second lineage"]
     assert [name.children for name in merged.children[1].children] == ["Renamed"]
@@ -183,12 +192,8 @@ def test_append_studies_and_save_relationship_fields(tmp_path):
         "objective": "Custom objective",
         "selection": "Top five candidates",
     }
-    for lineage, expected in ((original, ""), (updated, "Top five candidates")):
-        graph = lineage_graph(lineage, {})
-        selection = next(
-            item for item in graph._traverse() if getattr(item, "name", None) == "selection"
-        )
-        assert selection.value == expected
+    graph = lineage_graph(updated, {})
+    assert all(getattr(item, "name", None) != "selection" for item in graph._traverse())
 
 
 def test_cards_and_open_study_use_storage_identity_and_live_optuna_data(tmp_path):
@@ -292,10 +297,10 @@ def test_cards_and_open_study_use_storage_identity_and_live_optuna_data(tmp_path
         "model_family": None,
         "sampling": ["Grid Search"],
     }
-    edge = {"parent": second_key, "child": first_key, "comment": "", "objective": None}
+    edge = {"parent": second_key, "child": first_key, "comment": "", "objective": "Custom objective"}
     graph = lineage_graph({"nodes": nodes, "edges": {"edge": edge}}, cards)
-    options = next(item.children for item in graph._traverse() if isinstance(item, html.Datalist))
-    assert [item.value for item in options] == objectives
+    options = next(item.children for item in graph._traverse() if isinstance(item, html.Select))
+    assert [item.value for item in options if item.value] == objectives
     snapshot = create_optuna_snapshot(first, "shared", tmp_path)
     rows = summarize_runs([OptunaRun.from_path(snapshot.run_path)], selected=[])["rows"]
     assert rows[0]["lineage_card"]["objectives"] == objectives

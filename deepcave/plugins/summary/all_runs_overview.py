@@ -60,13 +60,14 @@ BASE_COLUMNS = [
     {"id": "successful", "name": "Successful Trials", "type": "numeric"},
     {"id": "duration", "name": "Total Trial Duration (s)", "type": "numeric"},
 ]
-DEFAULT_COLUMNS = ["successful", json.dumps([json.dumps(["objective", "Objective0"]), "max"])]
+DEFAULT_COLUMNS = ["successful"]
+DEFAULT_GROUP_TARGET = json.dumps([json.dumps(["objective", "Objective0"]), "max"])
 COLUMNS_CACHE_KEY = "all_runs_columns"
 CELL_SELECTION_STYLES = [
     {
         "if": {"state": state},
-        "backgroundColor": "#edf4ff",
-        "border": "1px solid #b9d3f7",
+        "backgroundColor": "var(--run-selected)",
+        "border": "1px solid var(--run-border)",
     }
     for state in ("active", "selected")
 ]
@@ -574,12 +575,11 @@ def group_lineage_rows(
             continue
         is_expanded = run_id in expanded
         action = "Collapse" if is_expanded else "Expand"
-        symbol = "−" if is_expanded else "+"
         label = escape(f"{action} predecessors of {row['run']}")
         button = (
             f'<button type="button" class="all-runs-lineage-expander" '
             f'data-lineage-run="{escape(run_id)}" aria-expanded="{str(is_expanded).lower()}" '
-            f'aria-label="{label}">{symbol}</button>'
+            f'aria-label="{label}"></button>'
         )
         displayed.append({**row, "lineage_expander": button})
         if is_expanded:
@@ -794,7 +794,24 @@ class AllRunsOverview(Plugin):
             return f"{count} {'run' if count == 1 else 'runs'}"
 
         @app.callback(
-            Output("all-runs-active-group", "style"),
+            Output("all-runs-selection-count", "children"),
+            Output("all-runs-selection-count", "data-selection"),
+            Input("general-selected-runs", "data"),
+            Input("all-runs-table", "selected_rows"),
+            Input("all-runs-table", "derived_virtual_indices"),
+        )
+        def describe_selection(
+            paths: Optional[List[str]],
+            selected: Optional[List[int]],
+            displayed: Optional[List[int]],
+        ) -> Tuple[str, str]:
+            return (
+                f"{len(paths)} selected" if paths else "",
+                json.dumps({"selected": selected or [], "displayed": displayed or []}),
+            )
+
+        @app.callback(
+            Output("all-runs-active-group", "hidden"),
             Output("all-runs-group-chips", "children"),
             Input("all-runs-data", "data"),
             Input("all-runs-group-enabled", "value"),
@@ -814,16 +831,29 @@ class AllRunsOverview(Plugin):
             _labels: Optional[Dict] = None,
         ) -> Any:
             if by_lineage:
-                return {"display": "flex"}, [html.Span("Lineage", className="all-runs-group-chip")]
+                return False, [
+                    html.Span(
+                        [
+                            "Lineage",
+                            html.Button(
+                                "×",
+                                id={"type": "all-runs-group-remove", "group": "lineage"},
+                                type="button",
+                                **{"aria-label": "Remove lineage grouping"},
+                            ),
+                        ],
+                        className="all-runs-group-chip",
+                    )
+                ]
             if not enabled or not group_by or not target:
-                return {"display": "none"}, []
+                return True, []
             metric_labels = objective_labels()
             labels = {
                 column["id"]: _column_display_name(column, metric_labels)
                 for column in (data or {}).get("columns", [])
             }
             if any(key not in labels for key in [*group_by, target]):
-                return {"display": "none"}, []
+                return True, []
             target_name = labels[target]
             if target.startswith("["):
                 name = json.loads(json.loads(target)[0])[1]
@@ -836,15 +866,22 @@ class AllRunsOverview(Plugin):
                     className="all-runs-group-chip",
                 )
             )
-            return {"display": "flex"}, chips
+            return False, chips
 
         @app.callback(
             Output("all-runs-group-by", "value"),
             Output("all-runs-group-lineage", "value"),
             Input("all-runs-group-reset", "n_clicks"),
+            Input({"type": "all-runs-group-remove", "group": ALL}, "n_clicks"),
             prevent_initial_call=True,
         )
-        def reset_grouping(clicks: Optional[int]) -> tuple:
+        def reset_grouping(
+            clicks: Optional[int], remove_clicks: Optional[List[Optional[int]]] = None
+        ) -> tuple:
+            if isinstance(ctx.triggered_id, dict):
+                if any(remove_clicks or []):
+                    return no_update, False
+                raise PreventUpdate
             if not clicks:
                 raise PreventUpdate
             return [], False
@@ -940,6 +977,7 @@ class AllRunsOverview(Plugin):
             Input("lineage-change", "data"),
             State("all-runs-table", "data"),
             Input(OBJECTIVE_LABELS_STORE_ID, "data"),
+            Input("all-runs-search", "value"),
         )
         def select_columns(
             data: Optional[Dict[str, Any]],
@@ -954,8 +992,14 @@ class AllRunsOverview(Plugin):
             _lineage_change: Optional[Dict] = None,
             current_rows: Optional[List[Dict]] = None,
             _labels: Optional[Dict] = None,
+            search: Optional[str] = None,
         ) -> Any:
             columns, rows = table_view(data, selected)
+            if not by_lineage:
+                rows = group_filter_rows(data, enabled, group_by, target, statistic)
+            term = (search or "").strip().casefold()
+            if term:
+                rows = [row for row in rows if term in row["run"].casefold()]
             if by_lineage and rows:
                 rows = group_lineage_rows(
                     rows, read_lineages(lineage_cache_path()), expanded or [], sort_by or []
@@ -963,8 +1007,6 @@ class AllRunsOverview(Plugin):
                 columns.insert(
                     0, {"id": "lineage_expander", "name": "", "presentation": "markdown"}
                 )
-            elif not by_lineage:
-                rows = group_filter_rows(data, enabled, group_by, target, statistic)
             if current_rows is not None and [row["id"] for row in rows] == [
                 row["id"] for row in current_rows
             ]:
@@ -1004,7 +1046,7 @@ class AllRunsOverview(Plugin):
         )
         def highlight_sorted_columns(sort_by: Optional[List[Dict[str, str]]]) -> List[Dict]:
             return [
-                {"if": {"column_id": column["column_id"]}, "backgroundColor": "#f0f6ff"}
+                {"if": {"column_id": column["column_id"]}, "backgroundColor": "var(--run-hover)"}
                 for column in sort_by or []
             ] + CELL_SELECTION_STYLES
 
@@ -1074,21 +1116,16 @@ class AllRunsOverview(Plugin):
             *(database_controls or []),
             dcc.Location(id="all-runs-metadata-navigation", refresh=True),
             html.Div(
-                [
-                    dbc.Tabs(
-                        [
-                            dbc.Tab(label="All Studies", tab_id="all-studies"),
-                            dbc.Tab(label="Selected Studies", tab_id="selected-studies"),
-                            dbc.Tab(label="Study Lineage", tab_id="study-lineage"),
-                        ],
-                        id="all-runs-tabs",
-                        active_tab="all-studies",
-                    ),
-                    dbc.Button(
-                        "Create Lineage", id="lineage-create", size="sm", style={"display": "none"}
-                    ),
-                ],
-                className="lineage-tab-strip mb-3",
+                dbc.Tabs(
+                    [
+                        dbc.Tab(label="All Studies", tab_id="all-studies"),
+                        dbc.Tab(label="Selected Studies", tab_id="selected-studies"),
+                        dbc.Tab(label="Study Lineage", tab_id="study-lineage"),
+                    ],
+                    id="all-runs-tabs",
+                    active_tab="all-studies",
+                ),
+                className="all-runs-tabs",
             ),
             html.Div(
                 [
@@ -1101,6 +1138,12 @@ class AllRunsOverview(Plugin):
                                         "0 runs",
                                         id="all-runs-view-count",
                                         className="all-runs-view-count",
+                                    ),
+                                    html.Span(
+                                        id="all-runs-selection-count",
+                                        className="all-runs-selection-count",
+                                        role="status",
+                                        **{"data-selection": "{}"},
                                     ),
                                 ],
                                 className="all-runs-toolbar-title",
@@ -1147,7 +1190,7 @@ class AllRunsOverview(Plugin):
                                 [
                                     html.Summary(
                                         [
-                                            html.I(className="fas fa-object-group me-2"),
+                                            html.I(className="fas fa-layer-group me-2"),
                                             "Group by",
                                             html.I(className="fas fa-chevron-down ms-2"),
                                         ]
@@ -1158,14 +1201,14 @@ class AllRunsOverview(Plugin):
                                                 id="all-runs-group-lineage",
                                                 label="Group by Lineage",
                                                 value=False,
-                                                className="mb-3",
+                                                className="mb-2",
                                             ),
                                             dbc.Row(
                                                 [
                                                     dbc.Col(
                                                         [
                                                             dbc.Label(
-                                                                "Groupby Col",
+                                                                "Group by",
                                                                 html_for="all-runs-group-by",
                                                             ),
                                                             dcc.Dropdown(
@@ -1182,7 +1225,7 @@ class AllRunsOverview(Plugin):
                                                     dbc.Col(
                                                         [
                                                             dbc.Label(
-                                                                "Target Col",
+                                                                "Target column",
                                                                 html_for="all-runs-group-target",
                                                             ),
                                                             dcc.Dropdown(
@@ -1190,12 +1233,10 @@ class AllRunsOverview(Plugin):
                                                                 options=[
                                                                     {
                                                                         "label": "Objective0 (objective) · max",
-                                                                        "value": DEFAULT_COLUMNS[
-                                                                            -1
-                                                                        ],
+                                                                        "value": DEFAULT_GROUP_TARGET,
                                                                     }
                                                                 ],
-                                                                value=DEFAULT_COLUMNS[-1],
+                                                                value=DEFAULT_GROUP_TARGET,
                                                                 placeholder="Select a numeric column",
                                                                 disabled=True,
                                                             ),
@@ -1234,7 +1275,7 @@ class AllRunsOverview(Plugin):
                                                         className="pb-2",
                                                     ),
                                                 ],
-                                                className="g-3 align-items-end",
+                                                className="g-2 align-items-end",
                                             ),
                                         ],
                                         className="all-runs-column-panel all-runs-group-panel",
@@ -1250,19 +1291,44 @@ class AllRunsOverview(Plugin):
                     ),
                     html.Div(
                         [
-                            html.Div(id="all-runs-group-chips", className="all-runs-group-chips"),
-                            html.Button(
-                                [html.I(className="fas fa-times me-1"), "Reset"],
-                                id="all-runs-group-reset",
-                                n_clicks=0,
-                                type="button",
-                                className="all-runs-group-reset",
-                                **{"aria-label": "Reset grouping"},
+                            html.Div(
+                                [
+                                    html.I(className="fas fa-search", **{"aria-hidden": "true"}),
+                                    html.Label(
+                                        "Runs filtern",
+                                        htmlFor="all-runs-search",
+                                        className="visually-hidden",
+                                    ),
+                                    dcc.Input(
+                                        id="all-runs-search",
+                                        type="search",
+                                        placeholder="Runs filtern...",
+                                        debounce=0.2,
+                                    ),
+                                ],
+                                className="all-runs-search",
+                            ),
+                            html.Div(
+                                [
+                                    html.Div(
+                                        id="all-runs-group-chips",
+                                        className="all-runs-group-chips",
+                                    ),
+                                    html.Button(
+                                        "Reset",
+                                        id="all-runs-group-reset",
+                                        n_clicks=0,
+                                        type="button",
+                                        className="all-runs-group-reset",
+                                        **{"aria-label": "Reset grouping"},
+                                    ),
+                                ],
+                                id="all-runs-active-group",
+                                className="all-runs-active-group",
+                                hidden=True,
                             ),
                         ],
-                        id="all-runs-active-group",
-                        className="all-runs-active-group",
-                        style={"display": "none"},
+                        className="all-runs-filters",
                     ),
                     html.Div(
                         [
@@ -1277,73 +1343,58 @@ class AllRunsOverview(Plugin):
                                 selected_rows=[],
                                 sort_action="native",
                                 sort_mode="multi",
-                                filter_action="native",
                                 markdown_options={"html": True},
                                 page_action="native",
                                 page_size=25,
                                 fill_width=False,
-                                merge_duplicate_headers=True,
                                 style_table={"overflowX": "auto"},
                                 style_cell={
-                                    "fontFamily": "Arial, sans-serif",
+                                    "fontFamily": "var(--run-font)",
                                     "fontSize": "13px",
                                     "textAlign": "left",
-                                    "padding": "7px 12px",
-                                    "height": "34px",
-                                    "minWidth": "100px",
-                                    "width": "140px",
-                                    "maxWidth": "180px",
+                                    "padding": "0 10px",
+                                    "height": "36px",
+                                    "minWidth": "188px",
+                                    "width": "188px",
+                                    "maxWidth": "188px",
                                     "overflow": "hidden",
                                     "textOverflow": "ellipsis",
                                     "whiteSpace": "nowrap",
-                                    "color": "#182230",
-                                    "backgroundColor": "#fff",
+                                    "color": "var(--run-text)",
+                                    "backgroundColor": "var(--run-bg)",
                                     "border": "none",
-                                    "borderBottom": "1px solid #e9eaec",
+                                    "borderBottom": "1px solid var(--run-divider)",
                                 },
                                 style_cell_conditional=[
                                     {
                                         "if": {"column_id": "run"},
-                                        "width": "260px",
-                                        "minWidth": "260px",
-                                        "maxWidth": "260px",
-                                        "overflow": "hidden",
-                                        "textOverflow": "ellipsis",
-                                        "whiteSpace": "nowrap",
-                                        "color": "#2563eb",
-                                    },
-                                    {
-                                        "if": {"column_type": "numeric"},
-                                        "width": "auto",
-                                        "minWidth": "0px",
-                                        "whiteSpace": "nowrap",
+                                        "width": "340px",
+                                        "minWidth": "340px",
+                                        "maxWidth": "340px",
                                     },
                                     {
                                         "if": {"column_id": "successful"},
-                                        "width": "150px",
-                                        "minWidth": "150px",
-                                        "maxWidth": "150px",
+                                        "width": "140px",
+                                        "minWidth": "140px",
+                                        "maxWidth": "140px",
                                     },
                                     {
                                         "if": {"column_id": "lineage_expander"},
-                                        "width": "32px",
-                                        "minWidth": "32px",
-                                        "maxWidth": "32px",
-                                        "padding": "4px",
+                                        "width": "28px",
+                                        "minWidth": "28px",
+                                        "maxWidth": "28px",
+                                        "padding": "0",
                                         "textAlign": "center",
+                                    },
+                                    {
+                                        "if": {"column_type": "numeric"},
+                                        "textAlign": "right",
                                     },
                                 ],
                                 style_header={
-                                    "fontWeight": "400",
-                                    "color": "#586474",
-                                    "backgroundColor": "#f7f7f8",
-                                    "borderBottom": "1px solid #e5e7eb",
-                                },
-                                style_filter={
-                                    "backgroundColor": "#fafafa",
-                                    "color": "#7c8795",
-                                    "fontSize": "12px",
-                                    "height": "30px",
+                                    "fontWeight": "500",
+                                    "backgroundColor": "var(--run-header)",
+                                    "borderBottom": "1px solid var(--run-border)",
                                 },
                                 style_data_conditional=CELL_SELECTION_STYLES,
                             ),

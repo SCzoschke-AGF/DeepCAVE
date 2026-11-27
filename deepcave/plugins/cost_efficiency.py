@@ -50,7 +50,12 @@ def _empty_figure(message: str) -> go.Figure:
 
 
 def importance_bar_figure(
-    run: AbstractRun, values: Dict[str, float], label: str, error: Optional[str] = None
+    run: AbstractRun,
+    values: Dict[str, float],
+    label: str,
+    error: Optional[str] = None,
+    *,
+    selected_parameter: Optional[str] = None,
 ) -> go.Figure:
     """Render reusable main-effect bars with selectable parameter labels."""
     colors = {name: get_color(index) for index, name in enumerate(run.configspace.keys())}
@@ -91,7 +96,7 @@ def importance_bar_figure(
                 yanchor="middle",
                 showarrow=False,
                 captureevents=True,
-                font=dict(size=12),
+                font=dict(size=12, weight=700 if name == selected_parameter else None),
             )
     else:
         figure = _empty_figure(error or f"{label} unavailable.")
@@ -141,6 +146,17 @@ def importance_figures(
     style_analysis(scatter, show_legend=False)
     scatter.update_layout(xaxis_title="Cost Importance", yaxis_title="Objective Importance")
     return [cost_figure, scatter]
+
+
+def elite_trial_marker(color: str) -> Dict[str, Any]:
+    """Style highlighted observations consistently across trial plots."""
+    return {
+        "color": color,
+        "size": 10,
+        "symbol": "diamond",
+        "opacity": 1,
+        "line": {"color": "#334155", "width": 1.5},
+    }
 
 
 def parameter_figure(
@@ -235,13 +251,7 @@ def parameter_figure(
                 y=[row[target] for row in elite],
                 mode="markers",
                 name="Elite trials",
-                marker={
-                    "color": color,
-                    "size": 10,
-                    "symbol": "diamond",
-                    "opacity": 1,
-                    "line": {"color": "#334155", "width": 1.5},
-                },
+                marker=elite_trial_marker(color),
                 hovertext=[
                     f"Elite trial {row['trial_id']}<br>Objective: {row['objective']:.4g}"
                     f"<br>{escape(parameter)}: "
