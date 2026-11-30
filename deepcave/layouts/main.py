@@ -131,38 +131,6 @@ class MainLayout(Layout):
                     {"type": "hpo-planner-categories", "index": ALL, "context": ALL},
                     "value",
                 ),
-                Output(
-                    {
-                        "type": "two-dimensional-planning-range",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "value",
-                ),
-                Output(
-                    {
-                        "type": "two-dimensional-planning-range",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "min",
-                ),
-                Output(
-                    {
-                        "type": "two-dimensional-planning-range",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "max",
-                ),
-                Output(
-                    {
-                        "type": "two-dimensional-planning-categories",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "value",
-                ),
             ],
             [
                 Input({"type": "hpo-planner-range", "index": ALL, "context": ALL}, "value"),
@@ -171,48 +139,12 @@ class MainLayout(Layout):
                     "value",
                 ),
                 Input({"type": "hpo-planning-reset", "context": ALL}, "n_clicks"),
-                Input(
-                    {
-                        "type": "two-dimensional-planning-range",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "value",
-                ),
-                Input(
-                    {
-                        "type": "two-dimensional-planning-categories",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "value",
-                ),
-                Input(
-                    {"type": "two-dimensional-planning-reset", "context": ALL},
-                    "n_clicks",
-                ),
                 Input({"type": PLANNED_SEARCH_SPACE_CONTEXT_TYPE, "source": ALL}, "data"),
                 Input(PLANNED_SEARCH_SPACE_HYDRATION_ID, "data"),
             ],
             [
                 State({"type": "hpo-planner-range", "index": ALL, "context": ALL}, "id"),
                 State({"type": "hpo-planner-categories", "index": ALL, "context": ALL}, "id"),
-                State(
-                    {
-                        "type": "two-dimensional-planning-range",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "id",
-                ),
-                State(
-                    {
-                        "type": "two-dimensional-planning-categories",
-                        "index": ALL,
-                        "context": ALL,
-                    },
-                    "id",
-                ),
                 State(PLANNED_SEARCH_SPACE_STORE_ID, "data"),
             ],
             prevent_initial_call=True,
@@ -540,7 +472,6 @@ class MainLayout(Layout):
                     max_intervals=1,
                 ),
                 dcc.Store(id=PLANNED_SEARCH_SPACE_PERSISTENCE_ID, data=0),
-                dcc.Store(id="two-dimensional-planning-mask-revision", data=0),
                 dcc.Store(
                     id=PERSISTENT_ANALYSIS_STATE_ID,
                     data={

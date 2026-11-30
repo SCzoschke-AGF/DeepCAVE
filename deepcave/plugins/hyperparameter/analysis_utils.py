@@ -34,6 +34,7 @@ from ConfigSpace.hyperparameters import (
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
 from deepcave.utils.configspace import normalized_configuration_matrix
+from deepcave.utils.performance_cost import extract_trial_duration
 
 N_BINS = 10
 TRIAL_TABLE_CACHE_SIZE = 8
@@ -183,6 +184,7 @@ def _build_trial_table(
     run: AbstractRun,
     objective_id: int,
     optimize: str,
+    duration: bool = False,
 ) -> pd.DataFrame:
     """Build the reusable objective and feature table for all successful trials."""
     hyperparameter_names = list(run.configspace.keys())
@@ -190,7 +192,9 @@ def _build_trial_table(
     rows = []
 
     for history_index, trial in enumerate(run.history):
-        objective_value = trial.costs[objective_id]
+        objective_value = (
+            extract_trial_duration(trial, objective_id) if duration else trial.costs[objective_id]
+        )
         if (
             trial.status != Status.SUCCESS
             or objective_value is None
@@ -234,9 +238,14 @@ def _get_trial_table(run: AbstractRun, objective_id: int) -> pd.DataFrame:
     """Return one cached all-feature trial table per run version and objective."""
     objective = run.get_objective(objective_id)
     optimize = objective.optimize if objective is not None else "lower"
+    duration = (
+        objective is not None
+        and objective.name == "Time"
+        and objective_id == len(run.get_objectives()) - 1
+    )
     key = _trial_table_cache_key(run, objective_id, optimize)
     if key is None:
-        return _build_trial_table(run, objective_id, optimize)
+        return _build_trial_table(run, objective_id, optimize, duration)
 
     with _TRIAL_TABLE_CACHE_LOCK:
         table = _TRIAL_TABLE_CACHE.get(key)
@@ -256,7 +265,7 @@ def _get_trial_table(run: AbstractRun, objective_id: int) -> pd.DataFrame:
                 _TRIAL_TABLE_CACHE.move_to_end(key)
                 return table
 
-        table = _build_trial_table(run, objective_id, optimize)
+        table = _build_trial_table(run, objective_id, optimize, duration)
 
         with _TRIAL_TABLE_CACHE_LOCK:
             _TRIAL_TABLE_BUILD_LOCKS.pop(key, None)

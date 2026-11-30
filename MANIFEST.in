@@ -5,7 +5,7 @@ include deepcave/assets/hpo_planning_markers.js
 include deepcave/assets/hpo_planning_overlays.js
 include deepcave/assets/hpo_planning_tooltips.js
 include deepcave/assets/search_space_state.js
-include deepcave/assets/two_dimensional_masks.js
+include deepcave/assets/two_dimensional_interaction_labels.js
 include deepcave/py.typed
 include deepcave/utils/logging.yml
 include deepcave/worker.py

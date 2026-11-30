@@ -6,10 +6,7 @@ Select the main objective below the active study in the global sidebar and three
 proportions in the compact toolbar. Every parameter then occupies one row, and the complete
 planned space is collected in the planner's summary card.
 
-The planned search space is shared with the 2-D Analyses plugin for the active run. It remains in
-browser memory while navigating between plugins and is cleared by reloading the page or opening a
-new tab. Runs and groups retain independent selections during that browser session. Resetting the
-planner restores the complete current ConfigSpace only for the active run.
+Resetting the planner restores the complete current ConfigSpace for the active run and objective.
 
 In addition to native Optuna objectives, the main-objective selector offers trial user attributes
 that contain a finite scalar number for every successful trial. User-attribute objectives can be
@@ -53,9 +50,9 @@ The sidebar reports wider, narrower and unchanged ranges and provides a live Pyt
 preview. Every committed range or category change is automatically written to DeepCAVE's
 persistent metadata for the active run and objective. A later change replaces that run-objective
 pair directly; no revisions, timestamps, or older states are retained. The persisted selection is
-restored after a reload and shared with 2-D Analyses for the same run and objective. Other runs and
-objectives use separate entries. The planner compares only the current and planned search spaces.
-It deliberately does not infer model- or library-specific validity limits.
+restored after a reload. Other runs and objectives use separate entries. The planner compares only
+the current and planned search spaces. It deliberately does not infer model- or library-specific
+validity limits.
 
 Parameter Detail Plot
 ---------------------

@@ -43,7 +43,7 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
     _group_parameter_values,
     _is_optuna_run_or_group,
 )
-from deepcave.plugins.hyperparameter.coverage_views import univariate_preview_figure
+from deepcave.plugins.hyperparameter.coverage_views import _metric, univariate_preview_figure
 from deepcave.plugins.hyperparameter.search_space_coverage import _prepared as _prepared_coverage
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
@@ -592,47 +592,57 @@ class OneDimensionalAnalysis(DynamicPlugin):
 
     @staticmethod
     def get_output_layout(register: Callable) -> List[Any]:
-        """Place the univariate coverage distribution below the objective and cost plot pairs."""
-        return [
-            html.Div(
-                [
-                    html.Div(
+        """Group the plots under Objective, Cost and Coverage headings."""
+        sections = []
+        for title, importance, detail in (
+            ("Objective", "importance_graph", "trials_graph"),
+            ("Cost", "cost_importance", "parameter_duration"),
+        ):
+            cards = [
+                html.Div(
+                    dcc.Graph(
+                        id=register(name, "figure"),
+                        responsive=True,
+                        className="one-dimensional-primary-graph",
+                        style={"width": "100%"},
+                        config={"toImageButtonOptions": {"scale": config.FIGURE_DOWNLOAD_SCALE}},
+                    ),
+                    className="analysis-card",
+                    style={"alignSelf": "start"} if name == detail else {},
+                )
+                for name in (importance, detail)
+            ]
+            sections.append(
+                html.Section(
+                    [
+                        html.H2(title, className="h5 mb-2"),
+                        html.Div(cards, className="analysis-grid analysis-grid--one-dimensional"),
+                    ],
+                    className="mb-3",
+                )
+            )
+        coverage = html.Section(
+            [
+                html.H2("Coverage", className="h5 mb-2"),
+                html.Div(
+                    [
                         dcc.Graph(
-                            id=register(name, "figure"),
+                            id=register("coverage_graph", "figure"),
                             responsive=True,
-                            className="one-dimensional-primary-graph",
-                            style={"width": "100%"},
-                            config={
-                                "toImageButtonOptions": {"scale": config.FIGURE_DOWNLOAD_SCALE}
-                            },
+                            style={"height": "180px", "flex": "1 1 65%", "minWidth": 0},
+                            config={"displayModeBar": False, "scrollZoom": False},
                         ),
-                        className="analysis-card",
-                        style=(
-                            {"alignSelf": "start"}
-                            if name in ("trials_graph", "parameter_duration")
-                            else {}
+                        html.Aside(
+                            id=register("coverage_metrics", "children"),
+                            className="coverage-metric-stack",
                         ),
-                    )
-                    for name in (
-                        "importance_graph",
-                        "trials_graph",
-                        "cost_importance",
-                        "parameter_duration",
-                    )
-                ],
-                className="analysis-grid analysis-grid--one-dimensional",
-            ),
-            html.Div(
-                dcc.Graph(
-                    id=register("coverage_graph", "figure"),
-                    responsive=True,
-                    style={"height": "180px"},
-                    config={"displayModeBar": False, "scrollZoom": False},
+                    ],
+                    className="analysis-card d-flex flex-wrap align-items-center gap-3",
+                    style={"backgroundColor": "#fff"},
                 ),
-                className="analysis-card",
-                style={"marginTop": "0.75rem", "backgroundColor": "#fff"},
-            ),
-        ]
+            ]
+        )
+        return [*sections, coverage]
 
     @staticmethod
     def load_outputs(
@@ -640,7 +650,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
         inputs: Dict[str, Any],
         outputs: Dict[str, Any],
     ) -> List[Any]:
-        """Build the objective, cost and coverage figures for the selected hyperparameter."""
+        """Build the figures and coverage metrics for the selected hyperparameter."""
         objective = run.get_objective(inputs["objective_id"])
         if objective is None:
             raise PreventUpdate
@@ -735,5 +745,23 @@ class OneDimensionalAnalysis(DynamicPlugin):
         duration_figure.update_layout(height=None)
         _, coverage_rows = _prepared_coverage(run)
         coverage_row = next(row for row in coverage_rows if row["name"] == hyperparameter_name)
+        discrete = coverage_row["cardinality"] is not None
         coverage_figure = univariate_preview_figure(coverage_row, show_gap_percentage=True)
-        return [importance_figure, trials_figure, cost_figure, duration_figure, coverage_figure]
+        coverage_metrics = []
+        if not discrete and coverage_row["unique"]:
+            largest_gap = coverage_row["max_gap"]
+            # N distinct observations divide the sampling interval into N + 1 gaps.
+            reference_gap = 1 / (coverage_row["unique"] + 1)
+            coverage_metrics = [
+                _metric("Largest Gap", f"{largest_gap:.2%}"),
+                _metric("Equidistant Gap (Ref)", f"{reference_gap:.2%}"),
+                _metric("Gap Ratio", f"{largest_gap / reference_gap:.1f}×"),
+            ]
+        return [
+            importance_figure,
+            trials_figure,
+            cost_figure,
+            duration_figure,
+            coverage_figure,
+            coverage_metrics,
+        ]

@@ -15,7 +15,7 @@
 # noqa: D400
 """Two-dimensional empirical trial and elite analysis for Optuna studies."""
 
-from typing import Any, Callable, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from copy import copy
 
@@ -29,7 +29,7 @@ from ConfigSpace.hyperparameters import (
     Hyperparameter,
     IntegerHyperparameter,
 )
-from dash import ClientsideFunction, Input, Output, State, ctx, dcc, html, no_update
+from dash import Input, Output, State, dcc, html
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 from plotly.colors import sample_colorscale
@@ -44,38 +44,47 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
     _group_parameter_values,
     _is_optuna_run_or_group,
 )
-from deepcave.plugins.hyperparameter.search_space_state import (
-    PLANNED_SEARCH_SPACE_CONTEXT_TYPE,
-    PLANNED_SEARCH_SPACE_STORE_ID,
-    as_python_value,
-    configspace_metadata,
-    objective_persistence_key,
-    planning_context_fingerprint,
-    planning_metadata_fingerprint,
-    position_percent,
-    selection_from_state,
-    selection_metrics,
-    slider_domain,
-    transform_value,
-)
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
 from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
+    add_colorbar_label,
     analysis_graph,
+    analysis_toolbar_item,
     bin_label,
     horizontal_colorbar,
     style_analysis_panel,
 )
 from deepcave.utils.interaction_screening import get_cached_fanova, save_cached_fanova
-from deepcave.utils.layout import get_select_options, help_button
+from deepcave.utils.layout import get_select_options
+from deepcave.utils.performance_cost import extract_trial_duration
 from deepcave.utils.styled_plotty import save_image
 
 N_BINS = 4
 MIN_BINS = 2
 MAX_BINS = 20
+# Retain the X input key so existing saved selections supply the shared count.
+BIN_COUNT_INPUT = "n_bins_1"
 ELITE_PROPORTION_DEFAULT = 0.10
 COLOR_SCALE = "Viridis"
+RIGHT_COLORBAR = {
+    "orientation": "v",
+    "thickness": 10,
+    "tickfont": {"size": 10},
+    "lenmode": "fraction",
+    "len": 1,
+    "x": 1,
+    "xpad": 10,
+    "ypad": 0,
+}
+TRIAL_COLOR_MODES = {"Cont.": "continuous", "Discr.": "discrete", "Rank": "rank"}
+PAIR_VIEW_MODES = {"Best trial": "performance", "Elite": "elite", "Contour": "median"}
+TRIAL_RANK_GROUPS = (
+    ("Bottom 25%", 0.25),
+    ("Middle 50%", 0.75),
+    ("Next 15%", 0.90),
+    ("Top 10%", 1),
+)
 PANEL_HEIGHT = 480
 TRIALS_PANEL_HEIGHT = PANEL_HEIGHT
 COVERAGE_PANEL_HEIGHT = PANEL_HEIGHT
@@ -84,22 +93,19 @@ ENRICHMENT_TOP_MARGIN = 16
 ENRICHMENT_BOTTOM_MARGIN = 125
 MAX_ANNOTATED_X_BINS = 15
 MAX_ANNOTATED_Y_BINS = 6
-PLANNING_CONTROLS_ID = "two-dimensional-planning-controls"
-PLANNING_CONTROL_1_ID = "two-dimensional-planning-control-1"
-PLANNING_CONTROL_2_ID = "two-dimensional-planning-control-2"
-PLANNING_ACTIONS_ID = "two-dimensional-planning-actions"
-PLANNING_SOURCE = "two-dimensional-analysis"
-PLANNING_RANGE_TYPE = "two-dimensional-planning-range"
-PLANNING_CATEGORIES_TYPE = "two-dimensional-planning-categories"
-PLANNING_RESET_ID = "two-dimensional-planning-reset"
-MASK_COLOR = "rgba(100, 116, 139, 0.42)"
 CACHE_SCHEMA_VERSION = 2
+TRIAL_COLOR_MODE_ID = "two_dimensional_analysis-trial_color_mode-input"
 INTERACTION_GRAPH_ID = "two-dimensional-interaction-importance"
-INTERACTION_BUTTON_ID = "two-dimensional-calculate-interactions"
 COVERAGE_PANEL_ID = "two-dimensional-pair-coverage"
-PERFORMANCE_PANEL_ID = "two-dimensional-pair-performance"
-COVERAGE_BINS_BUTTON_ID = "two-dimensional-coverage-recommended-bins"
-RECOMMENDED_COVERAGE_BINS = 20
+PERFORMANCE_FIGURE_ID = "two-dimensional-pair-performance"
+PAIR_VIEW_ID = "two-dimensional-pair-view"
+PAIR_VIEW_GRAPH_ID = "two-dimensional-pair-view-graph"
+COST_PREFIX = "cost-"
+COST_GRAPH_ID = f"{COST_PREFIX}trials-graph"
+COST_VIEW_ID = f"{COST_PREFIX}{TRIAL_COLOR_MODE_ID}"
+DURATION_LABEL = "Trial duration [s]"
+BEST_TRIAL_TITLE = "Cell performance · Best trial"
+BEST_TRIAL_DURATION_TITLE = "Cell duration · Best trial"
 INTERACTION_COLORS = [
     [0, "#edf0f3"],
     [0.1, "#edf0f3"],
@@ -123,18 +129,30 @@ def _bin_axis_ticks(labels: List[str], coordinates: Sequence[Any]) -> Dict[str, 
     }
 
 
+def _duration_objective_id(run: AbstractRun) -> Optional[int]:
+    """Find Optuna's precise elapsed-time objective."""
+    objectives = run.get_objectives()
+    return len(objectives) - 1 if objectives and objectives[-1].name == "Time" else None
+
+
 def _pair_coverage(
-    run: AbstractRun, x: str, y: str, n_bins_x: int, n_bins_y: int, objective_id: Any = None
-) -> Component:
-    """Render full-space cell density or best performance without a trial scatter."""
+    run: AbstractRun,
+    x: str,
+    y: str,
+    n_bins: int,
+    objective_id: Any = None,
+    *,
+    duration: bool = False,
+) -> Tuple[go.Figure, str]:
+    """Build the full-space grid figure and its description for density or best performance."""
     data = prepare_coverage(run)
     columns = [list(run.configspace).index(name) for name in (x, y)]
     active = np.isfinite(data.points[:, columns]).all(axis=1)
     indices = np.flatnonzero(active)
     cells, labels = [], []
-    for column, requested in zip(columns, (n_bins_x, n_bins_y)):
+    for column in columns:
         axis = data.axes[column]
-        count = min(requested, axis.size or requested)
+        count = min(n_bins, axis.size or n_bins)
         if axis.size is not None:
             ranks = axis.ranks([data.values[index][axis.name] for index in indices])
             cells.append(np.minimum(count - 1, ranks * count // axis.size))
@@ -178,7 +196,8 @@ def _pair_coverage(
                 "Trials per cell: %{customdata[2]}<extra></extra>"
             ),
             colorbar={
-                **horizontal_colorbar("Trials per cell"),
+                **RIGHT_COLORBAR,
+                "title": {"text": "Trials per cell", "side": "right", "font": {"size": 11}},
                 "tickvals": [0, 1, 2, 3],
                 "ticktext": ["0 · Empty", "1", "2–3", "4+"],
             },
@@ -187,32 +206,42 @@ def _pair_coverage(
         )
     )
     description = f"Empty cells: {empty / grid.size:.1%} ({empty} / {grid.size})"
-    graph_id = COVERAGE_PANEL_ID
     if objective_id is not None:
         objective = run.get_objective(objective_id)
         if objective is None:
             raise PreventUpdate
         trials = [trial for trial in run.history if trial.status == Status.SUCCESS]
         performance = np.full(grid.shape, np.nan)
-        aggregate = min if objective.optimize == "lower" else max
+        durations = np.full(grid.shape, np.nan) if duration else None
+        time_id = _duration_objective_id(run) if duration else None
+        minimize = objective.optimize == "lower"
         for index, cell in zip(indices, zip(*cells)):
-            value = trials[index].costs[int(objective_id)]
+            trial = trials[index]
+            value = trial.costs[int(objective_id)]
             if value is None or not np.isfinite(value):
                 continue
-            performance[cell] = (
-                aggregate(performance[cell], value) if np.isfinite(performance[cell]) else value
-            )
+            previous = performance[cell]
+            if not np.isfinite(previous) or (value < previous if minimize else value > previous):
+                performance[cell] = value
+                if durations is not None:
+                    elapsed = extract_trial_duration(trial, time_id)
+                    durations[cell] = np.nan if elapsed is None else elapsed
         trace = figure.data[0]
-        trace.z = performance.T
+        trace.z = (durations if durations is not None else performance).T
         trace.zmin = trace.zmax = None
         trace.colorscale = COLOR_SCALE
-        trace.reversescale = objective.optimize == "lower"
-        label = objective_display_name(objective.name)
-        trace.colorbar = horizontal_colorbar(f"{label} · Best trial")
+        trace.reversescale = duration or minimize
+        label = DURATION_LABEL if duration else objective_display_name(objective.name)
+        value_label = DURATION_LABEL if duration else f"Best {label}"
+        trace.colorbar = {
+            **RIGHT_COLORBAR,
+            "title": {"text": f"{label} · Best trial", "side": "right", "font": {"size": 11}},
+            "nticks": 6,
+        }
         trace.hoverongaps = False
         trace.hovertemplate = (
             f"{x}: %{{customdata[0]}}<br>{y}: %{{customdata[1]}}<br>"
-            f"Best {label}: %{{z:.4g}}<br>"
+            f"{value_label}: %{{z:.4g}}<br>"
             "Trials per cell: %{customdata[2]}<extra></extra>"
         )
         figure.add_trace(
@@ -228,10 +257,9 @@ def _pair_coverage(
             )
         )
         figure.data = (figure.data[1], figure.data[0])
-        description = f"{label} · Best trial · Beige: no finite objective value"
-        graph_id = PERFORMANCE_PANEL_ID
+        description = ""
     style_analysis_panel(
-        figure, height=COVERAGE_PANEL_HEIGHT, bottom=125, top=16, left=100, right=20
+        figure, height=COVERAGE_PANEL_HEIGHT, bottom=64, top=16, left=100, right=100
     )
     for name, axis_labels, update_axis in (
         (x, labels[0], figure.update_xaxes),
@@ -242,17 +270,7 @@ def _pair_coverage(
             **_bin_axis_ticks(axis_labels, list(range(len(axis_labels)))),
             range=[-0.5, len(axis_labels) - 0.5],
         )
-    graph = analysis_graph(f"{graph_id}-graph", COVERAGE_PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE)
-    graph.figure = figure
-    return html.Div(
-        [
-            html.P(
-                description,
-                className="two-dimensional-card-description",
-            ),
-            graph,
-        ]
-    )
+    return figure, description
 
 
 def _interaction_placeholder(message: str) -> go.Figure:
@@ -265,7 +283,9 @@ def _interaction_placeholder(message: str) -> go.Figure:
     return figure
 
 
-def _interaction_importance_figure(run: AbstractRun, objective_id: Any) -> go.Figure:
+def _interaction_importance_figure(
+    run: AbstractRun, objective_id: Any, *, duration: bool = False
+) -> go.Figure:
     """Use the Importance plugin's cached forest and heuristic pair screening."""
     objective = run.get_objective(objective_id)
     if objective is None:
@@ -274,9 +294,22 @@ def _interaction_importance_figure(run: AbstractRun, objective_id: Any) -> go.Fi
     if len(names) < 2:
         return _interaction_placeholder("At least two non-constant features are required.")
 
-    # Match Importances' constant removal without changing the shared run.
-    if len(names) != len(run.configspace):
+    has_constants = len(names) != len(run.configspace)
+    if duration or has_constants:
         run = copy(run)
+    if duration:
+        run.history = [
+            trial
+            for trial in run.history
+            if extract_trial_duration(trial, objective_id) is not None
+        ]
+        if len(run.history) < 2:
+            return _interaction_placeholder("At least two valid trial durations are required.")
+        if len({trial.costs[objective_id] for trial in run.history}) < 2:
+            return _interaction_placeholder("Trial duration has no variation.")
+
+    # Match Importances' constant removal without changing the shared run.
+    if has_constants:
         space = ConfigurationSpace()
         space.add([run.configspace[name] for name in names])
         space.add(run.configspace.conditions)
@@ -316,6 +349,14 @@ def _interaction_importance_figure(run: AbstractRun, objective_id: Any) -> go.Fi
             ),
         )
     )
+    style_analysis_panel(
+        figure,
+        height=TRIALS_PANEL_HEIGHT,
+        bottom=65,
+        top=55,
+        left=min(180, max(110, max(map(len, names)) * 7)),
+        right=20,
+    )
     pairs = []
     maximum = max(scores.values(), default=0) or 1
     for row, first in enumerate(names):
@@ -347,17 +388,9 @@ def _interaction_importance_figure(run: AbstractRun, objective_id: Any) -> go.Fi
                 y=first,
                 text=f"{score:.2%}",
                 showarrow=False,
-                font={"size": 16, "color": "#334155"},
+                font={"size": 12, "color": "#334155"},
                 captureevents=False,
             )
-    style_analysis_panel(
-        figure,
-        height=TRIALS_PANEL_HEIGHT,
-        bottom=65,
-        top=55,
-        left=min(180, max(110, max(map(len, names)) * 7)),
-        right=20,
-    )
     figure.update_layout(
         meta={"interaction_pairs": pairs}, plot_bgcolor="#fcfcfc", paper_bgcolor="#fcfcfc"
     )
@@ -388,18 +421,6 @@ def _interaction_importance_figure(run: AbstractRun, objective_id: Any) -> go.Fi
         zeroline=False,
         automargin=False,
         ticks="",
-    )
-    figure.add_annotation(
-        text=f"{len(pairs)} pairs",
-        x=1,
-        y=1.15,
-        xref="paper",
-        yref="paper",
-        xanchor="right",
-        showarrow=False,
-        bgcolor="#edf0f3",
-        borderpad=5,
-        font={"size": 11, "color": "#334155"},
     )
     for index, color in enumerate(["#edf0f3", "#b6d9c1", "#76c783", "#edda50"]):
         figure.add_shape(
@@ -472,10 +493,6 @@ def _axis_descriptor(group: Any, hyperparameter: Hyperparameter) -> Dict[str, An
             lower=max(float(group.left), float(hyperparameter.lower)),
             upper=min(float(group.right), float(hyperparameter.upper)),
         )
-    elif isinstance(hyperparameter, (FloatHyperparameter, IntegerHyperparameter)):
-        descriptor.update(kind="discrete", value=as_python_value(group))
-    else:
-        descriptor.update(kind="category", value=as_python_value(group))
     return descriptor
 
 
@@ -523,8 +540,7 @@ def _summarize_pair(
     hyperparameter_2: Hyperparameter,
     optimize: str,
     elite_proportion: float,
-    n_bins_1: int = N_BINS,
-    n_bins_2: int = N_BINS,
+    n_bins: int = N_BINS,
 ) -> Tuple[pd.DataFrame, List[Any], List[Any], float, int, List[Dict[str, Any]]]:
     """Calculate direction-aware trial and joint-bin statistics."""
     trials, elite_threshold, elite_count = _add_trial_statistics(
@@ -535,13 +551,13 @@ def _summarize_pair(
     groups_1 = _group_parameter_values(
         trials["hyperparameter_1"],
         hyperparameter_1,
-        n_bins=n_bins_1,
+        n_bins=n_bins,
         discrete_numeric=True,
     )
     groups_2 = _group_parameter_values(
         trials["hyperparameter_2"],
         hyperparameter_2,
-        n_bins=n_bins_2,
+        n_bins=n_bins,
         discrete_numeric=True,
     )
     categories_1 = _observed_categories(groups_1)
@@ -605,34 +621,46 @@ def _observed_trials_figure(
     hyperparameter_name_2: str,
     objective_name: str,
     optimize: str,
-    color_by_rank: bool = False,
+    color_mode: str = "continuous",
 ) -> go.Figure:
-    """Build the unbinned trial scatter colored by objective value or trial rank."""
-    marker_color = trials["objective_rank"] if color_by_rank else trials["objective"]
-    colorbar_title = "Trial rank" if color_by_rank else objective_name
+    """Build the unbinned trial scatter in the selected color mode."""
+    discrete = color_mode == "discrete"
+    color_by_rank = color_mode == "rank"
+    colorbar = RIGHT_COLORBAR.copy()
+    marker = {"size": 6, "opacity": 1, "showscale": True, "colorbar": colorbar}
+    if discrete:
+        labels, upper_bounds = zip(*TRIAL_RANK_GROUPS)
+        colors = sample_colorscale(COLOR_SCALE, [0.0, 0.35, 0.66, 1.0])
+        group_count = len(labels)
+        colorbar.update(tickmode="array", tickvals=list(range(group_count)), ticktext=labels)
+        marker.update(
+            color=np.searchsorted(upper_bounds, trials["rank_quantile"], side="left"),
+            cmin=-0.5,
+            cmax=group_count - 0.5,
+            colorscale=[
+                (boundary / group_count, color)
+                for index, color in enumerate(colors)
+                for boundary in (index, index + 1)
+            ],
+        )
+    else:
+        colorbar_title = "Trial rank" if color_by_rank else objective_name
+        colorbar.update(
+            title={"text": colorbar_title, "side": "right", "font": {"size": 11}},
+            nticks=6,
+        )
+        marker.update(
+            color=trials["objective_rank"] if color_by_rank else trials["objective"],
+            colorscale=COLOR_SCALE,
+            reversescale=color_by_rank or optimize == "lower",
+        )
+
     figure = go.Figure(
         go.Scattergl(
             x=trials["hyperparameter_1"],
             y=trials["hyperparameter_2"],
             mode="markers",
-            marker={
-                "color": marker_color,
-                "colorscale": COLOR_SCALE,
-                "reversescale": color_by_rank or optimize == "lower",
-                "showscale": True,
-                "colorbar": {
-                    "orientation": "v",
-                    "title": {"text": colorbar_title, "side": "top", "font": {"size": 11}},
-                    "thickness": 10,
-                    "tickfont": {"size": 10},
-                    "nticks": 6,
-                    "lenmode": "pixels",
-                    "len": TRIALS_PANEL_HEIGHT - 64,
-                    "x": 1.02,
-                },
-                "size": 6,
-                "opacity": 0.7,
-            },
+            marker=marker,
             customdata=trials[["objective", "trial_number", "objective_rank", "rank_quantile"]],
             hovertemplate=(
                 f"{hyperparameter_name_1}: %{{x}}<br>"
@@ -649,10 +677,12 @@ def _observed_trials_figure(
     figure.update_xaxes(
         title_text=hyperparameter_name_1,
         type="log" if getattr(hyperparameter_1, "log", False) else None,
+        showgrid=False,
     )
     figure.update_yaxes(
         title_text=hyperparameter_name_2,
         type="log" if getattr(hyperparameter_2, "log", False) else None,
+        showgrid=False,
     )
     return figure
 
@@ -672,8 +702,20 @@ def _elite_enrichment_figure(
     hyperparameter_name_2: str,
     elite_threshold: float,
     elite_proportion: float,
+    threshold_unit: str = "",
+    *,
+    right_colorbar: bool = False,
 ) -> go.Figure:
     """Build the joint-bin elite-enrichment heatmap using the existing bins."""
+    colorbar = (
+        {
+            **RIGHT_COLORBAR,
+            "title": {"text": "Elite enrichment", "side": "right", "font": {"size": 11}},
+            "nticks": 6,
+        }
+        if right_colorbar
+        else horizontal_colorbar()
+    )
     show_cell_text = len(x_labels) <= MAX_ANNOTATED_X_BINS and len(y_labels) <= MAX_ANNOTATED_Y_BINS
     observed_enrichments = [
         float(cell["elite_rate_pct"]) / 100 / elite_proportion
@@ -781,9 +823,10 @@ def _elite_enrichment_figure(
                 "Trials in bin: %{customdata[4]}<br>"
                 "Expected elite rate: %{customdata[5]:.1f}%<br>"
                 "Median elite rank: %{customdata[6]}<br>"
-                f"Elite threshold: {elite_threshold:.6g}<extra></extra>"
+                f"Elite threshold: {elite_threshold:.6g}{threshold_unit}<extra></extra>"
             ),
-            showscale=False,
+            showscale=True,
+            colorbar={**colorbar, "ticksuffix": "×"},
             xgap=2,
             ygap=2,
         )
@@ -791,13 +834,17 @@ def _elite_enrichment_figure(
     style_analysis_panel(
         figure,
         height=PANEL_HEIGHT,
-        bottom=ENRICHMENT_BOTTOM_MARGIN,
+        bottom=PANEL_BOTTOM_MARGIN if right_colorbar else ENRICHMENT_BOTTOM_MARGIN,
         show_legend=False,
         top=ENRICHMENT_TOP_MARGIN,
         left=100,
         right=20,
     )
     figure.update_layout(annotations=annotations, plot_bgcolor="#eef1f5")
+    if not right_colorbar:
+        add_colorbar_label(
+            figure, "Elite enrichment", PANEL_HEIGHT, ENRICHMENT_BOTTOM_MARGIN, ENRICHMENT_TOP_MARGIN
+        )
     figure.update_xaxes(
         title_text=hyperparameter_name_1,
         type="category",
@@ -826,6 +873,8 @@ def _objective_median_figure(
     hyperparameter_name_2: str,
     objective_name: str,
     optimize: str,
+    *,
+    right_colorbar: bool = False,
 ) -> go.Figure:
     """Build the empirical median contour, retaining the categorical heatmap fallback."""
     x_labels = [axis["label"] for axis in axes_1]
@@ -843,7 +892,15 @@ def _objective_median_figure(
         "z": objective_medians,
         "colorscale": COLOR_SCALE,
         "reversescale": optimize == "lower",
-        "colorbar": horizontal_colorbar(objective_name),
+        "colorbar": (
+            {
+                **RIGHT_COLORBAR,
+                "title": {"text": objective_name, "side": "right", "font": {"size": 11}},
+                "nticks": 6,
+            }
+            if right_colorbar
+            else horizontal_colorbar()
+        ),
         "customdata": objective_customdata,
         "hovertemplate": (
             f"{hyperparameter_name_1} bin: %{{customdata[0]}}<br>"
@@ -918,7 +975,10 @@ def _objective_median_figure(
             categoryarray=y_labels,
         )
 
-    style_analysis_panel(figure, height=PANEL_HEIGHT, bottom=125, top=16, left=100, right=20)
+    bottom = PANEL_BOTTOM_MARGIN if right_colorbar else 125
+    style_analysis_panel(figure, height=PANEL_HEIGHT, bottom=bottom, top=16, left=100, right=20)
+    if not right_colorbar:
+        add_colorbar_label(figure, objective_name, PANEL_HEIGHT, bottom=bottom, top=16)
     figure.update_xaxes(
         title_text=hyperparameter_name_1,
         **_bin_axis_ticks(x_labels, x_tick_coordinates if use_contour else x_labels),
@@ -930,294 +990,6 @@ def _objective_median_figure(
     return figure
 
 
-def _merge_segments(segments: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
-    """Merge touching one-dimensional mask segments."""
-    merged: List[Tuple[float, float]] = []
-    for start, end in sorted(segments):
-        if end <= start:
-            continue
-        if merged and start <= merged[-1][1] + 1e-9:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def _complement_segments(
-    included: List[Tuple[float, float]], domain: Tuple[float, float]
-) -> List[Tuple[float, float]]:
-    """Return the complement of merged included segments inside a domain."""
-    excluded: List[Tuple[float, float]] = []
-    cursor = domain[0]
-    for start, end in _merge_segments(included):
-        start = max(domain[0], start)
-        end = min(domain[1], end)
-        if start > cursor:
-            excluded.append((cursor, start))
-        cursor = max(cursor, end)
-    if cursor < domain[1]:
-        excluded.append((cursor, domain[1]))
-    return excluded
-
-
-def _continuous_axis_segments(
-    parameter: Dict[str, Any], selection: Dict[str, Any]
-) -> Tuple[List[Tuple[float, float]], Tuple[float, float]]:
-    """Return the selected portion of a continuous original ConfigSpace axis."""
-    domain = (float(parameter["current_min"]), float(parameter["current_max"]))
-    start = max(domain[0], float(selection["min"]))
-    end = min(domain[1], float(selection["max"]))
-    return ([(start, end)] if end > start else []), domain
-
-
-def _binned_axis_segments(
-    axes: List[Dict[str, Any]],
-    parameter: Dict[str, Any],
-    selection: Dict[str, Any],
-) -> Tuple[List[Tuple[float, float]], Tuple[float, float]]:
-    """Map exact selected values to categorical heatmap-cell coordinates."""
-    domain = (-0.5, len(axes) - 0.5)
-    included: List[Tuple[float, float]] = []
-    for index, axis in enumerate(axes):
-        if parameter["parameter_type"] in ("integer", "float"):
-            if axis.get("kind", "discrete") == "interval":
-                lower = float(axis["lower"])
-                upper = float(axis["upper"])
-                selected_lower = max(lower, float(selection["min"]))
-                selected_upper = min(upper, float(selection["max"]))
-                if selected_upper <= selected_lower:
-                    continue
-                transformed_lower = transform_value(lower, bool(parameter["log"]))
-                transformed_upper = transform_value(upper, bool(parameter["log"]))
-                width = transformed_upper - transformed_lower
-                if np.isclose(width, 0):
-                    continue
-                start_fraction = (
-                    transform_value(selected_lower, bool(parameter["log"])) - transformed_lower
-                ) / width
-                end_fraction = (
-                    transform_value(selected_upper, bool(parameter["log"])) - transformed_lower
-                ) / width
-                included.append((index - 0.5 + start_fraction, index - 0.5 + end_fraction))
-            else:
-                value = float(axis.get("value", axis["coordinate"]))
-                if float(selection["min"]) <= value <= float(selection["max"]):
-                    included.append((index - 0.5, index + 0.5))
-        elif axis.get("value", axis.get("coordinate")) in selection.get("choices", []):
-            included.append((index - 0.5, index + 0.5))
-    return _merge_segments(included), domain
-
-
-def _apply_rectangular_mask(
-    figure: go.Figure,
-    x_included: List[Tuple[float, float]],
-    x_domain: Tuple[float, float],
-    y_included: List[Tuple[float, float]],
-    y_domain: Tuple[float, float],
-) -> None:
-    """Shade the union of excluded X/Y regions once, without darker intersections."""
-    shapes: List[Dict[str, Any]] = []
-    base = {
-        "type": "rect",
-        "xref": "x",
-        "yref": "y",
-        "fillcolor": MASK_COLOR,
-        "line": {"width": 0},
-        "layer": "above",
-    }
-    for x0, x1 in _complement_segments(x_included, x_domain):
-        shapes.append({**base, "x0": x0, "x1": x1, "y0": y_domain[0], "y1": y_domain[1]})
-    for y0, y1 in _complement_segments(y_included, y_domain):
-        for x0, x1 in x_included:
-            shapes.append({**base, "x0": x0, "x1": x1, "y0": y0, "y1": y1})
-    figure.update_layout(shapes=shapes)
-
-
-def _apply_continuous_mask(
-    figure: go.Figure,
-    metadata: List[Dict[str, Any]],
-    selection: Dict[str, Dict[str, Any]],
-) -> None:
-    """Apply an exact data-coordinate mask to a scatter or numeric contour."""
-    x_included, x_domain = _continuous_axis_segments(metadata[0], selection[metadata[0]["name"]])
-    y_included, y_domain = _continuous_axis_segments(metadata[1], selection[metadata[1]["name"]])
-    _apply_rectangular_mask(figure, x_included, x_domain, y_included, y_domain)
-
-
-def _apply_scatter_mask(
-    figure: go.Figure,
-    axes_1: List[Dict[str, Any]],
-    axes_2: List[Dict[str, Any]],
-    metadata: List[Dict[str, Any]],
-    selection: Dict[str, Dict[str, Any]],
-) -> None:
-    """Mask numeric scatter axes exactly and categorical axes by category."""
-    axis_geometry = []
-    for axes, parameter in zip((axes_1, axes_2), metadata):
-        selected = selection[parameter["name"]]
-        if parameter["parameter_type"] in ("integer", "float"):
-            axis_geometry.append(_continuous_axis_segments(parameter, selected))
-        else:
-            axis_geometry.append(_binned_axis_segments(axes, parameter, selected))
-    _apply_rectangular_mask(
-        figure,
-        axis_geometry[0][0],
-        axis_geometry[0][1],
-        axis_geometry[1][0],
-        axis_geometry[1][1],
-    )
-
-
-def _apply_binned_mask(
-    figure: go.Figure,
-    axes_1: List[Dict[str, Any]],
-    axes_2: List[Dict[str, Any]],
-    metadata: List[Dict[str, Any]],
-    selection: Dict[str, Dict[str, Any]],
-) -> None:
-    """Apply exact fractional-bin or discrete category masking to a heatmap."""
-    x_included, x_domain = _binned_axis_segments(
-        axes_1, metadata[0], selection[metadata[0]["name"]]
-    )
-    y_included, y_domain = _binned_axis_segments(
-        axes_2, metadata[1], selection[metadata[1]["name"]]
-    )
-    _apply_rectangular_mask(figure, x_included, x_domain, y_included, y_domain)
-
-
-def _range_overlay_components(
-    metrics: Dict[str, Any], domain: Tuple[float, float]
-) -> Tuple[List[Component], List[Component]]:
-    """Return orange extension and gray unselected slider overlays."""
-    extensions: List[Component] = []
-    for start, end in (
-        (metrics["min_normalized"], min(metrics["max_normalized"], 0.0)),
-        (max(metrics["min_normalized"], 1.0), metrics["max_normalized"]),
-    ):
-        if end > start:
-            left = position_percent(start, domain)
-            right = position_percent(end, domain)
-            extensions.append(
-                html.Span(
-                    className="planner-extension-segment",
-                    style={"left": f"{left:.6f}%", "width": f"{right - left:.6f}%"},
-                )
-            )
-    minimum = min(100.0, max(0.0, position_percent(metrics["min_normalized"], domain)))
-    maximum = min(100.0, max(0.0, position_percent(metrics["max_normalized"], domain)))
-    unselected = [
-        html.Span(
-            className="planner-unselected-segment",
-            style={"left": "0", "width": f"{minimum:.6f}%"},
-        ),
-        html.Span(
-            className="planner-unselected-segment",
-            style={"left": f"{maximum:.6f}%", "width": f"{100 - maximum:.6f}%"},
-        ),
-    ]
-    return extensions, unselected
-
-
-def _planning_control(
-    parameter: Dict[str, Any], selection: Dict[str, Any], axis_index: int
-) -> Component:
-    """Build the reduced planner control for one selected 2-D feature."""
-    label = "Search range"
-    planning_context = parameter.get("planning_context", "")
-    if parameter["parameter_type"] not in ("integer", "float"):
-        return html.Div(
-            [
-                dbc.Label(label, className="two-dimensional-range-label"),
-                dcc.Dropdown(
-                    id={
-                        "type": PLANNING_CATEGORIES_TYPE,
-                        "index": parameter["index"],
-                        "context": planning_context,
-                    },
-                    options=[
-                        {"label": str(value), "value": value} for value in parameter["choices"]
-                    ],
-                    value=selection["choices"],
-                    multi=True,
-                    clearable=True,
-                ),
-            ],
-            className="two-dimensional-planning-control",
-        )
-
-    metrics = selection_metrics(parameter, selection)
-    domain = slider_domain(metrics)
-    extensions, unselected = _range_overlay_components(metrics, domain)
-    return html.Div(
-        [
-            html.Div(
-                [
-                    dbc.Label(label, className="two-dimensional-range-label"),
-                    html.Span(
-                        f"{selection['min']:.6g} – {selection['max']:.6g}",
-                        className="two-dimensional-range-value",
-                    ),
-                ],
-                className="two-dimensional-range-heading",
-            ),
-            html.Div(
-                [
-                    dcc.RangeSlider(
-                        id={
-                            "type": PLANNING_RANGE_TYPE,
-                            "index": parameter["index"],
-                            "context": planning_context,
-                        },
-                        min=domain[0],
-                        max=domain[1],
-                        step=0.001,
-                        value=[metrics["min_normalized"], metrics["max_normalized"]],
-                        marks=None,
-                        allowCross=False,
-                        updatemode="mouseup",
-                        tooltip={
-                            "placement": "bottom",
-                            "always_visible": False,
-                            "transform": f"hpoPlanning.parameter{axis_index}",
-                        },
-                        className="planner-range-slider",
-                    ),
-                    html.Div(extensions, className="planner-extension-layer"),
-                    html.Div(unselected, className="planner-unselected-layer"),
-                ],
-                className="planner-range-control two-dimensional-planning-range-control",
-                **{
-                    "data-current-min": str(parameter["current_min"]),
-                    "data-current-max": str(parameter["current_max"]),
-                    "data-log": str(parameter["log"]).lower(),
-                    "data-step": "" if parameter.get("step") is None else str(parameter["step"]),
-                    "data-parameter-type": parameter["parameter_type"],
-                },
-            ),
-        ],
-        className="two-dimensional-planning-control",
-    )
-
-
-def _selected_planning_metadata(
-    configspace: Any, names: Sequence[str], objective: Any
-) -> Tuple[List[Dict[str, Any]], str, str]:
-    """Return selected parameters with run-stable identities and context."""
-    complete_metadata = configspace_metadata(configspace, list(configspace.keys()))
-    metadata_version = planning_metadata_fingerprint(complete_metadata)
-    planning_context = planning_context_fingerprint(metadata_version, objective)
-    by_name = {parameter["name"]: parameter for parameter in complete_metadata}
-    selected = [dict(by_name[name]) for name in names]
-    for parameter in selected:
-        parameter["planning_context"] = planning_context
-    return selected, metadata_version, planning_context
-
-
-def _planning_control_is_mounted(children: Any) -> bool:
-    """Return whether a planning mount already contains rendered children."""
-    return children not in (None, [])
-
-
 class TwoDimensionalAnalysis(DynamicPlugin):
     """Visualize empirical two-hyperparameter behavior for an Optuna study."""
 
@@ -1227,17 +999,14 @@ class TwoDimensionalAnalysis(DynamicPlugin):
     help = "plugins/two_dimensional_analysis.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
+    output_view_inputs = (("trial_color_mode", TRIAL_COLOR_MODE_ID, "value"),)
     input_update_inputs = (
         ("interaction_cell", INTERACTION_GRAPH_ID, "clickData"),
-        ("coverage_recommended_bins", COVERAGE_BINS_BUTTON_ID, "n_clicks"),
+        ("cost_interaction_cell", f"{COST_PREFIX}{INTERACTION_GRAPH_ID}", "clickData"),
     )
-    # Planning masks are updated by a small browser callback. The shared store is only sampled
-    # when a new analytical base is produced, so a range edit cannot call ``process`` or rebuild
-    # the three figures on the server.
-    output_view_states = (("planned_search_space_state", PLANNED_SEARCH_SPACE_STORE_ID, "data"),)
 
     def _dict_as_key(self, data: Dict[str, Any], remove_filters: bool = False) -> str:
-        """Version cached outputs because axis descriptors now contain mask geometry."""
+        """Version cached outputs for interval-aware contour geometry."""
         key = super()._dict_as_key(data, remove_filters=remove_filters)
         return f"{key}-v{CACHE_SCHEMA_VERSION}"
 
@@ -1248,113 +1017,71 @@ class TwoDimensionalAnalysis(DynamicPlugin):
 
     @staticmethod
     def get_input_layout(register: Callable) -> List[Component]:
-        """Group feature selection, search range and binning by axis."""
-        # The rank switch lives alongside the observed-trials plot.
-        register("color_by_rank", "value", filter=True, type=bool)
-        feature_cards = []
-        for index, (axis, mount) in enumerate(
-            (("X", PLANNING_CONTROL_1_ID), ("Y", PLANNING_CONTROL_2_ID)), start=1
-        ):
+        """Show both features, their shared bin count, and the elite fraction."""
+        axis_controls = []
+        for index, axis in enumerate(("X", "Y"), start=1):
             feature_id = register(f"hyperparameter_name_{index}", ["value", "options"])
-            bin_id = register(f"n_bins_{index}", "value", type=int)
-            feature_cards.append(
-                html.Div(
-                    [
-                        dbc.Label(
-                            f"Hyperparameter {axis}",
-                            html_for=feature_id,
-                            className="two-dimensional-control-title",
-                        ),
-                        dbc.Select(
-                            id=feature_id,
-                            placeholder="Select hyperparameter ...",
-                            size="sm",
-                            className="two-dimensional-feature-select",
-                        ),
-                        html.Div(
-                            [
-                                dbc.Label(
-                                    "Bins",
-                                    html_for=bin_id,
-                                    className="two-dimensional-control-title",
-                                ),
-                                html.Div(
-                                    [
-                                        html.Button(
-                                            "−",
-                                            id=f"{bin_id}-decrement",
-                                            type="button",
-                                            className="two-dimensional-bin-button",
-                                            **{"aria-label": f"Decrease bins for {axis}"},
-                                        ),
-                                        dbc.Input(
-                                            id=bin_id,
-                                            type="number",
-                                            min=MIN_BINS,
-                                            max=MAX_BINS,
-                                            step=1,
-                                            value=N_BINS,
-                                            className="two-dimensional-bin-input",
-                                        ),
-                                        html.Button(
-                                            "+",
-                                            id=f"{bin_id}-increment",
-                                            type="button",
-                                            className="two-dimensional-bin-button",
-                                            **{"aria-label": f"Increase bins for {axis}"},
-                                        ),
-                                    ],
-                                    className="two-dimensional-bin-stepper",
-                                ),
-                            ],
-                            className="two-dimensional-binning-control",
-                        ),
-                        html.Div(id=mount, className="two-dimensional-range-mount"),
-                    ],
-                    className="two-dimensional-feature-card",
+            axis_controls.append(
+                analysis_toolbar_item(
+                    html.Label(f"Hyperparameter {axis}", htmlFor=feature_id),
+                    dbc.Select(id=feature_id, placeholder="Select hyperparameter ..."),
+                    width="14rem",
                 )
             )
+        bin_id = register(BIN_COUNT_INPUT, "value", type=int)
         elite_id = register("elite_proportion", "value", type=float)
-        register("coverage_previous_bins", "data", filter=True)
         return [
             html.Div(
                 [
-                    *feature_cards,
-                    html.Div(
+                    *axis_controls,
+                    dbc.InputGroup(
                         [
-                            html.Div(
-                                [
-                                    dbc.Label(
-                                        "Elite",
-                                        html_for=elite_id,
-                                        className="two-dimensional-control-title",
-                                    ),
-                                    help_button(
-                                        "Fraction of the best trials considered elite. "
-                                        "For example, 0.10 selects the best 10%."
-                                    ),
-                                ],
-                                className="two-dimensional-elite-heading",
+                            dbc.InputGroupText(html.Label("Bins", htmlFor=bin_id)),
+                            html.Button(
+                                "−",
+                                id=f"{bin_id}-decrement",
+                                type="button",
+                                className="btn btn-outline-secondary",
+                                **{"aria-label": "Decrease bins for both axes"},
                             ),
                             dbc.Input(
-                                id=elite_id,
+                                id=bin_id,
                                 type="number",
-                                min=0.01,
-                                max=0.99,
-                                step=0.01,
-                                size="sm",
+                                min=MIN_BINS,
+                                max=MAX_BINS,
+                                step=1,
+                                value=N_BINS,
+                                className="two-dimensional-bin-input text-center px-1",
                             ),
-                            html.Div(id=PLANNING_ACTIONS_ID),
+                            html.Button(
+                                "+",
+                                id=f"{bin_id}-increment",
+                                type="button",
+                                className="btn btn-outline-secondary",
+                                **{"aria-label": "Increase bins for both axes"},
+                            ),
                         ],
-                        className="two-dimensional-elite-card",
+                        size="sm",
+                        className="flex-nowrap",
+                        style={"width": "9rem"},
                     ),
-                    dcc.Store(
-                        id={"type": PLANNED_SEARCH_SPACE_CONTEXT_TYPE, "source": PLANNING_SOURCE},
-                        data=None,
+                    analysis_toolbar_item(
+                        html.Label("Elite", htmlFor=elite_id),
+                        dbc.Input(
+                            id=elite_id,
+                            type="number",
+                            min=0.01,
+                            max=0.99,
+                            step=0.01,
+                        ),
+                        width="9rem",
+                        help_text=(
+                            "Fraction of the best trials considered elite. For example, "
+                            "0.10 selects the best 10%."
+                        ),
                     ),
                 ],
-                id=PLANNING_CONTROLS_ID,
-                className="two-dimensional-controls",
+                className="analysis-toolbar d-flex flex-wrap align-items-center gap-2",
             )
         ]
 
@@ -1365,265 +1092,216 @@ class TwoDimensionalAnalysis(DynamicPlugin):
 
     @interactive
     def register_callbacks(self) -> None:
-        """Synchronize the reduced controls with the shared planning state."""
+        """Register callbacks for coverage, interaction screening, and binning."""
         super().register_callbacks()
         from deepcave import app, run_handler
 
-        @app.callback(  # type: ignore
-            Output(COVERAGE_BINS_BUTTON_ID, "children"),
-            [
-                Input(self.get_internal_input_id("n_bins_1"), "value"),
-                Input(self.get_internal_input_id("n_bins_2"), "value"),
-                Input(self.get_internal_input_id("coverage_previous_bins"), "data"),
-            ],
-        )
-        def coverage_bins_label(n_bins_x: Any, n_bins_y: Any, previous: Any) -> str:
-            target = previous or [N_BINS, N_BINS]
-            if (n_bins_x, n_bins_y) != (RECOMMENDED_COVERAGE_BINS,) * 2:
-                target = [RECOMMENDED_COVERAGE_BINS] * 2
-            return f"{target[0]} × {target[1]} bins"
+        bin_id = self.get_internal_input_id(BIN_COUNT_INPUT)
+        objective_input = Input(self.get_internal_input_id("objective_id"), "value")
+        pair_inputs = [
+            Input("global-run-selector", "value"),
+            Input(self.get_internal_input_id("hyperparameter_name_1"), "value"),
+            Input(self.get_internal_input_id("hyperparameter_name_2"), "value"),
+        ]
+        bin_input = Input(bin_id, "value")
 
         @app.callback(  # type: ignore
-            Output(COVERAGE_PANEL_ID, "children"),
             [
-                Input("global-run-selector", "value"),
-                Input(self.get_internal_input_id("hyperparameter_name_1"), "value"),
-                Input(self.get_internal_input_id("hyperparameter_name_2"), "value"),
-                Input(self.get_internal_input_id("n_bins_1"), "value"),
-                Input(self.get_internal_input_id("n_bins_2"), "value"),
+                Output(COVERAGE_PANEL_ID, "children"),
+                Output(f"{COVERAGE_PANEL_ID}-summary", "children"),
             ],
+            [*pair_inputs, bin_input],
         )
-        def render_pair_coverage(run_id: str, x: str, y: str, n_bins_x: Any, n_bins_y: Any) -> Any:
-            if not run_id or not x or not y or x == y or not n_bins_x or not n_bins_y:
-                return []
-            if not all(MIN_BINS <= count <= MAX_BINS for count in (n_bins_x, n_bins_y)):
-                return []
+        def render_pair_coverage(run_id: str, x: str, y: str, n_bins: Any) -> Any:
+            if not run_id or not x or not y or x == y or n_bins is None:
+                return [], ""
+            if not MIN_BINS <= n_bins <= MAX_BINS:
+                return [], ""
             run = run_handler.get_run(run_id)
             if x not in run.configspace or y not in run.configspace:
-                return []
-            return _pair_coverage(run, x, y, int(n_bins_x), int(n_bins_y))
+                return [], ""
+            graph = analysis_graph(
+                f"{COVERAGE_PANEL_ID}-graph", COVERAGE_PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE
+            )
+            graph.figure, description = _pair_coverage(run, x, y, int(n_bins))
+            return graph, f" · {description}"
 
         @app.callback(  # type: ignore
-            Output(PERFORMANCE_PANEL_ID, "children"),
-            [
-                Input("global-run-selector", "value"),
-                Input(self.get_internal_input_id("hyperparameter_name_1"), "value"),
-                Input(self.get_internal_input_id("hyperparameter_name_2"), "value"),
-                Input(self.get_internal_input_id("n_bins_1"), "value"),
-                Input(self.get_internal_input_id("n_bins_2"), "value"),
-                Input(self.get_internal_input_id("objective_id"), "value"),
-            ],
+            Output(PERFORMANCE_FIGURE_ID, "data"),
+            [*pair_inputs, bin_input, objective_input],
         )
         def render_pair_performance(
-            run_id: str, x: str, y: str, n_bins_x: Any, n_bins_y: Any, objective_id: Any
+            run_id: str, x: str, y: str, n_bins: Any, objective_id: Any
         ) -> Any:
             if not run_id or not x or not y or x == y or objective_id is None:
-                return []
-            if not n_bins_x or not n_bins_y:
-                return []
-            if not all(MIN_BINS <= count <= MAX_BINS for count in (n_bins_x, n_bins_y)):
-                return []
+                return None
+            if n_bins is None or not MIN_BINS <= n_bins <= MAX_BINS:
+                return None
             run = run_handler.get_run(run_id)
             if x not in run.configspace or y not in run.configspace:
-                return []
-            return _pair_coverage(run, x, y, int(n_bins_x), int(n_bins_y), objective_id)
+                return None
+            figure, _ = _pair_coverage(run, x, y, int(n_bins), objective_id)
+            return figure
+
+        @app.callback(  # type: ignore
+            [
+                Output(COST_GRAPH_ID, "figure"),
+                Output(f"{COST_GRAPH_ID}-title", "children"),
+            ],
+            [
+                *pair_inputs,
+                bin_input,
+                objective_input,
+                Input(self.get_internal_input_id("elite_proportion"), "value"),
+                Input(COST_VIEW_ID, "value"),
+            ],
+        )
+        def render_duration_view(
+            run_id: str, x: str, y: str, n_bins: Any, objective_id: Any, elite: Any, view: str
+        ) -> Tuple[Any, str]:
+            title = {
+                "performance": BEST_TRIAL_DURATION_TITLE,
+                "elite": "Elite enrichment (1x = Baseline)",
+                "median": "Empirical duration median contour",
+            }.get(view, "Observed trials")
+            if not run_id or not x or not y or x == y or not MIN_BINS <= (n_bins or 0) <= MAX_BINS:
+                return {}, title
+            if view == "performance" and objective_id is None:
+                return {}, title
+            if view != "performance" and not 0.01 <= (elite or 0) <= 0.99:
+                return {}, title
+            run = run_handler.get_run(run_id)
+            if x not in run.configspace or y not in run.configspace:
+                return {}, title
+            time_id = _duration_objective_id(run)
+            no_durations = "No valid trial durations for this pair."
+            if time_id is None:
+                return _interaction_placeholder(no_durations), title
+            if view == "performance":
+                figure, _ = _pair_coverage(run, x, y, int(n_bins), objective_id, duration=True)
+                if np.isfinite(figure.data[1].z).any():
+                    return figure, title
+                return _interaction_placeholder(no_durations), title
+
+            inputs = {
+                "objective_id": time_id,
+                "hyperparameter_name_1": x,
+                "hyperparameter_name_2": y,
+                BIN_COUNT_INPUT: n_bins,
+                "elite_proportion": elite,
+                "trial_color_mode": view if view in TRIAL_COLOR_MODES.values() else "continuous",
+            }
+            outputs = self._pair_analysis_data(run, inputs, time_id, "lower")
+            if not outputs:
+                return _interaction_placeholder(no_durations), title
+            scatter, enrichment, median = self._pair_analysis_figures(
+                run, inputs, outputs, DURATION_LABEL, "lower", right_colorbar=True
+            )
+            return {"elite": enrichment, "median": median}.get(view, scatter), title
+
+        app.clientside_callback(  # type: ignore
+            f"""function(view, median, elite, performance) {{
+                if (view === "elite") {{
+                    return [elite || {{}}, "Elite enrichment (1x = Baseline)"];
+                }}
+                if (view === "median") {{
+                    return [median || {{}}, "Empirical objective median contour"];
+                }}
+                return [performance || {{}}, "{BEST_TRIAL_TITLE}"];
+            }}""",
+            [Output(PAIR_VIEW_GRAPH_ID, "figure"), Output(f"{PAIR_VIEW_ID}-title", "children")],
+            [
+                Input(PAIR_VIEW_ID, "value"),
+                Input(self.get_internal_output_id("objective_graph"), "data"),
+                Input(self.get_internal_output_id("elite_rate_graph"), "data"),
+                Input(PERFORMANCE_FIGURE_ID, "data"),
+            ],
+        )
 
         @app.callback(  # type: ignore
             Output(INTERACTION_GRAPH_ID, "figure"),
-            [
-                Input(INTERACTION_BUTTON_ID, "n_clicks"),
-                Input("global-run-selector", "value"),
-                Input(self.get_internal_input_id("objective_id"), "value"),
-                Input(self.get_internal_input_id("hyperparameter_name_1"), "value"),
-                Input(self.get_internal_input_id("hyperparameter_name_2"), "value"),
-            ],
+            [*pair_inputs, objective_input],
             State(INTERACTION_GRAPH_ID, "figure"),
-            running=[(Output(INTERACTION_BUTTON_ID, "disabled"), True, False)],
         )
         def calculate_interactions(
-            n_clicks: Any,
+            run_id: str,
+            first: str,
+            second: str,
+            objective_id: Any,
+            current_figure: Any,
+        ) -> Any:
+            return render_interactions(run_id, objective_id, first, second, current_figure)
+
+        cost_graph_id = f"{COST_PREFIX}{INTERACTION_GRAPH_ID}"
+
+        @app.callback(  # type: ignore
+            Output(cost_graph_id, "figure"),
+            pair_inputs,
+            State(cost_graph_id, "figure"),
+        )
+        def calculate_cost_interactions(
+            run_id: str, first: str, second: str, current_figure: Any
+        ) -> Any:
+            return render_interactions(
+                run_id, None, first, second, current_figure, duration=True
+            )
+
+        def render_interactions(
             run_id: str,
             objective_id: Any,
             first: str,
             second: str,
             current_figure: Any,
+            *,
+            duration: bool = False,
         ) -> Any:
-            if ctx.triggered_id in {
-                self.get_internal_input_id("hyperparameter_name_1"),
-                self.get_internal_input_id("hyperparameter_name_2"),
-            }:
-                metadata = (current_figure or {}).get("layout", {}).get("meta") or {}
-                if metadata.get("interaction_context") != [run_id, objective_id]:
-                    return no_update
+            if not run_id or (objective_id is None and not duration):
+                return _interaction_placeholder("Select a study to screen feature pairs.")
+            context = [run_id, objective_id]
+            metadata = (current_figure or {}).get("layout", {}).get("meta") or {}
+            if metadata.get("interaction_context") == context:
                 figure = go.Figure(current_figure)
-                _highlight_interaction_pair(figure, first, second)
-                return figure
-            if (
-                ctx.triggered_id != INTERACTION_BUTTON_ID
-                or not n_clicks
-                or not run_id
-                or objective_id is None
-            ):
-                return _interaction_placeholder("Click Calculate to screen all feature pairs.")
-            try:
-                figure = _interaction_importance_figure(run_handler.get_run(run_id), objective_id)
+            else:
+                try:
+                    run = run_handler.get_run(run_id)
+                    if duration:
+                        time_id = _duration_objective_id(run)
+                        if time_id is None:
+                            return _interaction_placeholder("No valid trial durations are available.")
+                        figure = _interaction_importance_figure(run, time_id, duration=True)
+                    else:
+                        figure = _interaction_importance_figure(run, objective_id)
+                except (RuntimeError, ValueError) as error:
+                    figure = _interaction_placeholder(f"Interaction screening unavailable:<br>{error}")
                 figure.update_layout(
                     meta={
                         **(figure.layout.meta or {}),
-                        "interaction_context": [run_id, objective_id],
+                        "interaction_context": context,
                     }
                 )
-                _highlight_interaction_pair(figure, first, second)
-                return figure
-            except (RuntimeError, ValueError) as error:
-                return _interaction_placeholder(f"Interaction screening unavailable:<br>{error}")
-
-        for index in (1, 2):
-            bin_id = self.get_internal_input_id(f"n_bins_{index}")
-            app.clientside_callback(  # type: ignore
-                """function(decrease, increase, value, minimum, maximum) {
-                    const id = dash_clientside.callback_context.triggered_id;
-                    if (!id) return dash_clientside.no_update;
-                    const step = id.endsWith("-increment") ? 1 : -1;
-                    const current = Number.isFinite(value) ? value : minimum;
-                    return Math.max(minimum, Math.min(maximum, current + step));
-                }""",
-                Output(bin_id, "value"),
-                [
-                    Input(f"{bin_id}-decrement", "n_clicks"),
-                    Input(f"{bin_id}-increment", "n_clicks"),
-                ],
-                [State(bin_id, "value"), State(bin_id, "min"), State(bin_id, "max")],
-                prevent_initial_call=True,
-            )
-
-        @app.callback(  # type: ignore
-            [
-                Output(PLANNING_CONTROL_1_ID, "children"),
-                Output(PLANNING_CONTROL_2_ID, "children"),
-                Output(PLANNING_ACTIONS_ID, "children"),
-                Output(
-                    {"type": PLANNED_SEARCH_SPACE_CONTEXT_TYPE, "source": PLANNING_SOURCE},
-                    "data",
-                ),
-            ],
-            [
-                Input(self.get_internal_input_id("hyperparameter_name_1"), "value"),
-                Input(self.get_internal_input_id("hyperparameter_name_2"), "value"),
-                Input(self.get_internal_input_id("objective_id"), "value"),
-                Input("global-run-selector", "value"),
-            ],
-            [
-                State(PLANNED_SEARCH_SPACE_STORE_ID, "data"),
-                State(PLANNING_CONTROL_1_ID, "children"),
-                State(PLANNING_CONTROL_2_ID, "children"),
-                State(PLANNING_ACTIONS_ID, "children"),
-            ],
-        )
-        def render_planning_controls(
-            hyperparameter_name_1: str,
-            hyperparameter_name_2: str,
-            objective: Any,
-            run_id: str,
-            planning_state: Any,
-            current_control_1: Any,
-            current_control_2: Any,
-            current_actions: Any,
-        ) -> Any:
-            if (
-                not run_id
-                or not hyperparameter_name_1
-                or not hyperparameter_name_2
-                or objective is None
-            ):
-                return [], [], [], None
-            try:
-                run = run_handler.get_run(run_id)
-                names = [hyperparameter_name_1, hyperparameter_name_2]
-                metadata, metadata_version, planning_context = _selected_planning_metadata(
-                    run.configspace, names, objective
-                )
-            except (KeyError, RuntimeError):
-                return [], [], [], None
-            selection = selection_from_state(planning_state, run_id, objective, metadata)
-            controls = [
-                _planning_control(parameter, selection[parameter["name"]], index)
-                for index, parameter in enumerate(metadata)
-            ]
-            actions = html.Div(
-                dbc.Button(
-                    [html.I(className="fas fa-undo me-2"), "Reset ranges"],
-                    id={"type": PLANNING_RESET_ID, "context": planning_context},
-                    color="primary",
-                    outline=True,
-                    size="sm",
-                    n_clicks=0,
-                ),
-                className="two-dimensional-planning-actions",
-            )
-
-            control_1: Any = controls[0]
-            control_2: Any = controls[1]
-            actions_output: Any = actions
-            if ctx.triggered_id == self.get_internal_input_id(
-                "hyperparameter_name_2"
-            ) and _planning_control_is_mounted(current_control_1):
-                control_1 = no_update
-            elif ctx.triggered_id == self.get_internal_input_id(
-                "hyperparameter_name_1"
-            ) and _planning_control_is_mounted(current_control_2):
-                control_2 = no_update
-            if _planning_control_is_mounted(current_actions) and ctx.triggered_id in {
-                self.get_internal_input_id("hyperparameter_name_1"),
-                self.get_internal_input_id("hyperparameter_name_2"),
-            }:
-                actions_output = no_update
-
-            return (
-                control_1,
-                control_2,
-                actions_output,
-                {
-                    "source": PLANNING_SOURCE,
-                    "run_id": run_id,
-                    "objective_key": objective_persistence_key(objective),
-                    "planning_context": planning_context,
-                    "metadata_version": metadata_version,
-                    "metadata": metadata,
-                },
-            )
+            _highlight_interaction_pair(figure, first, second)
+            return figure
 
         app.clientside_callback(  # type: ignore
-            ClientsideFunction(
-                namespace="twoDimensionalPlanning",
-                function_name="applyMountedMasks",
-            ),
-            Output("two-dimensional-planning-mask-revision", "data"),
-            Input(PLANNED_SEARCH_SPACE_STORE_ID, "data"),
-            State("two-dimensional-planning-mask-revision", "data"),
+            """function(decrease, increase, value, minimum, maximum) {
+                const id = dash_clientside.callback_context.triggered_id;
+                if (!id) return dash_clientside.no_update;
+                const step = id.endsWith("-increment") ? 1 : -1;
+                const current = Number.isFinite(value) ? value : minimum;
+                return Math.max(minimum, Math.min(maximum, current + step));
+            }""",
+            Output(bin_id, "value"),
+            [
+                Input(f"{bin_id}-decrement", "n_clicks"),
+                Input(f"{bin_id}-increment", "n_clicks"),
+            ],
+            [State(bin_id, "value"), State(bin_id, "min"), State(bin_id, "max")],
             prevent_initial_call=True,
         )
 
     def load_input_updates(self, events: Dict[str, Any]) -> Dict[str, Any]:
-        """Apply heatmap pair selection or the recommended coverage bin counts."""
-        if events.get("coverage_recommended_bins"):
-            current = [
-                self.previous_inputs.get(f"n_bins_{index}", {}).get("value") or N_BINS
-                for index in (1, 2)
-            ]
-            if current == [RECOMMENDED_COVERAGE_BINS] * 2:
-                previous = self.previous_inputs.get("coverage_previous_bins", {}).get("data")
-                target = previous or [N_BINS, N_BINS]
-            else:
-                target = [RECOMMENDED_COVERAGE_BINS] * 2
-            return {
-                "n_bins_1": {"value": target[0]},
-                "n_bins_2": {"value": target[1]},
-                "coverage_previous_bins": {
-                    "data": current if current != [RECOMMENDED_COVERAGE_BINS] * 2 else target
-                },
-            }
-        click = events.get("interaction_cell") or {}
+        """Apply heatmap pair selection."""
+        click = events.get("interaction_cell") or events.get("cost_interaction_cell") or {}
         points = click.get("points") or []
         if not points:
             return {}
@@ -1642,10 +1320,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             "hyperparameter_name_1": {"options": [], "value": None},
             "hyperparameter_name_2": {"options": [], "value": None},
             "elite_proportion": {"value": ELITE_PROPORTION_DEFAULT},
-            "n_bins_1": {"value": N_BINS},
-            "n_bins_2": {"value": N_BINS},
-            "color_by_rank": {"value": False},
-            "coverage_previous_bins": {"data": [N_BINS, N_BINS]},
+            BIN_COUNT_INPUT: {"value": N_BINS},
         }
 
     def load_dependency_inputs(
@@ -1688,14 +1363,8 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                 "value": hyperparameter_2,
             },
             "elite_proportion": {"value": inputs["elite_proportion"]["value"]},
-            "n_bins_1": {
-                "value": inputs.get("n_bins_1", {}).get("value") or N_BINS,
-            },
-            "n_bins_2": {
-                "value": inputs.get("n_bins_2", {}).get("value") or N_BINS,
-            },
-            "color_by_rank": {
-                "value": bool(inputs.get("color_by_rank", {}).get("value", False)),
+            BIN_COUNT_INPUT: {
+                "value": inputs.get(BIN_COUNT_INPUT, {}).get("value") or N_BINS,
             },
         }
 
@@ -1706,6 +1375,18 @@ class TwoDimensionalAnalysis(DynamicPlugin):
         if objective is None:
             raise PreventUpdate
 
+        outputs = TwoDimensionalAnalysis._pair_analysis_data(
+            run, inputs, inputs["objective_id"], objective.optimize
+        )
+        if not outputs:
+            raise ValueError("No successful trials are available for this analysis.")
+        return outputs
+
+    @staticmethod
+    def _pair_analysis_data(
+        run: AbstractRun, inputs: Dict[str, Any], objective_id: int, optimize: str
+    ) -> Dict[str, Any]:
+        """Summarize trials for the selected pair and target."""
         hyperparameter_name_1 = inputs["hyperparameter_name_1"]
         hyperparameter_name_2 = inputs["hyperparameter_name_2"]
         if hyperparameter_name_1 == hyperparameter_name_2:
@@ -1715,20 +1396,17 @@ class TwoDimensionalAnalysis(DynamicPlugin):
         if not 0.01 <= elite_proportion <= 0.99:
             raise ValueError("Elite trial proportion must be between 0.01 and 0.99.")
 
-        n_bins_1 = int(inputs.get("n_bins_1", N_BINS))
-        n_bins_2 = int(inputs.get("n_bins_2", N_BINS))
-        if not MIN_BINS <= n_bins_1 <= MAX_BINS:
-            raise ValueError(f"Feature #1 bin count must be between {MIN_BINS} and {MAX_BINS}.")
-        if not MIN_BINS <= n_bins_2 <= MAX_BINS:
-            raise ValueError(f"Feature #2 bin count must be between {MIN_BINS} and {MAX_BINS}.")
+        n_bins = int(inputs.get(BIN_COUNT_INPUT, N_BINS))
+        if not MIN_BINS <= n_bins <= MAX_BINS:
+            raise ValueError(f"Bin count must be between {MIN_BINS} and {MAX_BINS}.")
 
         trials = _collect_trials(
             run,
-            inputs["objective_id"],
+            objective_id,
             [hyperparameter_name_1, hyperparameter_name_2],
         )
         if trials.empty:
-            raise ValueError("No successful trials are available for this analysis.")
+            return {}
         trials = trials.rename(
             columns={
                 hyperparameter_name_1: "hyperparameter_1",
@@ -1747,10 +1425,9 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             trials,
             run.configspace[hyperparameter_name_1],
             run.configspace[hyperparameter_name_2],
-            objective.optimize,
+            optimize,
             elite_proportion,
-            n_bins_1,
-            n_bins_2,
+            n_bins,
         )
         trial_columns = [
             "trial_number",
@@ -1778,31 +1455,32 @@ class TwoDimensionalAnalysis(DynamicPlugin):
 
     @staticmethod
     def get_output_layout(register: Callable) -> List[Any]:
-        """Show interaction screening, empirical views and the pairwise coverage projection."""
-        interaction_graph = analysis_graph(
-            INTERACTION_GRAPH_ID, TRIALS_PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE
-        )
-        interaction_graph.figure = _interaction_placeholder(
-            "Click Calculate to screen all feature pairs."
-        )
+        """Show the objective views, coverage, and the duration views below."""
         trials_graph = analysis_graph(
             register("trials_graph", "figure"),
             TRIALS_PANEL_HEIGHT,
             config.FIGURE_DOWNLOAD_SCALE,
         )
-        elite_rate_graph = analysis_graph(
-            register("elite_rate_graph", "figure"),
-            PANEL_HEIGHT,
-            config.FIGURE_DOWNLOAD_SCALE,
-        )
-        objective_graph = analysis_graph(
-            register("objective_graph", "figure"),
-            PANEL_HEIGHT,
-            config.FIGURE_DOWNLOAD_SCALE,
-        )
+        elite_rate_source = dcc.Store(id=register("elite_rate_graph", "data"))
+        objective_source = dcc.Store(id=register("objective_graph", "data"))
+
+        def view_buttons(control_id: str, modes: Dict[str, str], default: str, **kwargs) -> Component:
+            return dbc.RadioItems(
+                id=control_id,
+                options=[{"label": label, "value": mode} for label, mode in modes.items()],
+                value=default,
+                inputClassName="btn-check",
+                labelClassName="btn",
+                className="two-dimensional-color-control",
+                **kwargs,
+            )
 
         def card(
-            title: str, graph: Component, trials: bool = False, interactions: bool = False
+            title: str,
+            graph: Component,
+            *,
+            trials: bool = False,
+            interactions: bool = False,
         ) -> Component:
             header = [
                 html.Div(
@@ -1814,11 +1492,17 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             ]
             if trials:
                 header.append(
-                    dbc.Switch(
-                        id=f"{TwoDimensionalAnalysis.id}-color_by_rank-input",
-                        label="Color by trial rank",
-                        value=False,
-                        className="two-dimensional-color-control",
+                    html.Div(
+                        [
+                            view_buttons(
+                                TRIAL_COLOR_MODE_ID,
+                                TRIAL_COLOR_MODES,
+                                "continuous",
+                                persistence=True,
+                                persistence_type="local",
+                            ),
+                        ],
+                        className="d-flex flex-wrap align-items-center gap-2",
                     )
                 )
             if interactions:
@@ -1826,18 +1510,6 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                     html.P(
                         "Pairwise interaction importance · Click a cell to select X and Y.",
                         className="two-dimensional-card-description",
-                    )
-                )
-                header.append(
-                    dbc.Button(
-                        "Calculate",
-                        id=INTERACTION_BUTTON_ID,
-                        color="primary",
-                        outline=True,
-                        size="sm",
-                        n_clicks=0,
-                        title="Heuristic fANOVA screening, 10 trees, highest budget. "
-                        "Click a cell to select X and Y. The diagonal has no pair interaction.",
                     )
                 )
             return html.Div(
@@ -1848,63 +1520,120 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                 className="analysis-card" + (" two-dimensional-trials-card" if trials else ""),
             )
 
-        return [
-            html.Div(
+        def interaction_card(prefix: str = "") -> Component:
+            graph = analysis_graph(
+                f"{prefix}{INTERACTION_GRAPH_ID}", TRIALS_PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE
+            )
+            graph.figure = _interaction_placeholder("Select a study to screen feature pairs.")
+            return card("fANOVA · Feature interactions", graph, interactions=True)
+
+        def pair_card(elite_source: Component, median_source: Component) -> Component:
+            return html.Div(
                 [
-                    card(
-                        "fANOVA · Feature interactions",
-                        interaction_graph,
-                        interactions=True,
-                    ),
-                    card(
-                        "Observed trials",
-                        trials_graph,
-                        trials=True,
-                    ),
-                    card(
-                        "Elite enrichment (1x = Baseline)",
-                        elite_rate_graph,
-                    ),
-                    card(
-                        "Empirical objective median contour",
-                        objective_graph,
-                    ),
                     html.Div(
                         [
                             html.Div(
                                 [
                                     html.H2(
-                                        "Search space coverage",
+                                        BEST_TRIAL_TITLE,
+                                        id=f"{PAIR_VIEW_ID}-title",
                                         className="two-dimensional-card-title",
                                     ),
-                                    dbc.Button(
-                                        "20 × 20 bins",
-                                        id=COVERAGE_BINS_BUTTON_ID,
-                                        n_clicks=0,
-                                        color="primary",
-                                        outline=True,
-                                        size="sm",
-                                        title="Switch between 20 × 20 bins and the previous bin counts.",
+                                ],
+                                className="two-dimensional-card-heading",
+                            ),
+                            html.Div(
+                                [
+                                    view_buttons(PAIR_VIEW_ID, PAIR_VIEW_MODES, "performance"),
+                                ],
+                                className="d-flex flex-wrap align-items-center gap-2",
+                            ),
+                        ],
+                        className="two-dimensional-card-header",
+                    ),
+                    analysis_graph(
+                        PAIR_VIEW_GRAPH_ID, PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE
+                    ),
+                    elite_source,
+                    median_source,
+                    dcc.Store(id=PERFORMANCE_FIGURE_ID),
+                ],
+                className="analysis-card two-dimensional-pair-view",
+            )
+
+        def cost_card() -> Component:
+            return html.Div(
+                [
+                    html.Div(
+                        [
+                            html.H2(
+                                "Observed trials",
+                                id=f"{COST_GRAPH_ID}-title",
+                                className="two-dimensional-card-title",
+                            ),
+                            html.Div(
+                                [
+                                    html.Span("Scatter", className="two-dimensional-scatter-label"),
+                                    html.Span("Bin", className="two-dimensional-bin-label"),
+                                    view_buttons(
+                                        COST_VIEW_ID,
+                                        {**TRIAL_COLOR_MODES, **PAIR_VIEW_MODES},
+                                        "continuous",
+                                        persistence=True,
+                                        persistence_type="local",
+                                    ),
+                                ],
+                                className="two-dimensional-cost-controls",
+                            ),
+                        ],
+                        className="two-dimensional-card-header",
+                    ),
+                    analysis_graph(COST_GRAPH_ID, PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE),
+                ],
+                className="analysis-card two-dimensional-trials-card",
+            )
+
+        return [
+            html.Div(
+                [
+                    interaction_card(),
+                    card("Observed trials", trials_graph, trials=True),
+                    pair_card(elite_rate_source, objective_source),
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    html.H2(
+                                        [
+                                            "Search space coverage",
+                                            html.Span(id=f"{COVERAGE_PANEL_ID}-summary"),
+                                        ],
+                                        className="two-dimensional-card-title",
                                     ),
                                 ],
                                 className="two-dimensional-card-header",
                             ),
                             dcc.Loading(html.Div(id=COVERAGE_PANEL_ID)),
-                            dcc.Store(
-                                id=f"{TwoDimensionalAnalysis.id}-coverage_previous_bins-input",
-                                data=[N_BINS, N_BINS],
-                            ),
                         ],
-                        className="analysis-card",
-                        style={"gridColumn": "1"},
-                    ),
-                    card(
-                        "Cell performance · Best trial",
-                        dcc.Loading(html.Div(id=PERFORMANCE_PANEL_ID)),
+                        className="analysis-card two-dimensional-coverage-card",
                     ),
                 ],
                 className="analysis-grid analysis-grid--two-dimensional",
-            )
+            ),
+            html.Section(
+                [
+                    html.H2("Cost Analyses", className="h5 mb-2"),
+                    html.Div(
+                        [
+                            interaction_card(COST_PREFIX),
+                            cost_card(),
+                        ],
+                        className="analysis-grid analysis-grid--two-dimensional "
+                        "analysis-grid--two-dimensional-cost",
+                    ),
+                ],
+                className="mt-3",
+            ),
         ]
 
     @staticmethod
@@ -1918,6 +1647,24 @@ class TwoDimensionalAnalysis(DynamicPlugin):
         if objective is None:
             raise PreventUpdate
 
+        figures = TwoDimensionalAnalysis._pair_analysis_figures(
+            run, inputs, outputs, objective_display_name(objective.name), objective.optimize
+        )
+        for figure, name in zip(figures, ("trials", "elite_enrichment", "objective")):
+            save_image(figure, f"two_dimensional_{name}.pdf")
+        return figures
+
+    @staticmethod
+    def _pair_analysis_figures(
+        run: AbstractRun,
+        inputs: Dict[str, Any],
+        outputs: Dict[str, Any],
+        label: str,
+        optimize: str,
+        *,
+        right_colorbar: bool = False,
+    ) -> List[go.Figure]:
+        """Render the scatter, enrichment and median for either analysis target."""
         hyperparameter_name_1 = inputs["hyperparameter_name_1"]
         hyperparameter_name_2 = inputs["hyperparameter_name_2"]
         hyperparameter_1 = run.configspace[hyperparameter_name_1]
@@ -1933,9 +1680,9 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             hyperparameter_2,
             hyperparameter_name_1,
             hyperparameter_name_2,
-            objective_display_name(objective.name),
-            objective.optimize,
-            bool(inputs.get("color_by_rank", False)),
+            label,
+            optimize,
+            inputs.get("trial_color_mode", "continuous"),
         )
         elite_enrichment_figure = _elite_enrichment_figure(
             cells,
@@ -1945,6 +1692,8 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             hyperparameter_name_2,
             outputs["elite_threshold"],
             float(inputs["elite_proportion"]),
+            " s" if label == DURATION_LABEL else "",
+            right_colorbar=right_colorbar,
         )
         objective_figure = _objective_median_figure(
             cells,
@@ -1954,76 +1703,23 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             hyperparameter_2,
             hyperparameter_name_1,
             hyperparameter_name_2,
-            objective_display_name(objective.name),
-            objective.optimize,
+            label,
+            optimize,
+            right_colorbar=right_colorbar,
         )
 
-        metadata = configspace_metadata(
-            run.configspace,
-            [hyperparameter_name_1, hyperparameter_name_2],
-        )
-        metadata_version = planning_metadata_fingerprint(metadata)
-        mask_context = {
-            "run_id": getattr(run, "id", ""),
-            "objective_key": objective_persistence_key(inputs["objective_id"]),
-            "metadata_version": metadata_version,
-            "metadata": metadata,
-            "axis_1": outputs["axis_1"],
-            "axis_2": outputs["axis_2"],
-        }
-        objective_mask_kind = (
-            "continuous"
-            if _supports_contour(hyperparameter_1)
-            and _supports_contour(hyperparameter_2)
-            and len(outputs["axis_1"]) > 1
-            and len(outputs["axis_2"]) > 1
-            else "binned"
-        )
         analysis_revision = (
             f"{getattr(run, 'id', '')}:{inputs['objective_id']}:"
             f"{hyperparameter_name_1}:{hyperparameter_name_2}"
         )
-        for figure, mask_kind, panel in (
-            (trials_figure, "scatter", "trials"),
-            (elite_enrichment_figure, "binned", "enrichment"),
-            (objective_figure, objective_mask_kind, "objective"),
+        for figure, panel in (
+            (trials_figure, "trials"),
+            (elite_enrichment_figure, "enrichment"),
+            (objective_figure, "objective"),
         ):
-            figure.update_layout(
-                meta={"deepcave_planning_mask": {**mask_context, "kind": mask_kind}},
-                uirevision=f"{analysis_revision}:{panel}",
-            )
-        selection = selection_from_state(
-            inputs.get("planned_search_space_state"),
-            getattr(run, "id", ""),
-            inputs["objective_id"],
-            metadata,
+            figure.update_layout(uirevision=f"{analysis_revision}:{panel}")
+        trials_figure.update_layout(
+            legend_uirevision=inputs.get("trial_color_mode", "continuous"),
         )
-        _apply_scatter_mask(
-            trials_figure,
-            outputs["axis_1"],
-            outputs["axis_2"],
-            metadata,
-            selection,
-        )
-        _apply_binned_mask(
-            elite_enrichment_figure,
-            outputs["axis_1"],
-            outputs["axis_2"],
-            metadata,
-            selection,
-        )
-        if objective_mask_kind == "continuous":
-            _apply_continuous_mask(objective_figure, metadata, selection)
-        else:
-            _apply_binned_mask(
-                objective_figure,
-                outputs["axis_1"],
-                outputs["axis_2"],
-                metadata,
-                selection,
-            )
 
-        save_image(trials_figure, "two_dimensional_trials.pdf")
-        save_image(elite_enrichment_figure, "two_dimensional_elite_enrichment.pdf")
-        save_image(objective_figure, "two_dimensional_objective.pdf")
         return [trials_figure, elite_enrichment_figure, objective_figure]

@@ -12,10 +12,12 @@ from ConfigSpace.hyperparameters import (
     UniformIntegerHyperparameter,
 )
 from dash import dcc
+from plotly.colors import get_colorscale, sample_colorscale
 
 from deepcave import config
 from deepcave.plugins.hyperparameter import analysis_utils
 from deepcave.plugins.hyperparameter import two_dimensional_analysis as analysis
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
 from deepcave.runs.trial import Trial
@@ -28,7 +30,7 @@ def test_plugin_is_registered_directly_after_one_dimensional_analysis():
     assert plugin_ids[one_dimensional_index + 1] == "two_dimensional_analysis"
 
 
-def test_cache_key_is_versioned_for_axis_mask_geometry():
+def test_cache_key_is_versioned_for_contour_geometry():
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)
     inputs = {"feature": {"value": "x"}}
     legacy_key = super(analysis.TwoDimensionalAnalysis, plugin)._dict_as_key(inputs)
@@ -36,11 +38,11 @@ def test_cache_key_is_versioned_for_axis_mask_geometry():
     assert plugin._dict_as_key(inputs) == f"{legacy_key}-v{analysis.CACHE_SCHEMA_VERSION}"
 
 
-def test_planning_state_is_not_an_analysis_redraw_input():
-    assert analysis.TwoDimensionalAnalysis.output_view_inputs == ()
-    assert analysis.TwoDimensionalAnalysis.output_view_states == (
-        ("planned_search_space_state", analysis.PLANNED_SEARCH_SPACE_STORE_ID, "data"),
+def test_analysis_does_not_subscribe_to_planning_state():
+    assert analysis.TwoDimensionalAnalysis.output_view_inputs == (
+        ("trial_color_mode", analysis.TRIAL_COLOR_MODE_ID, "value"),
     )
+    assert analysis.TwoDimensionalAnalysis.output_view_states == ()
 
 
 def _walk_components(component):
@@ -56,55 +58,40 @@ def _walk_components(component):
             yield from _walk_components(child)
 
 
-def test_feature_cards_group_each_selector_with_its_range_and_bins():
+def test_toolbar_has_one_bin_control_for_both_selectors():
     registered = []
     (controls,) = analysis.TwoDimensionalAnalysis.get_input_layout(
         lambda name, *_args, **_kwargs: registered.append(name) or name
     )
     assert registered == [
-        "color_by_rank",
         "hyperparameter_name_1",
-        "n_bins_1",
         "hyperparameter_name_2",
-        "n_bins_2",
+        analysis.BIN_COUNT_INPUT,
         "elite_proportion",
-        "coverage_previous_bins",
     ]
-    assert controls.id == analysis.PLANNING_CONTROLS_ID
-    x_card, y_card, elite_card, context = controls.children
-    for index, (card, mount) in enumerate(
-        ((x_card, analysis.PLANNING_CONTROL_1_ID), (y_card, analysis.PLANNING_CONTROL_2_ID)),
-        start=1,
-    ):
-        components = list(_walk_components(card))
-        (selector,) = [c for c in components if isinstance(c, dbc.Select)]
-        (bins,) = [c for c in components if isinstance(c, dbc.Input)]
-        assert selector.id == f"hyperparameter_name_{index}"
-        assert bins.id == f"n_bins_{index}"
-        assert bins.type == "number"
-        assert (bins.min, bins.max, bins.step, bins.value) == (
-            analysis.MIN_BINS,
-            analysis.MAX_BINS,
-            1,
-            analysis.N_BINS,
-        )
-        buttons = [c for c in components if getattr(c, "type", None) == "button"]
-        assert [button.id for button in buttons] == [
-            f"n_bins_{index}-decrement",
-            f"n_bins_{index}-increment",
-        ]
-        assert any(getattr(c, "id", None) == mount for c in components)
-        assert not any(getattr(c, "id", None) == analysis.PLANNING_ACTIONS_ID for c in components)
-    assert x_card.children[0].children == "Hyperparameter X"
-    assert y_card.children[0].children == "Hyperparameter Y"
-    assert any(
-        getattr(c, "id", None) == analysis.PLANNING_ACTIONS_ID for c in _walk_components(elite_card)
+    assert "analysis-toolbar" in controls.className.split()
+    x_controls, y_controls, bins_group, elite_controls = controls.children
+    for index, (axis, selector_group) in enumerate(zip("XY", (x_controls, y_controls)), start=1):
+        label_text, selector = selector_group.children[0].children
+        label = label_text.children
+        assert label.children == f"Hyperparameter {axis}"
+        assert isinstance(selector, dbc.Select)
+        assert label.htmlFor == selector.id == f"hyperparameter_name_{index}"
+    bin_label, decrease, bins, increase = bins_group.children
+    assert bins.id == analysis.BIN_COUNT_INPUT
+    assert bin_label.children.htmlFor == bins.id
+    assert bins.type == "number"
+    assert (bins.min, bins.max, bins.step, bins.value) == (
+        analysis.MIN_BINS,
+        analysis.MAX_BINS,
+        1,
+        analysis.N_BINS,
     )
-    assert isinstance(context, dcc.Store)
-    assert context.id == {
-        "type": analysis.PLANNED_SEARCH_SPACE_CONTEXT_TYPE,
-        "source": analysis.PLANNING_SOURCE,
-    }
+    assert [decrease.id, increase.id] == [f"{bins.id}-decrement", f"{bins.id}-increment"]
+    elite_group, _elite_help = elite_controls.children
+    elite_label, elite_input = elite_group.children
+    assert elite_label.children.children == "Elite"
+    assert elite_label.children.htmlFor == elite_input.id == "elite_proportion"
     # The input and output regions coexist; all mounts and controls must have unique IDs.
     output = analysis.TwoDimensionalAnalysis.get_output_layout(lambda name, *_args: name)
     components = [c for root in [controls, *output] for c in _walk_components(root)]
@@ -114,58 +101,92 @@ def test_feature_cards_group_each_selector_with_its_range_and_bins():
 
 def test_interactions_are_top_left_next_to_trials_above_the_binned_views():
     registered = []
-    (grid,) = analysis.TwoDimensionalAnalysis.get_output_layout(
-        lambda name, *_args, **_kwargs: registered.append(name) or name
+    grid, cost = analysis.TwoDimensionalAnalysis.get_output_layout(
+        lambda name, prop: registered.append((name, prop)) or name
     )
     assert grid.className == "analysis-grid analysis-grid--two-dimensional"
-    assert registered == ["trials_graph", "elite_rate_graph", "objective_graph"]
-    assert len(grid.children) == 6
-    interactions, scatter, enrichment, contour, coverage, performance = grid.children
+    assert registered == [
+        ("trials_graph", "figure"),
+        ("elite_rate_graph", "data"),
+        ("objective_graph", "data"),
+    ]
+    interactions, scatter, pair_view, coverage = grid.children
     assert "two-dimensional-trials-card" in scatter.className
-    assert "two-dimensional-trials-card" not in enrichment.className + contour.className
+    assert "two-dimensional-pair-view" in pair_view.className
     assert [
         card.children[0].children[0].children[0].children
-        for card in (interactions, scatter, enrichment, contour)
+        for card in (interactions, scatter, pair_view)
     ] == [
         "fANOVA · Feature interactions",
         "Observed trials",
-        "Elite enrichment (1x = Baseline)",
-        "Empirical objective median contour",
+        "Cell performance · Best trial",
     ]
-    assert [card.children[1].id for card in (scatter, enrichment, contour)] == registered
+    assert scatter.children[1].id == "trials_graph"
+    (pair_graph,) = [c for c in _walk_components(pair_view) if isinstance(c, dcc.Graph)]
+    assert pair_graph.id == analysis.PAIR_VIEW_GRAPH_ID
+    (view_modes,) = [c for c in _walk_components(pair_view) if isinstance(c, dbc.RadioItems)]
+    assert view_modes.id == analysis.PAIR_VIEW_ID
+    assert view_modes.value == "performance"
+    assert view_modes.options == [
+        {"label": "Best trial", "value": "performance"},
+        {"label": "Elite", "value": "elite"},
+        {"label": "Contour", "value": "median"},
+    ]
+    assert not any(isinstance(c, dbc.Select) for c in _walk_components(grid))
+    assert not any(isinstance(c, dbc.Select) for c in _walk_components(cost))
+    assert {c.id for c in _walk_components(pair_view) if isinstance(c, dcc.Store)} == {
+        "elite_rate_graph",
+        "objective_graph",
+        analysis.PERFORMANCE_FIGURE_ID,
+    }
     (heatmap,) = [c for c in _walk_components(interactions) if isinstance(c, dcc.Graph)]
     assert heatmap.id == analysis.INTERACTION_GRAPH_ID
     assert not heatmap.figure.data
-    assert any(
-        getattr(c, "id", None) == analysis.INTERACTION_BUTTON_ID
-        for c in _walk_components(interactions)
-    )
+    assert not any(isinstance(c, dbc.Button) for c in _walk_components(interactions))
     assert all(
         graph.style == {"width": "100%", "height": f"{analysis.COVERAGE_PANEL_HEIGHT}px"}
-        for graph in (heatmap, scatter.children[1], enrichment.children[1], contour.children[1])
+        for graph in (heatmap, scatter.children[1], pair_graph)
     )
-    (switch,) = [c for c in _walk_components(scatter) if isinstance(c, dbc.Switch)]
-    assert switch.id == "two_dimensional_analysis-color_by_rank-input"
-    assert switch.value is False
+    (color_modes,) = [c for c in _walk_components(scatter) if isinstance(c, dbc.RadioItems)]
+    assert color_modes.id == "two_dimensional_analysis-trial_color_mode-input"
+    assert color_modes.value == "continuous"
+    assert color_modes.options == [
+        {"label": "Cont.", "value": "continuous"},
+        {"label": "Discr.", "value": "discrete"},
+        {"label": "Rank", "value": "rank"},
+    ]
     assert not any(isinstance(c, dcc.Slider) for c in _walk_components(grid))
-    assert coverage.children[0].children[0].children == "Search space coverage"
-    assert coverage.style["gridColumn"] == "1"
-    button = coverage.children[0].children[1]
-    assert button.id == analysis.COVERAGE_BINS_BUTTON_ID
-    assert button.children == "20 × 20 bins"
+    title, summary = coverage.children[0].children[0].children
+    assert title == "Search space coverage"
+    assert summary.id == f"{analysis.COVERAGE_PANEL_ID}-summary"
+    assert "two-dimensional-coverage-card" in coverage.className
+    assert not any(isinstance(c, dbc.Button) for c in _walk_components(coverage))
     assert any(
         getattr(c, "id", None) == analysis.COVERAGE_PANEL_ID for c in _walk_components(coverage)
     )
-    assert (
-        performance.children[0].children[0].children[0].children == "Cell performance · Best trial"
-    )
-    assert any(
-        getattr(c, "id", None) == analysis.PERFORMANCE_PANEL_ID
-        for c in _walk_components(performance)
-    )
+    heading, cost_grid = cost.children
+    assert heading.children == "Cost Analyses"
+    assert [graph.id for graph in _walk_components(cost_grid) if isinstance(graph, dcc.Graph)] == [
+        "cost-two-dimensional-interaction-importance",
+        analysis.COST_GRAPH_ID,
+    ]
+    assert len(cost_grid.children) == 2
+    assert not any(isinstance(c, dbc.Button) for c in _walk_components(cost_grid.children[0]))
+    cost_plot = cost_grid.children[1]
+    (cost_modes,) = [c for c in _walk_components(cost_plot) if isinstance(c, dbc.RadioItems)]
+    assert cost_modes.id == analysis.COST_VIEW_ID
+    assert cost_modes.value == "continuous"
+    assert cost_modes.options == [
+        {"label": "Cont.", "value": "continuous"},
+        {"label": "Discr.", "value": "discrete"},
+        {"label": "Rank", "value": "rank"},
+        {"label": "Best trial", "value": "performance"},
+        {"label": "Elite", "value": "elite"},
+        {"label": "Contour", "value": "median"},
+    ]
 
 
-def test_coverage_projection_follows_selected_pair_and_independent_bin_counts(monkeypatch):
+def test_coverage_projection_follows_selected_pair_and_shared_bin_count(monkeypatch):
     import deepcave
 
     callbacks = {}
@@ -204,45 +225,46 @@ def test_coverage_projection_follows_selected_pair_and_independent_bin_counts(mo
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)
     plugin.register_callbacks.__wrapped__(plugin)
     render = callbacks["render_pair_coverage"]
-    label = callbacks["coverage_bins_label"]
-    assert label(3, 7, [4, 4]) == "20 × 20 bins"
-    assert label(20, 20, [3, 7]) == "3 × 7 bins"
-    assert label(20, 20, None) == "4 × 4 bins"
-    assert label(20, 7, [3, 7]) == "20 × 20 bins"
     performance = callbacks["render_pair_performance"]
     for objective_id in (0, 1):
-        panel = performance("run", "x", "y", 20, 20, objective_id)
-        graph = panel.children[1]
-        assert graph.id == f"{analysis.PERFORMANCE_PANEL_ID}-graph"
-        assert all(trace.type == "heatmap" for trace in graph.figure.data)
-        values = np.asarray(graph.figure.data[1].z)
+        figure = performance("run", "x", "y", 20, objective_id)
+        assert all(trace.type == "heatmap" for trace in figure.data)
+        values = np.asarray(figure.data[1].z)
         assert values.shape == (20, 20)
         assert values[15, 5] == 0
         assert values[5, 15] == (1 if objective_id == 0 else 2)
-        assert "Empty cells" not in panel.children[0].children
-    assert performance("run", "x", "y", 4, 4, None) == []
+    background, trace = performance("run", "x", "y", 3, 0).data
+    assert np.asarray(trace.z).shape == (3, 3)
+    assert [color for _, color in trace.colorscale] == [
+        color for _, color in get_colorscale("Viridis")
+    ]
+    assert background.colorscale[0][1] == "#e7d3b2"
+    assert performance("run", "x", "y", 4, None) is None
 
     for x, y in [("x", "y"), ("y", "x")]:
-        for n_bins_x, n_bins_y in [(3, 5), (7, 4), (20, 20)]:
-            panel = render("run", x, y, n_bins_x, n_bins_y)
-            graph = next(c for c in _walk_components(panel) if isinstance(c, dcc.Graph))
+        for n_bins in (3, 7, 20):
+            graph, summary = render("run", x, y, n_bins)
             (density,) = graph.figure.data
             assert density.type == "heatmap"
-            assert np.asarray(density.z).shape == (n_bins_y, n_bins_x)
+            assert density.colorbar.orientation == "v"
+            assert density.colorbar.x == 1
+            assert density.colorbar.title.text == "Trials per cell"
+            assert density.colorbar.title.side == "right"
+            assert density.colorbar.ticktext == ("0 · Empty", "1", "2–3", "4+")
+            assert not graph.figure.layout.annotations
+            assert np.asarray(density.z).shape == (n_bins, n_bins)
             counts = np.asarray(density.customdata, dtype=object)[:, :, 2].astype(int)
             assert counts.sum() == 2
             for configuration in configurations[:2]:
                 assert (
-                    counts[int(configuration[y] * n_bins_y), int(configuration[x] * n_bins_x)] >= 1
+                    counts[int(configuration[y] * n_bins), int(configuration[x] * n_bins)] >= 1
                 )
-            total = n_bins_x * n_bins_y
+            total = n_bins * n_bins
             empty = int(np.count_nonzero(counts == 0))
-            assert panel.children[0].children == (
-                f"Empty cells: {empty / total:.1%} ({empty} / {total})"
-            )
+            assert summary == f" · Empty cells: {empty / total:.1%} ({empty} / {total})"
             assert graph.figure.layout.xaxis.title.text == x
             assert graph.figure.layout.yaxis.title.text == y
-            if n_bins_x == n_bins_y == 20:
+            if n_bins == 20:
                 layout = graph.figure.layout
                 assert layout.height - layout.margin.t - layout.margin.b >= 300
                 assert graph.style["height"] == f"{layout.height}px"
@@ -261,9 +283,9 @@ def test_coverage_projection_follows_selected_pair_and_independent_bin_counts(mo
         ("run", "x", "x"),
         ("run", "x", "old"),
     ]:
-        assert render(run_id, x, y, 4, 4) == []
-    for bins in [(None, 4), (4, None), (0, 4), (21, 4)]:
-        assert render("run", "x", "y", *bins) == []
+        assert render(run_id, x, y, 4) == ([], "")
+    for bins in (None, 0, 21):
+        assert render("run", "x", "y", bins) == ([], "")
 
 
 @pytest.mark.parametrize(
@@ -295,21 +317,133 @@ def test_cell_performance_uses_best_finite_successful_trial(optimize, objective_
         get_objective=lambda index: Objective(f"Objective{index}", optimize=optimize),
     )
 
-    panel = analysis._pair_coverage(run, "x", "y", 2, 3, objective_id)
-    background, trace = panel.children[1].figure.data
+    figure, description = analysis._pair_coverage(run, "x", "y", 2, objective_id)
+    background, trace = figure.data
     values = np.asarray(trace.z)
 
-    assert values.shape == (3, 2)
+    assert values.shape == (2, 2)
     assert values[0, 0] == best
     assert np.isfinite(values).sum() == 1
     assert trace.customdata[0][0][2] == 2
     assert trace.reversescale == (optimize == "lower")
+    assert trace.colorbar.orientation == "v"
+    assert trace.colorbar.x == 1
+    assert trace.colorbar.title.side == "right"
     assert trace.colorbar.title.text == f"Objective{objective_id} · Best trial"
+    assert not figure.layout.annotations
     assert trace.hoverongaps is False
     assert background.showscale is False
     assert background.colorscale[0][1] == "#e7d3b2"
-    assert "Empty cells" not in panel.children[0].children
-    assert "Occupancy" not in panel.children[0].children
+    assert description == ""
+
+
+def test_cost_callbacks_show_duration_of_best_trial(monkeypatch, tmp_path):
+    import deepcave
+
+    callbacks = {}
+
+    def callback(*args, **kwargs):
+        def register(function):
+            callbacks[function.__name__] = function
+            return function
+
+        return register
+
+    run = OptunaRun(
+        "timed study",
+        configspace=ConfigurationSpace(space={"x": ["a", "b"], "y": ["low", "high"]}),
+        objectives=[Objective("Score", optimize="upper"), Objective("Time")],
+    )
+    for seed, (x, y, score, duration, status) in enumerate(
+        [
+            ("a", "low", 90, 3.125, Status.SUCCESS),
+            ("a", "low", 100, 7.25, Status.SUCCESS),
+            ("b", "high", 200, 10, Status.SUCCESS),
+            ("b", "high", 300, None, Status.SUCCESS),
+            ("b", "high", 400, -1, Status.SUCCESS),
+            ("a", "low", None, 1, Status.FAILED),
+        ]
+    ):
+        run.add(
+            costs=[score, duration],
+            config={"x": x, "y": y},
+            seed=seed,
+            budget=0,
+            end_time=max(duration or 0, 0),
+            status=status,
+        )
+    monkeypatch.setattr(
+        deepcave,
+        "app",
+        SimpleNamespace(callback=callback, clientside_callback=lambda *args, **kwargs: None),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+    )
+    monkeypatch.setattr(analysis.DynamicPlugin, "register_callbacks", lambda self: None)
+    plugin = object.__new__(analysis.TwoDimensionalAnalysis)
+    plugin.register_callbacks.__wrapped__(plugin)
+
+    render_duration = callbacks["render_duration_view"]
+    scatter, title = render_duration("run", "x", "y", 4, 0, 0.25, "continuous")
+    assert title == "Observed trials"
+    assert scatter.data[0].type == "scattergl"
+    marker = scatter.data[0].marker
+    assert list(marker.color) == [10, 7.25, 3.125]
+    assert marker.colorbar.title.text == "Trial duration [s]"
+    assert marker.reversescale
+    assert [color for _, color in marker.colorscale] == [
+        color for _, color in get_colorscale("Viridis")
+    ]
+    discrete, title = render_duration("run", "x", "y", 4, 0, 0.25, "discrete")
+    assert title == "Observed trials"
+    assert discrete.data[0].marker.colorbar.ticktext[-1] == "Top 10%"
+    rank, title = render_duration("run", "x", "y", 4, 0, 0.25, "rank")
+    assert title == "Observed trials"
+    assert rank.data[0].marker.colorbar.title.text == "Trial rank"
+    elite, title = render_duration("run", "x", "y", 4, 0, 0.25, "elite")
+    assert title == "Elite enrichment (1x = Baseline)"
+    assert elite.data[0].z[0][0] == 2
+    assert "Elite threshold: 5.1875 s" in elite.data[0].hovertemplate
+    assert elite.data[0].colorbar.title.text == "Elite enrichment"
+    assert elite.data[0].colorbar.ticksuffix == "×"
+    assert all(annotation.text != "Elite enrichment" for annotation in elite.layout.annotations)
+    median, title = render_duration("run", "x", "y", 4, 0, 0.25, "median")
+    assert title == "Empirical duration median contour"
+    assert median.data[0].z[0][0] == (3.125 + 7.25) / 2
+    assert median.data[0].z[1][1] == 10
+    assert median.data[0].colorbar.title.text == "Trial duration [s]"
+    assert not median.layout.annotations
+    for figure in (elite, median):
+        colorbar = figure.data[0].colorbar
+        assert colorbar.orientation == "v"
+        assert colorbar.x == 1
+        assert colorbar.title.side == "right"
+
+    best, title = render_duration("run", "x", "y", 4, 0, 0.25, "performance")
+    assert title == analysis.BEST_TRIAL_DURATION_TITLE
+    best_duration = best.data[1]
+    assert best_duration.z[0][0] == 7.25
+    assert np.isnan(best_duration.z[1][1])
+    assert best_duration.colorbar.title.text == "Trial duration [s] · Best trial"
+    assert best_duration.reversescale
+    assert best_duration.colorscale == marker.colorscale
+
+    evaluator = SimpleNamespace(
+        screen_interactions=lambda *args, **kwargs: [
+            {"members": ["x", "y"], "score": 0.1, "status": "Stable"}
+        ]
+    )
+    get_cached = Mock(return_value=(evaluator, tmp_path / "model.pkl"))
+    monkeypatch.setattr(analysis, "get_cached_fanova", get_cached)
+    monkeypatch.setattr(analysis, "save_cached_fanova", Mock())
+    figure = callbacks["calculate_cost_interactions"]("run", "x", "y", None)
+    screened_run, objective, *_ = get_cached.call_args.args
+    assert [trial.costs[1] for trial in screened_run.history] == [3.125, 7.25, 10]
+    assert len(run.history) == 6
+    assert objective.name == "Time"
+    assert figure.layout.shapes[0].line.width == 2
 
 
 def test_dense_empirical_axes_match_coverage_label_style():
@@ -323,7 +457,7 @@ def test_dense_empirical_axes_match_coverage_label_style():
         }
     )
     _, x_groups, y_groups, threshold, _, rows = analysis._summarize_pair(
-        trials, x, y, "lower", 0.1, 20, 20
+        trials, x, y, "lower", 0.1, 20
     )
     x_axes = [analysis._axis_descriptor(group, x) for group in x_groups]
     y_axes = [analysis._axis_descriptor(group, y) for group in y_groups]
@@ -356,33 +490,6 @@ def test_dense_empirical_axes_match_coverage_label_style():
     assert figures[1].layout.xaxis.type == figures[1].layout.yaxis.type == "log"
 
 
-def test_coverage_recommended_bins_button_restores_previous_asymmetric_binning():
-    plugin = object.__new__(analysis.TwoDimensionalAnalysis)
-    plugin.previous_inputs = plugin.load_inputs()
-    plugin.previous_inputs["n_bins_1"]["value"] = 3
-    plugin.previous_inputs["n_bins_2"]["value"] = 7
-    recommended = plugin.load_input_updates({"coverage_recommended_bins": 1})
-    assert recommended == {
-        "n_bins_1": {"value": 20},
-        "n_bins_2": {"value": 20},
-        "coverage_previous_bins": {"data": [3, 7]},
-    }
-    plugin.previous_inputs.update(recommended)
-    restored = plugin.load_input_updates({"coverage_recommended_bins": 1})
-    assert restored == {
-        "n_bins_1": {"value": 3},
-        "n_bins_2": {"value": 7},
-        "coverage_previous_bins": {"data": [3, 7]},
-    }
-    plugin.previous_inputs.update(restored)
-    assert plugin.load_input_updates({"coverage_recommended_bins": 1}) == recommended
-    plugin.previous_inputs["n_bins_1"]["value"] = 5
-    assert plugin.load_input_updates({"coverage_recommended_bins": 1})[
-        "coverage_previous_bins"
-    ] == {"data": [5, 7]}
-    assert plugin.load_input_updates({"coverage_recommended_bins": None}) == {}
-
-
 def test_coverage_keeps_unobserved_categories_and_integer_values():
     configspace = ConfigurationSpace(space={"category": ["a", "b", "c"], "integer": (1, 4)})
     run = SimpleNamespace(
@@ -391,10 +498,9 @@ def test_coverage_keeps_unobserved_categories_and_integer_values():
         get_config=lambda _: {"category": "a", "integer": 1},
     )
 
-    panel = analysis._pair_coverage(run, "category", "integer", 20, 20)
-    figure = panel.children[1].figure
+    figure, description = analysis._pair_coverage(run, "category", "integer", 20)
     assert np.asarray(figure.data[0].z).shape == (4, 3)
-    assert panel.children[0].children == "Empty cells: 91.7% (11 / 12)"
+    assert description == "Empty cells: 91.7% (11 / 12)"
     assert list(figure.layout.xaxis.ticktext) == ["a", "b", "c"]
     assert list(figure.layout.yaxis.ticktext) == ["1", "2", "3", "4"]
 
@@ -413,8 +519,7 @@ def test_coverage_logarithmic_bins_cover_full_configured_space():
         get_config=lambda _: {"x": 100, "y": 1},
     )
 
-    panel = analysis._pair_coverage(run, "x", "y", 4, 2)
-    figure = panel.children[1].figure
+    figure, description = analysis._pair_coverage(run, "x", "y", 4)
     assert list(figure.layout.xaxis.ticktext) == [
         "1 –<br>10",
         "10 –<br>100",
@@ -422,8 +527,8 @@ def test_coverage_logarithmic_bins_cover_full_configured_space():
         "1000 –<br>1e+04",
     ]
     counts = np.asarray(figure.data[0].customdata, dtype=object)[:, :, 2].astype(int)
-    assert counts.sum() == counts[1, 2] == 1
-    assert panel.children[0].children == "Empty cells: 87.5% (7 / 8)"
+    assert counts.sum() == counts[3, 2] == 1
+    assert description == "Empty cells: 93.8% (15 / 16)"
 
 
 def test_interaction_heatmap_uses_shared_screening_and_shows_each_pair_once(monkeypatch, tmp_path):
@@ -471,11 +576,12 @@ def test_interaction_heatmap_uses_shared_screening_and_shows_each_pair_once(monk
         "0.01%",
         "10.00%",
     ]
+    assert all(annotation.font.size == 12 for annotation in figure.layout.annotations[:3])
     assert figure.layout.meta["interaction_pairs"] == [["x", "y"], ["x", "z"], ["y", "z"]]
     assert all(shape.type == "path" for shape in figure.layout.shapes[:3])
     assert figure.layout.shapes[0].fillcolor == "rgb(237, 218, 80)"
     assert figure.layout.shapes[1].fillcolor == "rgb(237, 240, 243)"
-    assert any(annotation.text == "3 pairs" for annotation in figure.layout.annotations)
+    assert all(annotation.text != "3 pairs" for annotation in figure.layout.annotations)
     scores = heatmap.z
     analysis._highlight_interaction_pair(figure, "y", "x")
     assert [shape.line.width for shape in figure.layout.shapes[:3]] == [2, 0, 0]
@@ -514,7 +620,8 @@ def test_interaction_screening_removes_constants_without_mutating_run(monkeypatc
     assert "fixed" not in figure.data[0].x
 
 
-def test_heatmap_click_selects_both_axes_through_dependency_updates():
+@pytest.mark.parametrize("event", ["interaction_cell", "cost_interaction_cell"])
+def test_heatmap_click_selects_both_axes_through_dependency_updates(event):
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)
     run = SimpleNamespace(
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)}),
@@ -522,23 +629,21 @@ def test_heatmap_click_selects_both_axes_through_dependency_updates():
         get_objective_id=lambda _: 0,
     )
     inputs = plugin.load_inputs()
-    inputs.update(
-        plugin.load_input_updates({"interaction_cell": {"points": [{"x": "y", "y": "x"}]}})
-    )
+    inputs.update(plugin.load_input_updates({event: {"points": [{"x": "y", "y": "x"}]}}))
 
     updated = plugin.load_dependency_inputs(run, {}, inputs)
 
     assert plugin.input_update_inputs == (
         ("interaction_cell", analysis.INTERACTION_GRAPH_ID, "clickData"),
-        ("coverage_recommended_bins", analysis.COVERAGE_BINS_BUTTON_ID, "n_clicks"),
+        ("cost_interaction_cell", "cost-two-dimensional-interaction-importance", "clickData"),
     )
     assert updated["hyperparameter_name_1"]["value"] == "y"
     assert updated["hyperparameter_name_2"]["value"] == "x"
     for click in (None, {"points": []}, {"points": [{"x": "x", "y": "x"}]}):
-        assert plugin.load_input_updates({"interaction_cell": click}) == {}
+        assert plugin.load_input_updates({event: click}) == {}
 
 
-def test_interaction_callback_only_calculates_on_button_and_clears_on_context_change(monkeypatch):
+def test_interaction_callback_calculates_automatically_for_each_study_and_objective(monkeypatch):
     import deepcave
 
     callbacks = {}
@@ -570,31 +675,24 @@ def test_interaction_callback_only_calculates_on_button_and_clears_on_context_ch
     screening = Mock(return_value=figure)
     monkeypatch.setattr(analysis, "_interaction_importance_figure", screening)
 
-    for trigger in (None, "global-run-selector", plugin.get_internal_input_id("objective_id")):
-        monkeypatch.setattr(analysis, "ctx", SimpleNamespace(triggered_id=trigger))
-        assert not calculate(3, "run-id", 0, "x", "y", None).data
+    assert not calculate(None, "x", "y", 0, None).data
+    assert not calculate("run-id", "x", "y", None, None).data
     screening.assert_not_called()
 
-    monkeypatch.setattr(
-        analysis, "ctx", SimpleNamespace(triggered_id=analysis.INTERACTION_BUTTON_ID)
-    )
-    assert calculate(4, "run-id", 0, "x", "y", None) is figure
+    assert calculate("run-id", "x", "y", 0, None) is figure
     screening.assert_called_once_with(run, 0)
     assert figure.layout.shapes[0].line.width == 2
-    monkeypatch.setattr(
-        analysis,
-        "ctx",
-        SimpleNamespace(triggered_id=plugin.get_internal_input_id("hyperparameter_name_1")),
-    )
-    updated = calculate(4, "run-id", 0, "z", "y", figure.to_plotly_json())
+    updated = calculate("run-id", "z", "y", 0, figure.to_plotly_json())
     assert updated.layout.shapes[0].line.width == 0
     screening.assert_called_once()
-    assert calculate(4, "another-run", 0, "z", "y", figure.to_plotly_json()) is analysis.no_update
-    monkeypatch.setattr(
-        analysis, "ctx", SimpleNamespace(triggered_id=analysis.INTERACTION_BUTTON_ID)
-    )
+
+    calculate("run-id", "x", "y", 1, figure.to_plotly_json())
+    screening.assert_called_with(run, 1)
+    calculate("another-run", "x", "y", 1, figure.to_plotly_json())
+    assert screening.call_count == 3
+
     screening.side_effect = RuntimeError("No trees with finite positive variance")
-    failed = calculate(5, "run-id", 0, "x", "y", None)
+    failed = calculate("run-id", "x", "y", 0, figure.to_plotly_json())
     assert not failed.data
     assert "No trees with finite positive variance" in failed.layout.annotations[0].text
 
@@ -633,9 +731,7 @@ def test_dependencies_exclude_time_and_enforce_distinct_hyperparameters():
     assert result["hyperparameter_name_1"]["value"] == "x"
     assert result["hyperparameter_name_2"]["value"] != "x"
     assert "x" not in [option["value"] for option in result["hyperparameter_name_2"]["options"]]
-    assert result["n_bins_1"]["value"] == analysis.N_BINS
-    assert result["n_bins_2"]["value"] == analysis.N_BINS
-    assert result["color_by_rank"]["value"] is False
+    assert result[analysis.BIN_COUNT_INPUT]["value"] == analysis.N_BINS
 
 
 def test_numeric_grouping_uses_four_linear_or_logarithmic_bins():
@@ -849,7 +945,7 @@ def test_feature_changes_reuse_the_objective_wide_trial_table():
     assert all(":2.0:" in key[1] for key in analysis_utils._TRIAL_TABLE_CACHE)
 
 
-def test_independent_bin_counts_feed_enrichment_and_contour(monkeypatch):
+def test_shared_bin_count_feeds_enrichment_and_contour(monkeypatch):
     monkeypatch.setattr(analysis, "save_image", lambda *_args: None)
     objective = Objective("Accuracy", optimize="upper")
     configspace = ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)})
@@ -879,8 +975,7 @@ def test_independent_bin_counts_feed_enrichment_and_contour(monkeypatch):
         "hyperparameter_name_1": "x",
         "hyperparameter_name_2": "y",
         "elite_proportion": 0.25,
-        "n_bins_1": 3,
-        "n_bins_2": 5,
+        analysis.BIN_COUNT_INPUT: 5,
     }
 
     outputs = analysis.TwoDimensionalAnalysis.process(run, inputs)
@@ -890,17 +985,17 @@ def test_independent_bin_counts_feed_enrichment_and_contour(monkeypatch):
         outputs,
     )
 
-    assert len(outputs["axis_1"]) == 3
+    assert len(outputs["axis_1"]) == 5
     assert len(outputs["axis_2"]) == 5
     assert all(axis["kind"] == "interval" for axis in outputs["axis_1"])
     assert all(axis["lower"] < axis["upper"] for axis in outputs["axis_1"])
-    assert np.asarray(enrichment_figure.data[0].z).shape == (5, 3)
-    assert np.asarray(contour_figure.data[0].z).shape == (7, 5)
+    assert np.asarray(enrichment_figure.data[0].z).shape == (5, 5)
+    assert np.asarray(contour_figure.data[0].z).shape == (7, 7)
     assert contour_figure.data[0].x[0] == pytest.approx(outputs["axis_1"][0]["lower"])
     assert contour_figure.data[0].x[-1] == pytest.approx(outputs["axis_1"][-1]["upper"])
     assert contour_figure.data[0].y[0] == pytest.approx(outputs["axis_2"][0]["lower"])
     assert contour_figure.data[0].y[-1] == pytest.approx(outputs["axis_2"][-1]["upper"])
-    assert len(contour_figure.layout.xaxis.tickvals) == 3
+    assert len(contour_figure.layout.xaxis.tickvals) == 5
     assert len(contour_figure.layout.yaxis.tickvals) == 5
 
 
@@ -993,39 +1088,79 @@ def test_numeric_outputs_use_contour_and_preserve_missing_cells(monkeypatch):
     assert elite_rate_figure.data[0].zmax == pytest.approx(2.0)
     assert "Elite enrichment: %{z:.2f}×" in elite_rate_figure.data[0].hovertemplate
     assert "Elite rate: %{customdata[2]:.1f}%" in elite_rate_figure.data[0].hovertemplate
-    assert elite_rate_figure.data[0].showscale is False
+    assert elite_rate_figure.data[0].showscale is True
+    assert elite_rate_figure.data[0].colorbar.orientation == "h"
+    assert elite_rate_figure.layout.annotations[-1].text == "Elite enrichment"
+    assert elite_rate_figure.data[0].colorbar.ticksuffix == "×"
     assert objective_figure.data[0].type == "contour"
     assert objective_figure.data[0].connectgaps is False
     assert objective_figure.data[0].z[0][1] is None
     assert objective_figure.layout.xaxis.type == "log"
-    assert (
-        trials_figure.data[0].marker.colorscale
-        == elite_rate_figure.data[0].colorscale
-        == objective_figure.data[0].colorscale
-    )
-    assert trials_figure.data[0].marker.colorbar.orientation == "v"
-    assert trials_figure.data[0].marker.colorbar.lenmode == "pixels"
-    assert 0 < trials_figure.data[0].marker.colorbar.len < analysis.TRIALS_PANEL_HEIGHT
+    viridis_colors = [color for _, color in get_colorscale("Viridis")]
+    assert [color for _, color in trials_figure.data[0].marker.colorscale] == viridis_colors
+    assert elite_rate_figure.data[0].colorscale == objective_figure.data[0].colorscale
+    trials_colorbar = trials_figure.data[0].marker.colorbar
+    assert trials_colorbar.orientation == "v"
+    assert trials_colorbar.x == 1
+    assert trials_colorbar.lenmode == "fraction"
+    assert trials_colorbar.len == 1
+    assert trials_colorbar.ypad == 0
+    assert trials_colorbar.title.side == "right"
     assert trials_figure.layout.height == analysis.TRIALS_PANEL_HEIGHT
     assert objective_figure.data[0].colorbar.orientation == "h"
-    assert trials_figure.data[0].marker.colorbar.title.text == "Accuracy"
-    assert objective_figure.data[0].colorbar.title.text == "Accuracy"
+    assert trials_colorbar.title.text == "Accuracy"
     assert trials_figure.layout.annotations == ()
-    assert objective_figure.layout.annotations == ()
+    (colorbar_label,) = objective_figure.layout.annotations
+    assert colorbar_label.text == "Accuracy"
+    assert colorbar_label.y < 0
     assert all(
         figure.layout.title.text is None
         for figure in (trials_figure, elite_rate_figure, objective_figure)
     )
 
-    rank_inputs = {**inputs, "color_by_rank": True}
+    rank_inputs = {**inputs, "trial_color_mode": "rank"}
     rank_figure, _, _ = analysis.TwoDimensionalAnalysis.load_outputs(
         run,
         rank_inputs,
         outputs,
     )
     assert list(rank_figure.data[0].marker.color) == pytest.approx([2.0, 1.0])
+    assert [color for _, color in rank_figure.data[0].marker.colorscale] == viridis_colors
     assert rank_figure.data[0].marker.reversescale is True
     assert rank_figure.data[0].marker.colorbar.title.text == "Trial rank"
+
+    discrete_figure, _, _ = analysis.TwoDimensionalAnalysis.load_outputs(
+        run, {**inputs, "trial_color_mode": "discrete"}, outputs
+    )
+    assert discrete_figure.layout.showlegend is False
+    (discrete_trace,) = discrete_figure.data
+    assert discrete_trace.marker.showscale is True
+    assert discrete_trace.marker.colorbar.orientation == trials_colorbar.orientation
+    assert discrete_trace.marker.colorbar.x == trials_colorbar.x
+    assert discrete_trace.marker.colorbar.tickvals == (0, 1, 2, 3)
+    assert discrete_trace.marker.colorbar.ticktext == (
+        "Bottom 25%",
+        "Middle 50%",
+        "Next 15%",
+        "Top 10%",
+    )
+    assert list(discrete_trace.x) == [1.0, 100.0]
+    assert list(discrete_trace.marker.color) == [1, 3]
+    assert [color for _, color in discrete_trace.marker.colorscale[::2]] == sample_colorscale(
+        "Viridis", [0.0, 0.35, 0.66, 1.0]
+    )
+    for lower, upper in zip(
+        discrete_trace.marker.colorscale[::2], discrete_trace.marker.colorscale[1::2]
+    ):
+        assert lower[1] == upper[1]
+        assert upper[0] - lower[0] == pytest.approx(0.25)
+
+    run.get_objective = lambda _: Objective("Accuracy", optimize="lower")
+    figure, _, _ = analysis.TwoDimensionalAnalysis.load_outputs(
+        run, {**inputs, "trial_color_scale": "Turbo"}, outputs
+    )
+    assert figure.data[0].marker.colorscale == trials_figure.data[0].marker.colorscale
+    assert figure.data[0].marker.reversescale is True
 
 
 @pytest.mark.parametrize("n_bins", [5, 6, 7])
@@ -1042,7 +1177,7 @@ def test_enrichment_axes_stay_categorical_when_integer_bins_become_single_values
         }
     )
     _, xs, ys, threshold, _, cells = analysis._summarize_pair(
-        trials, hp1, hp2, "lower", 0.1, n_bins_1=5, n_bins_2=n_bins
+        trials, hp1, hp2, "lower", 0.1, n_bins=n_bins
     )
     x_labels, y_labels = [str(x) for x in xs], [str(y) for y in ys]
     if n_bins >= 6:
@@ -1057,9 +1192,8 @@ def test_enrichment_axes_stay_categorical_when_integer_bins_become_single_values
     assert figure.layout.xaxis.type == figure.layout.yaxis.type == "category"
     assert list(figure.data[0].x) == list(figure.layout.xaxis.categoryarray) == x_labels
     assert list(figure.data[0].y) == list(figure.layout.yaxis.categoryarray) == y_labels
-    assert all(
-        0 <= a.x < len(x_labels) and 0 <= a.y < len(y_labels) for a in figure.layout.annotations
-    )
+    cell_labels = [a for a in figure.layout.annotations if a.yref != "paper"]
+    assert all(0 <= a.x < len(x_labels) and 0 <= a.y < len(y_labels) for a in cell_labels)
 
 
 def test_enrichment_distinguishes_observed_zero_from_an_empty_bin():
@@ -1110,13 +1244,14 @@ def test_enrichment_distinguishes_observed_zero_from_an_empty_bin():
     assert annotation_text.count("n = 0") == 1
     assert figure.data[0].colorscale[0][1] == "#440154"
     assert figure.data[0].colorscale[-1][1] == "#fde725"
-    assert figure.data[0].showscale is False
+    assert figure.data[0].showscale is True
     assert figure.layout.xaxis.domain == (0, 1)
     assert figure.layout.xaxis.scaleanchor is None
     assert all("<br>" not in label for label in figure.layout.xaxis.ticktext)
     assert figure.layout.xaxis.title.standoff == 10
     assert figure.layout.margin.b == analysis.ENRICHMENT_BOTTOM_MARGIN
-    assert "Elite enrichment" not in [annotation.text for annotation in figure.layout.annotations]
+    assert figure.layout.annotations[-1].text == "Elite enrichment"
+    assert figure.layout.annotations[-1].y < 0
 
     figure_with_twenty_percent_elite = analysis._elite_enrichment_figure(
         cells,
@@ -1168,7 +1303,7 @@ def test_enrichment_hides_cell_text_for_dense_grids(
         elite_proportion=0.1,
     )
 
-    assert bool(figure.layout.annotations) is shows_cell_text
+    assert any(a.yref != "paper" for a in figure.layout.annotations) is shows_cell_text
     assert "Elite enrichment" in figure.data[0].hovertemplate
 
 
@@ -1226,133 +1361,12 @@ def test_categorical_axis_uses_objective_heatmap(monkeypatch):
         "elite_count": 1,
     }
 
-    _, _, objective_figure = analysis.TwoDimensionalAnalysis.load_outputs(run, inputs, outputs)
+    figures = analysis.TwoDimensionalAnalysis.load_outputs(run, inputs, outputs)
+    objective_figure = figures[2]
 
     assert objective_figure.data[0].type == "heatmap"
     assert objective_figure.data[0].reversescale is True
-    assert len(objective_figure.layout.shapes) == 1
-    assert objective_figure.layout.shapes[0].x0 == -0.5
-    assert objective_figure.layout.shapes[0].x1 == 0.5
-
-
-def test_reduced_planning_controls_adapt_to_parameter_type():
-    configspace = ConfigurationSpace()
-    configspace.add(
-        [
-            UniformFloatHyperparameter("x", lower=0.01, upper=1.0, log=True),
-            CategoricalHyperparameter("kind", choices=["a", "b"]),
-        ]
-    )
-    numeric, categorical = analysis.configspace_metadata(configspace, ["x", "kind"])
-
-    numeric_control = analysis._planning_control(numeric, {"min": 0.1, "max": 2.0}, 0)
-    category_control = analysis._planning_control(categorical, {"choices": ["b"]}, 1)
-    numeric_components = list(_walk_components(numeric_control))
-    category_components = list(_walk_components(category_control))
-
-    (slider,) = [item for item in numeric_components if isinstance(item, dcc.RangeSlider)]
-    (dropdown,) = [item for item in category_components if isinstance(item, dcc.Dropdown)]
-    assert slider.id == {
-        "type": analysis.PLANNING_RANGE_TYPE,
-        "index": 0,
-        "context": "",
-    }
-    assert slider.min < 0
-    assert slider.max > 1
-    assert slider.marks is None
-    assert numeric_control.children[0].children[1].children == "0.1 – 2"
-    assert dropdown.id == {
-        "type": analysis.PLANNING_CATEGORIES_TYPE,
-        "index": 1,
-        "context": "",
-    }
-    assert dropdown.value == ["b"]
-    assert any(
-        getattr(item, "className", None) == "planner-extension-segment"
-        for item in numeric_components
-    )
-
-
-def test_planning_feature_identity_survives_other_feature_switch():
-    configspace = ConfigurationSpace()
-    configspace.add(
-        [
-            UniformFloatHyperparameter("x", lower=0.0, upper=1.0),
-            UniformFloatHyperparameter("y", lower=0.0, upper=2.0),
-            CategoricalHyperparameter("kind", choices=["a", "b"]),
-        ]
-    )
-
-    first_pair, first_version, first_context = analysis._selected_planning_metadata(
-        configspace, ["x", "y"], 0
-    )
-    second_pair, second_version, second_context = analysis._selected_planning_metadata(
-        configspace, ["x", "kind"], 0
-    )
-
-    assert first_version == second_version
-    assert first_context == second_context
-    assert first_pair[0]["index"] == second_pair[0]["index"]
-    assert first_pair[0]["planning_context"] == second_pair[0]["planning_context"]
-    assert first_pair[1]["index"] != second_pair[1]["index"]
-
-    _, _, other_objective_context = analysis._selected_planning_metadata(configspace, ["x", "y"], 1)
-    assert other_objective_context != first_context
-
-
-@pytest.mark.parametrize("children", [None, []])
-def test_empty_planning_mount_is_not_treated_as_an_existing_control(children):
-    assert analysis._planning_control_is_mounted(children) is False
-
-
-@pytest.mark.parametrize("children", [{"type": "Div"}, ["control"]])
-def test_rendered_planning_mount_is_preserved_on_other_feature_switch(children):
-    assert analysis._planning_control_is_mounted(children) is True
-
-
-def test_logarithmic_interval_mask_uses_exact_fractional_bin_positions():
-    parameter = {
-        "name": "x",
-        "parameter_type": "float",
-        "current_min": 1.0,
-        "current_max": 100.0,
-        "log": True,
-        "step": None,
-    }
-    axes = [
-        {"kind": "interval", "lower": 1.0, "upper": 10.0},
-        {"kind": "interval", "lower": 10.0, "upper": 100.0},
-    ]
-
-    included, domain = analysis._binned_axis_segments(
-        axes,
-        parameter,
-        {"min": np.sqrt(10.0), "max": np.sqrt(1000.0)},
-    )
-
-    assert domain == (-0.5, 1.5)
-    assert len(included) == 1
-    assert included[0] == pytest.approx((0.0, 1.0))
-
-
-def test_rectangular_mask_does_not_double_overlay_corners():
-    figure = analysis.go.Figure()
-
-    analysis._apply_rectangular_mask(
-        figure,
-        [(0.25, 0.75)],
-        (0.0, 1.0),
-        [(0.25, 0.75)],
-        (0.0, 1.0),
-    )
-
-    shapes = list(figure.layout.shapes)
-    assert len(shapes) == 4
-    assert all(shape.fillcolor == analysis.MASK_COLOR for shape in shapes)
-    vertical = [shape for shape in shapes if shape.y0 == 0.0 and shape.y1 == 1.0]
-    horizontal = [shape for shape in shapes if shape.x0 == 0.25 and shape.x1 == 0.75]
-    assert len(vertical) == 2
-    assert len(horizontal) == 2
+    assert all(not figure.layout.shapes for figure in figures)
 
 
 def test_only_suitable_optuna_studies_are_compatible():

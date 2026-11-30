@@ -235,7 +235,7 @@ def test_all_plots_are_immediate(monkeypatch):
         "elite_proportion": 0.1,
     }
 
-    importance_figure, trials_figure, cost_figure, duration_figure, coverage_figure = (
+    importance_figure, trials_figure, cost_figure, duration_figure, coverage_figure, _ = (
         analysis.OneDimensionalAnalysis.load_outputs(run, base_inputs, outputs)
     )
     assert importance_figure.layout.xaxis.title.text == "Objective Importance"
@@ -322,7 +322,7 @@ def test_elite_range_shows_minimum_maximum_iqr_and_median(monkeypatch, log_scale
         0.2,
     )
 
-    _, trials_figure, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, trials_figure, _, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -390,7 +390,7 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
         "elite_threshold": 0.5,
     }
 
-    _, trials_figure, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, trials_figure, _, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -399,7 +399,7 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
         },
         outputs,
     )
-    _, updated_figure, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, updated_figure, _, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -489,22 +489,25 @@ def test_output_layout_places_coverage_below_objective_and_cost_pairs():
         lambda name, *_args, **_kwargs: registered.append(name) or name
     )
 
-    grid, coverage = layout
-    assert grid.className == "analysis-grid analysis-grid--one-dimensional"
+    assert [section.children[0].children for section in layout] == ["Objective", "Cost", "Coverage"]
+    objective_grid, cost_grid, coverage = [section.children[1] for section in layout]
     assert registered == [
         "importance_graph",
         "trials_graph",
         "cost_importance",
         "parameter_duration",
         "coverage_graph",
+        "coverage_metrics",
     ]
-    assert [card.children.id for card in grid.children] == registered[:4]
-    assert coverage.children.id == registered[4]
-    for card in grid.children:
-        assert card.className == "analysis-card"
-        assert card.children.className == "one-dimensional-primary-graph"
-        assert "height" not in card.children.style
-        assert "minHeight" not in card.children.style
+    for grid, graph_ids in ((objective_grid, registered[:2]), (cost_grid, registered[2:4])):
+        assert grid.className == "analysis-grid analysis-grid--one-dimensional"
+        assert [card.children.id for card in grid.children] == graph_ids
+        for card in grid.children:
+            assert card.className == "analysis-card"
+            assert card.children.className == "one-dimensional-primary-graph"
+            assert "height" not in card.children.style
+            assert "minHeight" not in card.children.style
+    assert [component.id for component in coverage.children] == registered[4:]
     assert not analysis.OneDimensionalAnalysis.output_view_inputs
 
 
@@ -597,8 +600,8 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
 
     analysis.clear_one_dimensional_figure_cache()
     cached = {key: value for key, value in first.items() if key != "importances"}
-    importance, trials, cost, duration, coverage = analysis.OneDimensionalAnalysis.load_outputs(
-        run, inputs, cached
+    importance, trials, cost, duration, coverage, metrics = (
+        analysis.OneDimensionalAnalysis.load_outputs(run, inputs, cached)
     )
     assert importance.data[0].x is not None
     assert trials.layout.annotations[0].text == "Elite range"
@@ -613,9 +616,14 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert coverage.data[0].type == "bar"
     assert sum(coverage.data[0].y) == 12
     assert any(label.text == "<b>Largest gap · 8.33%</b>" for label in coverage.layout.annotations)
+    assert [tuple(item.children for item in metric.children[:2]) for metric in metrics] == [
+        ("Largest Gap", "8.33%"),
+        ("Equidistant Gap (Ref)", "7.69%"),
+        ("Gap Ratio", "1.1×"),
+    ]
     assert calls == [1, 1]
 
-    _, marked_trials, _, marked_duration, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, marked_trials, _, marked_duration, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run, {**inputs, "mark_elite": True}, cached
     )
     for unmarked, marked in ((trials, marked_trials), (duration, marked_duration)):
@@ -628,12 +636,13 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert calls == [1, 1]
 
     analysis.clear_one_dimensional_figure_cache()
-    _, _, _, duration, coverage = analysis.OneDimensionalAnalysis.load_outputs(
+    _, _, _, duration, coverage, metrics = analysis.OneDimensionalAnalysis.load_outputs(
         run, {**inputs, "hyperparameter_name": "kind"}, second
     )
     assert duration.layout.xaxis.title.text == "kind"
     assert duration.data[0].type == "box"
     assert list(coverage.data[0].x) == ["a", "b"]
+    assert metrics == []
     assert calls == [1, 1]
 
 

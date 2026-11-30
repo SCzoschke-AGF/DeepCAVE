@@ -162,9 +162,6 @@
         if (type.indexOf("hpo-planner-") === 0 || type === "hpo-planning-reset") {
             return "hpo-planning";
         }
-        if (type.indexOf("two-dimensional-planning-") === 0) {
-            return "two-dimensional-analysis";
-        }
         return null;
     }
 
@@ -251,9 +248,8 @@
         };
     }
 
-    function changedSelection(id, value, parameter, current) {
-        if (id.type === "hpo-planner-range" ||
-                id.type === "two-dimensional-planning-range") {
+    function changedSelection(id, value, parameter) {
+        if (id.type === "hpo-planner-range") {
             if (!Array.isArray(value) || value.length !== 2) {
                 return null;
             }
@@ -261,8 +257,7 @@
             const maximum = denormalize(value[1], parameter);
             return coerce(minimum, maximum, parameter);
         }
-        if (id.type === "hpo-planner-categories" ||
-                id.type === "two-dimensional-planning-categories") {
+        if (id.type === "hpo-planner-categories") {
             return categorySelection(value, parameter);
         }
         return null;
@@ -307,15 +302,10 @@
         _hpoRanges,
         _hpoCategories,
         _hpoResetClicks,
-        _twoRanges,
-        _twoCategories,
-        _twoResetClicks,
         contexts,
         persistedState,
         hpoRangeIds,
         hpoCategoryIds,
-        twoRangeIds,
-        twoCategoryIds,
         previousState
     ) {
         const valid = previousState && previousState.version === VERSION &&
@@ -390,10 +380,8 @@
             }
             const currentStored = storedSelection(state, context);
             const current = reconcile(context.metadata, currentStored);
-            if (id.type === "hpo-planning-reset" ||
-                    id.type === "two-dimensional-planning-reset") {
-                // A dynamically mounted button reports n_clicks=0. Only a real click may reset
-                // the shared search space; otherwise changing one 2-D feature resets the other.
+            if (id.type === "hpo-planning-reset") {
+                // A dynamically mounted button reports n_clicks=0.
                 if (!event.value) {
                     return;
                 }
@@ -401,13 +389,7 @@
                 if (deepEqual(current, reset)) {
                     return;
                 }
-                setStoredSelection(
-                    state,
-                    context,
-                    id.type === "hpo-planning-reset"
-                        ? reset
-                        : Object.assign({}, currentStored || {}, reset)
-                );
+                setStoredSelection(state, context, reset);
                 changed = true;
                 return;
             }
@@ -416,7 +398,7 @@
             if (!parameter || !current[parameter.name]) {
                 return;
             }
-            const updated = changedSelection(id, event.value, parameter, current[parameter.name]);
+            const updated = changedSelection(id, event.value, parameter);
             if (updated === null || deepEqual(updated, current[parameter.name])) {
                 return;
             }
@@ -436,10 +418,6 @@
             controlValue(hpoRangeIds, contexts, state, "min"),
             controlValue(hpoRangeIds, contexts, state, "max"),
             controlValue(hpoCategoryIds, contexts, state, "categories"),
-            controlValue(twoRangeIds, contexts, state, "value"),
-            controlValue(twoRangeIds, contexts, state, "min"),
-            controlValue(twoRangeIds, contexts, state, "max"),
-            controlValue(twoCategoryIds, contexts, state, "categories"),
         ];
     }
 

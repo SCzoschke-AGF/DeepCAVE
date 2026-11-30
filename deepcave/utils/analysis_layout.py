@@ -1,6 +1,6 @@
 """Consistent, readable layout for empirical analysis views and figures."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import math
 import re
@@ -23,7 +23,7 @@ SUPERSCRIPT_TRANSLATION = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷
 
 
 def analysis_toolbar_item(
-    label: str,
+    label: Union[str, Component],
     control: Component,
     width: str,
     help_text: Optional[str] = None,
