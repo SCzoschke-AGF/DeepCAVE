@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from math import log10, sqrt
+from threading import Event
 from types import SimpleNamespace
 
 import pandas as pd
@@ -12,9 +14,13 @@ from ConfigSpace.hyperparameters import (
 )
 from dash import html
 
+import deepcave
 from deepcave import config
 from deepcave.plugins.hyperparameter import one_dimensional_analysis as analysis
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
+from deepcave.utils.cache import Cache
+from deepcave.utils.run_caches import RunCaches
 
 
 def test_plugin_is_first_hyperparameter_analysis_without_ablation_paths():
@@ -130,7 +136,9 @@ def test_minimization_uses_lower_tail_and_lower_values_as_elite():
     ("elite_value", "expected_elite_value"),
     [(0.2, 0.2), (None, analysis.ELITE_PROPORTION_DEFAULT)],
 )
-def test_dependencies_exclude_time_and_preserve_analysis_controls(elite_value, expected_elite_value):
+def test_dependencies_exclude_time_and_preserve_analysis_controls(
+    elite_value, expected_elite_value
+):
     objectives = [
         Objective("Loss", optimize="lower"),
         Objective("Accuracy", optimize="upper"),
@@ -177,7 +185,7 @@ def test_dependencies_exclude_time_and_preserve_analysis_controls(elite_value, e
     assert result["elite_proportion"]["value"] == pytest.approx(expected_elite_value)
 
 
-def test_all_plots_are_immediate(monkeypatch):
+def test_variance_plots_are_rendered_after_button_click(monkeypatch):
     monkeypatch.setattr(analysis, "save_image", lambda *_args: None)
     objective = Objective("Accuracy", optimize="upper")
     hyperparameter = CategoricalHyperparameter("kind", choices=["a", "b"])
@@ -191,6 +199,12 @@ def test_all_plots_are_immediate(monkeypatch):
         get_objectives=lambda: [objective],
         history=[],
     )
+    variance_data = {
+        "support": ["a", "b"],
+        "parameters": ["x"],
+        "total": [0.5, 0],
+        "contributions": [[0.5, 0], [0, 0]],
+    }
     outputs = {
         "importances": {
             "objective": {"x": 0.2, "kind": 0.7},
@@ -211,7 +225,6 @@ def test_all_plots_are_immediate(monkeypatch):
                 "elite_median_rank": None,
                 "objective_median": 0.7,
                 "objective_tail": 0.7,
-                "objective_max": 0.7,
             },
             {
                 "range": "b",
@@ -222,7 +235,6 @@ def test_all_plots_are_immediate(monkeypatch):
                 "elite_median_rank": 1.0,
                 "objective_median": 0.9,
                 "objective_tail": 0.9,
-                "objective_max": 0.9,
             },
         ],
         "tail_quantile": 0.9,
@@ -234,10 +246,28 @@ def test_all_plots_are_immediate(monkeypatch):
         "hyperparameter_name": "kind",
         "elite_proportion": 0.1,
     }
+    variance_calls = []
 
-    importance_figure, trials_figure, cost_figure, duration_figure, coverage_figure, _ = (
-        analysis.OneDimensionalAnalysis.load_outputs(run, base_inputs, outputs)
+    def conditional_variance(*args):
+        variance_calls.append(args)
+        return variance_data
+
+    monkeypatch.setattr(analysis, "_conditional_variance", conditional_variance)
+
+    (
+        importance_figure,
+        trials_figure,
+        cost_figure,
+        duration_figure,
+        coverage_figure,
+        _,
+    ) = analysis.OneDimensionalAnalysis.load_outputs(run, base_inputs, outputs)
+    assert variance_calls == []
+
+    _, relative_view, *_ = analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**base_inputs, "variance_view_clicks": 1}, outputs
     )
+    assert variance_calls == [(run, 0, "kind")]
     assert importance_figure.layout.xaxis.title.text == "Objective Importance"
     assert list(importance_figure.data[0].customdata) == ["kind", "x"]
     assert importance_figure.data[0].orientation == "h"
@@ -251,7 +281,7 @@ def test_all_plots_are_immediate(monkeypatch):
             "x": None,
         }
     assert "No valid completed trials" in duration_figure.layout.annotations[0].text
-    assert coverage_figure.layout.annotations[0].text == "<b>Unseen values · 100.00%</b>"
+    assert not coverage_figure.layout.annotations
     assert [trace.type for trace in trials_figure.data] == ["scatter"] * 7
     assert trials_figure.data[0].marker.color == importance_figure.data[0].marker.color[0]
     assert trials_figure.data[0].marker.colorscale is None
@@ -291,6 +321,26 @@ def test_all_plots_are_immediate(monkeypatch):
     assert trials_figure.layout.legend.itemdoubleclick is False
     assert trials_figure.layout.legend.orientation == "h"
     assert trials_figure.layout.legend.yref == "container"
+    assert trials_figure.layout.legend.yanchor == "middle"
+    assert "yaxis2" not in trials_figure.layout
+
+    assert relative_view.layout.yaxis.title.text == "Share of conditional surrogate variance"
+    assert relative_view.layout.yaxis.tickformat == ".0%"
+    assert relative_view.layout.yaxis.range == (0, 1)
+    assert relative_view.layout.height is None
+    assert not relative_view.layout.updatemenus
+    assert list(relative_view.layout.xaxis.ticktext) == ["a", "b"]
+    assert [trace.name for trace in relative_view.data[:2]] == ["x", "Residual Interactions"]
+    assert relative_view.data[0].fillcolor == analysis.get_color(1, alpha=0.25)
+    assert list(relative_view.data[0].y) == [1, 0, None]
+    assert "x: 100.0%" in relative_view.data[-1].text[0]
+    assert "x: undefined" in relative_view.data[-1].text[1]
+    assert "Conditional surrogate variance:" not in relative_view.data[-1].text[0]
+    _, restored, *_ = analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**base_inputs, "variance_view_clicks": 2}, outputs
+    )
+    assert restored == trials_figure
+    assert variance_calls == [(run, 0, "kind")]
 
 
 @pytest.mark.parametrize(
@@ -301,7 +351,7 @@ def test_elite_range_shows_minimum_maximum_iqr_and_median(monkeypatch, log_scale
     objective = Objective("Loss", optimize="lower")
     hyperparameter = UniformFloatHyperparameter("x", lower=0.01, upper=1.0, log=log_scale)
     run = SimpleNamespace(
-        id="study",
+        id=f"elite-range-{log_scale}",
         latest_change=1.0,
         configspace=ConfigurationSpace(space=[hyperparameter]),
         get_objective=lambda _objective_id: objective,
@@ -322,7 +372,7 @@ def test_elite_range_shows_minimum_maximum_iqr_and_median(monkeypatch, log_scale
         0.2,
     )
 
-    _, trials_figure, _, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, trials_figure, *_ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -342,6 +392,12 @@ def test_elite_range_shows_minimum_maximum_iqr_and_median(monkeypatch, log_scale
     assert (full_range.x0, full_range.x1) == (0.123, 0.126)
     assert (central_range.x0, central_range.x1) == pytest.approx((0.12375, 0.12525))
     (label,) = trials_figure.layout.annotations
+    assert label.name == "elite-range"
+    assert label.captureevents is True
+    assert trials_figure.data[0].meta == {
+        "elite_mask": [False, True, True, False, False, False],
+        "trial_opacity": 0.6,
+    }
     assert "IQR (Q25–Q75)" in label.hovertext
     assert (label.xref, label.xanchor) == ("x", "center")
     assert label.x == pytest.approx(label_x)
@@ -390,7 +446,7 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
         "elite_threshold": 0.5,
     }
 
-    _, trials_figure, _, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, trials_figure, *_ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -399,7 +455,7 @@ def test_combined_plot_reuses_scatter_without_accumulating_summary_traces(monkey
         },
         outputs,
     )
-    _, updated_figure, _, _, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, updated_figure, *_ = analysis.OneDimensionalAnalysis.load_outputs(
         run,
         {
             "objective_id": 0,
@@ -483,14 +539,22 @@ def test_discrete_numeric_summary_lines_keep_numeric_coordinates():
         assert list(trace.y) == [4.0, 2.0]
 
 
-def test_output_layout_places_coverage_below_objective_and_cost_pairs():
+def test_output_layout_keeps_variance_control_in_objective_plot():
     registered = []
     layout = analysis.OneDimensionalAnalysis.get_output_layout(
         lambda name, *_args, **_kwargs: registered.append(name) or name
     )
 
-    assert [section.children[0].children for section in layout] == ["Objective", "Cost", "Coverage"]
-    objective_grid, cost_grid, coverage = [section.children[1] for section in layout]
+    objective, cost, coverage_row, importance_selection = layout
+    assert importance_selection.id == analysis.IMPORTANCE_SELECTION_ID
+    (coverage_section,) = coverage_row.children
+    sections = [objective, cost, coverage_section]
+    assert [section.children[0].children for section in sections] == [
+        "Objective",
+        "Cost",
+        "Coverage",
+    ]
+    objective_grid, cost_grid, coverage = [section.children[1] for section in sections]
     assert registered == [
         "importance_graph",
         "trials_graph",
@@ -501,14 +565,32 @@ def test_output_layout_places_coverage_below_objective_and_cost_pairs():
     ]
     for grid, graph_ids in ((objective_grid, registered[:2]), (cost_grid, registered[2:4])):
         assert grid.className == "analysis-grid analysis-grid--one-dimensional"
-        assert [card.children.id for card in grid.children] == graph_ids
-        for card in grid.children:
-            assert card.className == "analysis-card"
-            assert card.children.className == "one-dimensional-primary-graph"
-            assert "height" not in card.children.style
-            assert "minHeight" not in card.children.style
-    assert [component.id for component in coverage.children] == registered[4:]
-    assert not analysis.OneDimensionalAnalysis.output_view_inputs
+        graphs = [
+            card.children[0] if isinstance(card.children, list) else card.children
+            for card in grid.children
+        ]
+        assert [graph.id for graph in graphs] == graph_ids
+        for card, graph in zip(grid.children, graphs):
+            assert "analysis-card" in card.className.split()
+            assert graph.className == "one-dimensional-primary-graph"
+            assert "height" not in graph.style
+            assert "minHeight" not in graph.style
+    assert coverage_row.className == objective_grid.className
+    graph, metrics = coverage.children
+    assert [graph.id, metrics.id] == registered[4:]
+    assert coverage.className == "analysis-card"
+    assert graph.style["width"] == "100%"
+    assert "flex-wrap" in metrics.className.split()
+    trials_graph, footer = objective_grid.children[1].children
+    assert "one-dimensional-trials-card" in objective_grid.children[1].className.split()
+    assert trials_graph.id == "trials_graph"
+    assert "one-dimensional-variance-control" in footer.className.split()
+    assert "justify-content-end" in footer.className.split()
+    button = footer.children
+    assert button.children == "Var.Decomp"
+    assert analysis.OneDimensionalAnalysis.output_view_inputs == (
+        ("variance_view_clicks", button.id, "n_clicks"),
+    )
 
 
 def test_bin_means_weight_finite_bins_equally_and_share_native_legend_groups():
@@ -588,12 +670,22 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(analysis, "calculate_importances", tracked_importances)
+    fitted = []
+    original_estimator = analysis.ConditionalVariance
+
+    def tracked_estimator(*args, **kwargs):
+        fitted.append(1)
+        return original_estimator(*args, **kwargs)
+
+    monkeypatch.setattr(analysis, "ConditionalVariance", tracked_estimator)
     inputs = {"objective_id": 0, "hyperparameter_name": "x", "elite_proportion": 0.1}
     first = analysis.OneDimensionalAnalysis.process(run, inputs)
     second = analysis.OneDimensionalAnalysis.process(
         run, {**inputs, "hyperparameter_name": "kind", "elite_proportion": 0.2}
     )
     assert calls == [1]
+    third = analysis.OneDimensionalAnalysis.process(run, {**inputs, "elite_proportion": 0.2})
+    assert fitted == []
     assert set(first["importances"]["objective"]) == {"x", "kind"}
     assert first["importances"] == second["importances"]
     assert {row["hyperparameter_value"] for row in second["trials"]} == {"a", "b"}
@@ -623,6 +715,20 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     ]
     assert calls == [1, 1]
 
+    assert fitted == []
+    clicked = {**inputs, "variance_view_clicks": 1}
+    _, variance, *_ = analysis.OneDimensionalAnalysis.load_outputs(run, clicked, first)
+    _, changed_parameter_variance, *_ = analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**clicked, "hyperparameter_name": "kind", "elite_proportion": 0.2}, second
+    )
+    _, changed_elite_variance, *_ = analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**clicked, "elite_proportion": 0.2}, third
+    )
+    assert fitted == [1]
+    assert variance.data[0].name == "kind"
+    assert changed_parameter_variance.data[0].name == "x"
+    assert changed_elite_variance == variance
+
     _, marked_trials, _, marked_duration, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
         run, {**inputs, "mark_elite": True}, cached
     )
@@ -642,8 +748,173 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert duration.layout.xaxis.title.text == "kind"
     assert duration.data[0].type == "box"
     assert list(coverage.data[0].x) == ["a", "b"]
-    assert metrics == []
+    assert [tuple(item.children for item in metric.children[:2]) for metric in metrics] == [
+        ("Values Observed", "2 / 2"),
+        ("Unseen Values", 0),
+    ]
     assert calls == [1, 1]
+
+
+def test_plot_callbacks_can_respond_while_objective_importance_is_running(monkeypatch, tmp_path):
+    run = OptunaRun(
+        "progressive-plots",
+        configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
+        objectives=[Objective("score")],
+    )
+    for index in range(4):
+        run.add(
+            config={"x": index / 4},
+            costs=[float(index)],
+            seed=0,
+            start_time=0,
+            end_time=index + 1,
+        )
+
+    app = deepcave.get_app("Independent 1-D plots")
+    cache = RunCaches(SimpleNamespace(CACHE_DIR=tmp_path, DEBUG=False))
+    monkeypatch.setattr(deepcave, "_api_mode", False)
+    monkeypatch.setattr(deepcave, "app", app, raising=False)
+    monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
+    monkeypatch.setattr(deepcave, "rc", cache, raising=False)
+    monkeypatch.setattr(
+        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+    )
+    plugin = analysis.OneDimensionalAnalysis()
+    app.layout = html.Div(
+        plugin.get_output_layout(lambda name, _: plugin.get_internal_output_id(name))
+    )
+    dependencies = app.server.test_client().get("/_dash-dependencies").get_json()
+    selection_callback = next(
+        callback
+        for callback in dependencies
+        if callback["output"] == f"{analysis.IMPORTANCE_SELECTION_ID}.data"
+    )
+    assert selection_callback["clientside_function"]
+    assert selection_callback["inputs"] == [
+        {"id": plugin.get_internal_output_id(name), "property": "figure"}
+        for name in ("trials_graph", "parameter_duration", "coverage_graph")
+    ]
+
+    importance_started = Event()
+    finish_importance = Event()
+    calculated = []
+
+    def calculate(*args, targets, **kwargs):
+        (target,) = targets
+        calculated.append(target)
+        if target == "objective":
+            importance_started.set()
+            assert finish_importance.wait(timeout=10)
+        return {target: {"x": 1.0}, "errors": {}}
+
+    monkeypatch.setattr(analysis, "calculate_importances", calculate)
+    values = {
+        "global-run-selector.value": run.id,
+        "global-main-objective-state.data": {"value": "0"},
+        f"{plugin.get_internal_input_id('hyperparameter_name')}.value": "x",
+        f"{plugin.get_internal_input_id('objective_id')}.value": 0,
+        f"{plugin.get_internal_input_id('elite_proportion')}.value": 0.1,
+        f"{plugin.get_internal_input_id('mark_elite')}.value": False,
+        f"{analysis.IMPORTANCE_SELECTION_ID}.data": [run.id, "x", 0, {"value": "0"}],
+    }
+
+    def request_plot(name):
+        component_id = plugin.get_internal_output_id(name)
+        key, callback = next(
+            (key, callback)
+            for key, callback in app.callback_map.items()
+            if f"{component_id}.figure" in key
+        )
+        outputs = callback["output"]
+        keys = outputs if isinstance(outputs, list) else [outputs]
+        payload = [
+            {"id": output.component_id, "property": output.component_property} for output in keys
+        ]
+        response = app.server.test_client().post(
+            "/_dash-update-component",
+            json={
+                "output": key,
+                "outputs": payload if isinstance(outputs, list) else payload[0],
+                "inputs": [
+                    {**item, "value": values.get(f"{item['id']}.{item['property']}")}
+                    for item in callback["inputs"]
+                ],
+                "state": [],
+                "changedPropIds": [f"{plugin.get_internal_input_id('hyperparameter_name')}.value"],
+            },
+        )
+        assert response.status_code == 200, response.data
+        return response.json["response"]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        objective_importance = executor.submit(request_plot, "importance_graph")
+        try:
+            assert importance_started.wait(timeout=5)
+            for plot in ("trials_graph", "parameter_duration", "coverage_graph", "cost_importance"):
+                result = executor.submit(request_plot, plot).result(timeout=5)
+                assert result[plugin.get_internal_output_id(plot)]["figure"]["data"]
+            assert not objective_importance.done()
+        finally:
+            finish_importance.set()
+        assert objective_importance.result(timeout=5)
+
+    assert request_plot("cost_importance")
+    assert request_plot("importance_graph")
+    assert calculated == ["objective", "cost"]
+
+
+def test_conditional_variance_uses_integer_support():
+    hp = UniformIntegerHyperparameter("depth", 5, 9)
+    figure = analysis._variance_figure(
+        hp,
+        {
+            "support": [5, 6, 7, 8, 9],
+            "parameters": ["x"],
+            "total": [4e-5] * 5,
+            "contributions": [[3e-5, 1e-5]] * 5,
+        },
+        ["depth", "x"],
+    )
+
+    assert list(figure.layout.xaxis.tickvals) == [5, 6, 7, 8, 9]
+    assert list(figure.data[0].x[:5]) == [5, 6, 7, 8, 9]
+    assert list(figure.data[2].x) == [5, 6, 7, 8, 9]
+    assert figure.data[2].line.shape == "linear"
+    assert list(figure.data[2].y) == pytest.approx([0.75] * 5)
+
+
+def test_conditional_variance_accepts_none_as_an_explicit_category(monkeypatch):
+    from deepcave.runs.converters.deepcave import DeepCAVERun
+
+    monkeypatch.setattr(analysis, "save_image", lambda *_args: None)
+    run = DeepCAVERun(
+        "nullable category",
+        configspace=ConfigurationSpace(
+            space=[
+                CategoricalHyperparameter("kind", [None, "a"]),
+                UniformFloatHyperparameter("x", 0, 1),
+            ]
+        ),
+        objectives=[Objective("score")],
+    )
+    for index in range(3):
+        run.add(
+            config={"kind": None, "x": index / 3},
+            costs=[float(index)],
+            start_time=0,
+            end_time=index + 1,
+            seed=0,
+        )
+    inputs = {"objective_id": 0, "hyperparameter_name": "kind", "elite_proportion": 0.1}
+
+    outputs = analysis.OneDimensionalAnalysis.process(run, inputs)
+    _, trials, *_ = analysis.OneDimensionalAnalysis.load_outputs(run, inputs, outputs)
+    _, variance, *_ = analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**inputs, "variance_view_clicks": 1}, outputs
+    )
+
+    assert list(trials.data[0].x) == ["None"] * 3
+    assert list(variance.layout.xaxis.ticktext) == ["None", "a"]
 
 
 def test_optuna_studies_and_optuna_only_groups_are_compatible():

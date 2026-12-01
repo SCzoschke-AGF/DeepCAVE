@@ -25,13 +25,14 @@ Register and handle callbacks.
 """
 
 from abc import ABC
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from dash.dependencies import Input, Output, State
 from dash.development.base_component import Component
 
 from deepcave import interactive
 from deepcave.plugins import Plugin
+from deepcave.runs import AbstractRun
 
 
 class DynamicPlugin(Plugin, ABC):
@@ -80,11 +81,27 @@ class DynamicPlugin(Plugin, ABC):
         - Callback to be redirected to the config if clicked on it.
         """
         super().register_callbacks()
+        self._register_output_callbacks()
+
+    def _register_output_callbacks(self) -> None:
+        """Register the default callback for all outputs."""
+        self._register_cached_output_callback()
+
+    def _register_cached_output_callback(
+        self,
+        output_ids: Optional[Tuple[str, ...]] = None,
+        process: Optional[Callable[[AbstractRun, Dict[str, Any]], Dict[str, Any]]] = None,
+        render: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        """Register a cached output callback, optionally for a subset of the plugin's outputs."""
         from deepcave import app, c, rc
 
         outputs = []
         for id, attribute in self.outputs:
-            outputs.append(Output(self.get_internal_output_id(id), attribute))
+            if output_ids is None or id in output_ids:
+                outputs.append(Output(self.get_internal_output_id(id), attribute))
+        process_run = process if process is not None else self.process
+        render_outputs = render if render is not None else self._process_raw_outputs
 
         inputs = [
             Input(self.get_internal_id("update-button"), "n_clicks"),
@@ -173,7 +190,7 @@ class DynamicPlugin(Plugin, ABC):
                 run_outputs = rc.get(run, self.id, inputs_key) if self.use_cache else None
                 if run_outputs is None:
                     self.logger.debug(f"Process {run.name}.")
-                    run_outputs = self.process(run, cleaned_inputs)
+                    run_outputs = process_run(run, cleaned_inputs)
 
                     # Cache it
                     if self.use_cache:
@@ -189,7 +206,7 @@ class DynamicPlugin(Plugin, ABC):
             # Cache last inputs
             c.set("last_inputs", self.id, value=inputs)
 
-            return self._process_raw_outputs(inputs, raw_outputs, runs, view_inputs)
+            return render_outputs(inputs, raw_outputs, runs, view_inputs)
 
     @interactive
     def __call__(self) -> List[Component]:  # type: ignore

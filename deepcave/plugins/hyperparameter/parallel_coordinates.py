@@ -55,7 +55,6 @@ class ParallelCoordinates(StaticPlugin):
     icon = "far fa-map"
     activate_run_selection = True
     main_objective_input = "objective_id"
-    help = "plugins/parallel_coordinates.html"
 
     @staticmethod
     def get_input_layout(register: Callable) -> List[Any]:

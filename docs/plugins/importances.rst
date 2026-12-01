@@ -24,8 +24,7 @@ random forest surrogate model, it calculates the variance in performance caused 
 hyperparameter, and expresses this as a fraction of the total variance.
 This method is especially useful for pinpointing which parameters are crucial in the context of the
 incumbent their local effects. For more details on LPI, please see the paper
-`CAVE: Configuration Assessment, Visualization and Evaluation
-<https://ml.informatik.uni-freiburg.de/wp-content/uploads/papers/18-LION12-CAVE.pdf>`_.
+*CAVE: Configuration Assessment, Visualization and Evaluation*.
 
 **fANOVA Importance** Functional ANOVA (fANOVA) evaluates hyperparameter importance by decomposing
 the performance variance into contributions from individual hyperparameters and their interactions.
@@ -34,8 +33,7 @@ hyperparameter configurations, and then analyzes how much each hyperparameter an
 contribute to the overall variance in performance. This method provides a comprehensive view of
 hyperparameter importance across the entire configuration space, thus helping in understanding the
 global impact of hyperparameters. For more details on fANOVA, please refer to the paper
-`An Efficient Approach for Assessing Hyperparameter Importance
-<https://proceedings.mlr.press/v32/hutter14.html>`_.
+*An Efficient Approach for Assessing Hyperparameter Importance*.
 
 **PED-ANOVA Importance** compares the hyperparameter distributions of the best trials with those
 in the observed search region. The target quantile controls which top-performing trials form the
@@ -43,8 +41,7 @@ target region. For example, a target quantile of ``0.10`` analyzes the top 10% o
 trials. DeepCAVE's implementation follows the Optuna 4.9 algorithm and Scott Parzen estimator while
 operating directly on the common DeepCAVE run representation. PED-ANOVA currently supports only
 single-objective analysis. For details, see the paper
-`PED-ANOVA: Efficiently Quantifying Hyperparameter Importance in Arbitrary Subspaces
-<https://arxiv.org/abs/2304.10255>`_.
+*PED-ANOVA: Efficiently Quantifying Hyperparameter Importance in Arbitrary Subspaces*.
 
 For global single-objective fANOVA, the interaction order can be set to two. DeepCAVE keeps
 all main effects and offers either screening of all parameter pairs or exact interactions
@@ -99,8 +96,7 @@ objective to the other. Based on a weighting scheme, the two objectives are scal
 single objective for which the importance is calculated. The resulting plot then shows the
 scalarized importance for different weightings. The weightings are calculated based on the points
 on the pareto front which is the set of non-dominated solutions. For more detail on this, please
-see the paper `Hyperparameter Importance Analysis for Multi-Objective AutoML
-<https://arxiv.org/abs/2405.07640>`_.
+see the paper *Hyperparameter Importance Analysis for Multi-Objective AutoML*.
 
 .. image:: ../images/plugins/importances_mo.png
 

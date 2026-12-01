@@ -655,7 +655,6 @@ class ConfigurationNeighborhood(DynamicPlugin):
     id = "configuration_neighborhood"
     name = "Configuration Neighborhood"
     icon = "fas fa-project-diagram"
-    help = "plugins/configuration_neighborhood.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
 

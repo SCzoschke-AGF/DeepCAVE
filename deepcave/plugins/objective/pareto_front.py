@@ -60,7 +60,6 @@ class ParetoFront(DynamicPlugin):
     main_objective_input = "objective_id_1"
     name = "Pareto Front"
     icon = "fas fa-wind"
-    help = "plugins/pareto_front.html"
     allow_additional_runs = True
 
     def check_runs_compatibility(self, runs: List[AbstractRun]) -> None:

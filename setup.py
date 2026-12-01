@@ -51,11 +51,6 @@ setuptools.setup(
     long_description=read_file("README.md"),
     long_description_content_type="text/markdown",
     license="Apache-2.0",
-    url="https://www.automl.org",
-    project_urls={
-        "Documentation": "https://github.com/automl/deepcave",
-        "Source Code": "https://github.com/automl/deepcave",
-    },
     version=version,
     packages=setuptools.find_packages(
         exclude=["*.tests", "*.tests.*", "tests.*", "tests"],

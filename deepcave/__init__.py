@@ -38,11 +38,6 @@ author = (
 )
 author_email = "m.wever@ai.uni-hannover.de"
 description = "A Visualization and Analysis Tool for Automated Machine Learning."
-url = "automl.org"
-project_urls = {
-    "Documentation": "https://automl.github.io/DeepCAVE/main",
-    "Source Code": "https://github.com/automl/deepcave",
-}
 copyright = f"Copyright {datetime.date.today().strftime('%Y')}, {author}"
 version = "1.4.1"
 
@@ -50,7 +45,6 @@ _exec_file = sys.argv[0]
 _exec_files = ["server.py", "worker.py", "sphinx-build"]
 
 ROOT_DIR = Path(__file__).parent
-DOC_ROOT = "https://automl.github.io/DeepCAVE/main/"
 
 
 def get_app(title: str) -> Any:
@@ -67,7 +61,6 @@ def get_app(title: str) -> Any:
     DashProxy
         The dash proxy.
     """
-    import dash_bootstrap_components as dbc
     from dash_extensions.enrich import (
         DashProxy,
         DashTransform,
@@ -93,7 +86,6 @@ def get_app(title: str) -> Any:
         __name__,
         title=title,
         update_title="",
-        external_stylesheets=[dbc.themes.BOOTSTRAP, dbc.icons.FONT_AWESOME],
         suppress_callback_exceptions=True,
         prevent_initial_callbacks="initial_duplicate",
         transforms=[

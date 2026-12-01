@@ -15,9 +15,10 @@
 # noqa: D400
 """One-dimensional trial and elite-distribution analysis for Optuna studies."""
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from collections import OrderedDict
+from html import escape
 from operator import ge, le
 from threading import RLock
 
@@ -25,12 +26,18 @@ import dash_bootstrap_components as dbc
 import numpy as np
 import pandas as pd
 import plotly.graph_objs as go
-from ConfigSpace.hyperparameters import Hyperparameter, NumericalHyperparameter
-from dash import ctx, dcc, html
+from ConfigSpace.hyperparameters import (
+    CategoricalHyperparameter,
+    Hyperparameter,
+    NumericalHyperparameter,
+)
+from dash import Input, Output, State, ctx, dcc, html
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
 from deepcave import config
+from deepcave.evaluators.conditional_variance import ConditionalVariance
+from deepcave.evaluators.coverage import CoverageAxis
 from deepcave.plugins.cost_efficiency import (
     elite_trial_marker,
     importance_bar_figure,
@@ -40,6 +47,7 @@ from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.plugins.hyperparameter.analysis_utils import (
     _collect_trials,
     _get_objectives_without_time,
+    _get_trial_table,
     _group_parameter_values,
     _is_optuna_run_or_group,
 )
@@ -47,9 +55,12 @@ from deepcave.plugins.hyperparameter.coverage_views import _metric, univariate_p
 from deepcave.plugins.hyperparameter.search_space_coverage import _prepared as _prepared_coverage
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
-from deepcave.utils.global_objective import objective_display_name
-from deepcave.utils.analysis_layout import analysis_toolbar_item, style_analysis
+from deepcave.utils.analysis_layout import (
+    analysis_toolbar_item,
+    style_analysis,
+)
 from deepcave.utils.cost_efficiency import calculate_importances
+from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.layout import get_select_options
 from deepcave.utils.performance_cost import extract_trial_data
 from deepcave.utils.styled_plotty import get_color, save_image
@@ -64,43 +75,84 @@ PERFORMANCE_SERIES = (
     ("best", "objective_max", "Best", BEST_COLOR),
 )
 ELITE_RANGE_COLOR = "#440154"
+TRIAL_PLOT_BOTTOM_MARGIN = 96
 TRIAL_FIGURE_CACHE_SIZE = 8
+VARIANCE_VIEW_BUTTON_ID = "one_dimensional_analysis-variance-view-button"
+IMPORTANCE_SELECTION_ID = "one_dimensional_analysis-importance-selection"
 
 _TRIAL_FIGURE_CACHE: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
 _TRIAL_FIGURE_CACHE_LOCK = RLock()
-_COST_DATA_CACHE: "OrderedDict[Tuple[Any, ...], Tuple[List[Dict[str, Any]], Dict[str, Any]]]" = (
-    OrderedDict()
-)
+_TIMED_TRIALS_CACHE: "OrderedDict[Tuple[Any, ...], List[Dict[str, Any]]]" = OrderedDict()
+_TIMED_TRIALS_LOCK = RLock()
+_IMPORTANCE_CACHE: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
+_IMPORTANCE_CACHE_LOCK = RLock()
+_IMPORTANCE_TARGET_LOCKS = {"objective": RLock(), "cost": RLock()}
+_VARIANCE_CACHE: "OrderedDict[Tuple[Any, ...], ConditionalVariance]" = OrderedDict()
 
 
 def clear_one_dimensional_figure_cache() -> None:
-    """Clear reusable raw-trial figures and cost data."""
+    """Clear reusable figures, timed trials, and importance and surrogate estimates."""
     with _TRIAL_FIGURE_CACHE_LOCK:
         _TRIAL_FIGURE_CACHE.clear()
-        _COST_DATA_CACHE.clear()
+        _VARIANCE_CACHE.clear()
+    with _TIMED_TRIALS_LOCK:
+        _TIMED_TRIALS_CACHE.clear()
+    with _IMPORTANCE_CACHE_LOCK:
+        _IMPORTANCE_CACHE.clear()
 
 
-def _cost_data(
-    run: AbstractRun, objective_id: int, importances: Optional[Dict[str, Any]] = None
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Reuse timed trials and importance estimates across parameter and elite selections."""
+def _conditional_variance(run: AbstractRun, objective_id: int, parameter: str) -> Dict[str, Any]:
+    """Share one fitted surrogate across parameter and elite selections."""
     key = _trial_figure_cache_key(run, objective_id, "")
     with _TRIAL_FIGURE_CACHE_LOCK:
-        if key is not None and key in _COST_DATA_CACHE:
-            _COST_DATA_CACHE.move_to_end(key)
-            return _COST_DATA_CACHE[key]
+        estimator = _VARIANCE_CACHE.get(key)
+        if estimator is None:
+            estimator = ConditionalVariance(run, objective_id)
+            if key is not None:
+                _VARIANCE_CACHE[key] = estimator
+                while len(_VARIANCE_CACHE) > TRIAL_FIGURE_CACHE_SIZE:
+                    _VARIANCE_CACHE.popitem(last=False)
+        else:
+            _VARIANCE_CACHE.move_to_end(key)
+    return estimator.evaluate(parameter)
+
+
+def _timed_trials(run: AbstractRun, objective_id: int) -> List[Dict[str, Any]]:
+    """Reuse timed trials for duration and both importance plots."""
+    key = _trial_figure_cache_key(run, objective_id, "")
+    with _TIMED_TRIALS_LOCK:
+        if key is not None and key in _TIMED_TRIALS_CACHE:
+            _TIMED_TRIALS_CACHE.move_to_end(key)
+            return _TIMED_TRIALS_CACHE[key]
         rows = extract_trial_data(run, objective_id)
         sources = run.runs if isinstance(run, Group) else [run]
         for row in rows:
             row["configuration"] = dict(sources[row["source_index"]].get_config(row["config_id"]))
-        if importances is None:
-            importances = calculate_importances(run, rows, objective_id=objective_id)
-        result = rows, importances
         if key is not None:
-            _COST_DATA_CACHE[key] = result
-            while len(_COST_DATA_CACHE) > TRIAL_FIGURE_CACHE_SIZE:
-                _COST_DATA_CACHE.popitem(last=False)
-        return result
+            _TIMED_TRIALS_CACHE[key] = rows
+            while len(_TIMED_TRIALS_CACHE) > TRIAL_FIGURE_CACHE_SIZE:
+                _TIMED_TRIALS_CACHE.popitem(last=False)
+        return rows
+
+
+def _importances(
+    run: AbstractRun, objective_id: int, importances: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """Reuse combined importance results for callers of the analysis API."""
+    key = _trial_figure_cache_key(run, objective_id, "")
+    with _IMPORTANCE_CACHE_LOCK:
+        if key is not None and key in _IMPORTANCE_CACHE:
+            _IMPORTANCE_CACHE.move_to_end(key)
+            return _IMPORTANCE_CACHE[key]
+        if importances is None:
+            importances = calculate_importances(
+                run, _timed_trials(run, objective_id), objective_id=objective_id
+            )
+        if key is not None:
+            _IMPORTANCE_CACHE[key] = importances
+            while len(_IMPORTANCE_CACHE) > TRIAL_FIGURE_CACHE_SIZE:
+                _IMPORTANCE_CACHE.popitem(last=False)
+        return importances
 
 
 def _trial_figure_cache_key(
@@ -189,6 +241,18 @@ def _summarize_trials(
         )
 
     return summary, tail_quantile, elite_threshold
+
+
+def _value_labels(values: Sequence[Any]) -> List[str]:
+    labels = [str(value) for value in values]
+    return labels if len(set(labels)) == len(labels) else [repr(value) for value in values]
+
+
+def _trial_display_parameter(hyperparameter: Hyperparameter) -> Hyperparameter:
+    """Keep Optuna's explicit None choice usable in Pandas category labels."""
+    if isinstance(hyperparameter, CategoricalHyperparameter) and None in hyperparameter.choices:
+        return CategoricalHyperparameter(hyperparameter.name, _value_labels(hyperparameter.choices))
+    return hyperparameter
 
 
 def _trials_figure(
@@ -300,15 +364,15 @@ def _add_performance_summary(
         title_text=None,
         height=None,
         autosize=True,
-        margin_b=96,
+        margin_b=TRIAL_PLOT_BOTTOM_MARGIN,
         legend={
             "title": {"text": "Show lines:", "side": "left"},
             "orientation": "h",
             "x": 0,
             "xanchor": "left",
-            "y": 0.02,
+            "y": 0.06,
             "yref": "container",
-            "yanchor": "bottom",
+            "yanchor": "middle",
             "groupclick": "togglegroup",
             "itemclick": "toggle",
             "itemdoubleclick": False,
@@ -401,8 +465,10 @@ def _add_elite_range(figure: go.Figure, values: pd.Series) -> None:
         )
 
     figure.add_annotation(
+        name="elite-range",
         text="Elite range",
         hovertext=details,
+        captureevents=True,
         yref="paper",
         y=1,
         yshift=21,
@@ -413,16 +479,142 @@ def _add_elite_range(figure: go.Figure, values: pd.Series) -> None:
     )
 
 
+def _variance_band(
+    x: np.ndarray, lower: np.ndarray, upper: np.ndarray
+) -> Tuple[List[Any], List[Any]]:
+    """Close each contiguous section of a variance band independently."""
+    x_path, y_path = [], []
+    valid = np.flatnonzero(np.isfinite(upper))
+    for section in np.split(valid, np.flatnonzero(np.diff(valid) > 1) + 1):
+        if not len(section):
+            continue
+        top, bottom = upper[section], lower[section]
+        positions = x[section]
+        x_path.extend([*positions, *positions[::-1], None])
+        y_path.extend([*top, *bottom[::-1], None])
+    return x_path, y_path
+
+
+def _variance_styles(
+    data: Dict[str, Any], parameter_names: List[str]
+) -> Tuple[List[str], List[Any], List[Any]]:
+    """Use the same component colors in both variance views."""
+    names = [*data["parameters"], "Residual Interactions"]
+    indices = [parameter_names.index(name) for name in data["parameters"]]
+    colors = [get_color(index) for index in indices] + ["#9CA3AF"]
+    fills = [get_color(index, alpha=0.25) for index in indices] + ["rgba(156, 163, 175, 0.25)"]
+    return names, colors, fills
+
+
+def _variance_hover(
+    parameter: str,
+    labels: List[str],
+    names: List[str],
+    totals: np.ndarray,
+    absolute: np.ndarray,
+) -> List[str]:
+    """Describe the relative shares at each support point."""
+    hover = []
+    for label, total, parts in zip(labels, totals, absolute):
+        text = f"<b>{escape(parameter)} = {escape(label)}</b>"
+        if np.isfinite(parts).all():
+            for name, part in zip(names, parts):
+                share = f"{part / total:.1%}" if total > 0 else "undefined"
+                text += f"<br>{escape(name)}: {share}"
+        else:
+            text += "<br>Numerically unreliable decomposition"
+        hover.append(text)
+    return hover
+
+
+def _variance_figure(
+    hyperparameter: Hyperparameter, data: Dict[str, Any], parameter_names: List[str]
+) -> go.Figure:
+    """Render the relative variance contributions as a stacked area plot."""
+    figure = go.Figure()
+    if "error" in data:
+        style_analysis(figure, height=90, show_legend=False)
+        figure.update_layout(margin=dict(t=8, b=8))
+        figure.update_xaxes(visible=False)
+        figure.update_yaxes(visible=False)
+        figure.add_annotation(
+            text=escape(data["error"]), x=0.5, y=0.5, xref="paper", yref="paper", showarrow=False
+        )
+        return figure
+
+    values = data["support"]
+    names, colors, fills = _variance_styles(data, parameter_names)
+    numeric = isinstance(hyperparameter, NumericalHyperparameter)
+    labels = _value_labels(values)
+    x = np.asarray(values, dtype=float) if numeric else np.arange(len(values))
+    figure.update_xaxes(title_text=hyperparameter.name)
+    if not numeric or CoverageAxis(hyperparameter).step is not None:
+        figure.update_xaxes(tickmode="array", tickvals=x, ticktext=labels)
+    if getattr(hyperparameter, "log", False):
+        figure.update_xaxes(type="log")
+
+    totals = np.array(data["total"], dtype=float)
+    absolute = np.array(
+        [parts if parts is not None else [np.nan] * len(names) for parts in data["contributions"]]
+    )
+    relative = np.full_like(absolute, np.nan)
+    np.divide(absolute, totals[:, None], out=relative, where=totals[:, None] > 0)
+
+    cumulative = np.column_stack([np.zeros(len(x)), np.cumsum(relative, axis=1)])
+    for name, fill, lower, upper in zip(names, fills, cumulative.T[:-1], cumulative.T[1:]):
+        x_path, y_path = _variance_band(x, lower, upper)
+        figure.add_scatter(
+            x=x_path,
+            y=y_path,
+            name=name,
+            mode="lines",
+            fill="toself",
+            line={"width": 0},
+            fillcolor=fill,
+            hoverinfo="skip",
+        )
+    for color, upper in zip(colors, cumulative.T[1:]):
+        figure.add_scatter(
+            x=x,
+            y=[value if np.isfinite(value) else None for value in upper],
+            mode="lines",
+            line={"color": color, "width": 2, "shape": "linear"},
+            connectgaps=False,
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    figure.add_scatter(
+        x=x,
+        y=np.where(np.isfinite(cumulative[:, -1]), cumulative[:, -1], 0),
+        mode="markers",
+        marker={"color": "rgba(0,0,0,0)", "size": 8},
+        text=_variance_hover(hyperparameter.name, labels, names, totals, absolute),
+        hovertemplate="%{text}<extra></extra>",
+        showlegend=False,
+    )
+    style_analysis(figure, height=310)
+    figure.update_layout(
+        height=None,
+        margin=dict(t=40, b=86, r=25),
+        hovermode="x",
+        legend=dict(y=-0.3, traceorder="normal", itemclick=False, itemdoubleclick=False),
+    )
+    figure.update_yaxes(
+        title_text="Share of conditional surrogate variance", tickformat=".0%", range=[0, 1]
+    )
+    return figure
+
+
 class OneDimensionalAnalysis(DynamicPlugin):
     """Visualize one-dimensional objective and elite behavior for an Optuna study."""
 
     id = "one_dimensional_analysis"
-    processing_version = 2
+    processing_version = 3
     name = "1-D Analyses"
     icon = "fas fa-chart-bar"
-    help = "plugins/one_dimensional_analysis.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
+    output_view_inputs = (("variance_view_clicks", VARIANCE_VIEW_BUTTON_ID, "n_clicks"),)
     input_update_inputs = (
         ("importance_click", "one_dimensional_analysis-importance_graph-output", "clickData"),
         (
@@ -437,6 +629,159 @@ class OneDimensionalAnalysis(DynamicPlugin):
             "clickAnnotationData",
         ),
     )
+
+    def _register_output_callbacks(self) -> None:
+        """Register independent updates for the five plots."""
+        from deepcave import app, rc, run_handler
+
+        selection = [
+            Input("global-run-selector", "value"),
+            Input(self.get_internal_input_id("hyperparameter_name"), "value"),
+        ]
+        objective_selection = [
+            *selection,
+            Input(self.get_internal_input_id("objective_id"), "value"),
+            Input("global-main-objective-state", "data"),
+        ]
+
+        def selected_run(run_id: str, parameter: str) -> AbstractRun:
+            if run_id is None:
+                raise PreventUpdate
+            try:
+                run = run_handler.get_run(run_id)
+            except RuntimeError as error:
+                raise PreventUpdate from error
+            if parameter not in run.configspace or not self.check_run_compatibility(run):
+                raise PreventUpdate
+            return run
+
+        def objective_inputs(
+            run: AbstractRun, parameter: str, objective_id: int, objective_state: Any
+        ) -> Dict[str, Any]:
+            if objective_id is None:
+                raise PreventUpdate
+            inputs = {"objective_id": {"value": objective_id}}
+            self.apply_global_main_objective(inputs, run, objective_state)
+            if inputs["objective_id"]["value"] not in run.get_objective_ids():
+                raise PreventUpdate
+            return {
+                "objective_id": inputs["objective_id"]["value"],
+                "hyperparameter_name": parameter,
+            }
+
+        @app.callback(  # type: ignore
+            Output(self.get_internal_output_id("parameter_duration"), "figure"),
+            [
+                *objective_selection,
+                Input(self.get_internal_input_id("elite_proportion"), "value"),
+                Input(self.get_internal_input_id("mark_elite"), "value"),
+            ],
+        )
+        def render_duration(
+            run_id: str,
+            parameter: str,
+            objective_id: int,
+            objective_state: Any,
+            elite_proportion: float,
+            mark_elite: bool,
+        ) -> go.Figure:
+            run = selected_run(run_id, parameter)
+            inputs = objective_inputs(run, parameter, objective_id, objective_state)
+            elite_threshold = None
+            if mark_elite:
+                if elite_proportion is None:
+                    raise PreventUpdate
+                inputs["elite_proportion"] = elite_proportion
+                elite_threshold = self._process_trials(run, inputs)["elite_threshold"]
+            return self._duration_output(run, inputs, elite_threshold)
+
+        @app.callback(  # type: ignore
+            Output(self.get_internal_output_id("coverage_graph"), "figure"),
+            Output(self.get_internal_output_id("coverage_metrics"), "children"),
+            selection,
+        )
+        def render_coverage(run_id: str, parameter: str) -> Tuple[go.Figure, List[Any]]:
+            return self._coverage_output(selected_run(run_id, parameter), parameter)
+
+        # Let the browser receive the light plots before it requests the CPU-heavy fits.
+        app.clientside_callback(
+            """
+            function(_trials, _duration, _coverage, runId, parameter, objectiveId,
+                     objective, previous) {
+                if (runId == null || parameter == null || objectiveId == null) {
+                    return window.dash_clientside.no_update;
+                }
+                const selection = [runId, parameter, objectiveId, objective];
+                return JSON.stringify(selection) === JSON.stringify(previous)
+                    ? window.dash_clientside.no_update
+                    : selection;
+            }
+            """,
+            Output(IMPORTANCE_SELECTION_ID, "data"),
+            [
+                Input(self.get_internal_output_id(name), "figure")
+                for name in ("trials_graph", "parameter_duration", "coverage_graph")
+            ],
+            [
+                *(
+                    State(item.component_id, item.component_property)
+                    for item in objective_selection
+                ),
+                State(IMPORTANCE_SELECTION_ID, "data"),
+            ],
+        )
+
+        def register_importance(target: str, output: str) -> None:
+            @app.callback(  # type: ignore
+                Output(self.get_internal_output_id(output), "figure"),
+                Input(IMPORTANCE_SELECTION_ID, "data"),
+            )
+            def render_importance(selection: Optional[List[Any]]) -> go.Figure:
+                if selection is None:
+                    raise PreventUpdate
+                run_id, parameter, objective_id, objective_state = selection
+                run = selected_run(run_id, parameter)
+                inputs = objective_inputs(run, parameter, objective_id, objective_state)
+                objective_id = inputs["objective_id"]
+                objective = run.get_objective(objective_id)
+                assert objective is not None
+                key = self._dict_as_key(
+                    {
+                        "importance": target,
+                        "objective_id": objective_id,
+                        "direction": objective.optimize,
+                    }
+                )
+                with _IMPORTANCE_TARGET_LOCKS[target]:
+                    importance = rc.get(run, self.id, key)
+                    if importance is None:
+                        importance = calculate_importances(
+                            run,
+                            _timed_trials(run, objective_id),
+                            objective_id=objective_id,
+                            targets=(target,),
+                        )
+                        rc.set(run, self.id, key, value=importance)
+                return self._importance_output(run, parameter, importance, target)
+
+        register_importance("objective", "importance_graph")
+        register_importance("cost", "cost_importance")
+
+        def render_trials(
+            inputs: Dict[str, Any],
+            raw_outputs: Dict[str, Any],
+            runs: List[AbstractRun],
+            view_inputs: Dict[str, Any],
+        ) -> go.Figure:
+            run = runs[0]
+            return self._trial_output(
+                run, {**self._clean_inputs(inputs), **view_inputs}, raw_outputs[run.id]
+            )
+
+        # Preserve the dynamic plugin's trial cache and saved control values.
+        self._register_cached_output_callback(
+            ("trials_graph",), self._process_trials, render_trials
+        )
 
     def load_input_updates(self, events: Dict[str, Any]) -> Dict[str, Any]:
         """Select the parameter clicked in an importance bar or its label."""
@@ -558,18 +903,40 @@ class OneDimensionalAnalysis(DynamicPlugin):
 
     @staticmethod
     def process(run: AbstractRun, inputs: Dict[str, Any]) -> Dict[str, Any]:
+        """Return trial summaries and both importance estimates for the analysis API."""
+        outputs = OneDimensionalAnalysis._process_trials(run, inputs)
+        outputs["importances"] = _importances(run, inputs["objective_id"])
+        return outputs
+
+    @staticmethod
+    def _process_trials(run: AbstractRun, inputs: Dict[str, Any]) -> Dict[str, Any]:
         """Collect trials and calculate bin-level summaries."""
-        objective = run.get_objective(inputs["objective_id"])
+        hyperparameter_name = inputs["hyperparameter_name"]
+        if hyperparameter_name not in run.configspace:
+            raise PreventUpdate
+        try:
+            objective = run.get_objective(inputs["objective_id"])
+        except IndexError as error:
+            raise PreventUpdate from error
         if objective is None:
             raise PreventUpdate
 
-        hyperparameter_name = inputs["hyperparameter_name"]
         hyperparameter = run.configspace[hyperparameter_name]
         elite_proportion = float(inputs["elite_proportion"])
         if not 0.01 <= elite_proportion <= 0.99:
             raise ValueError("Elite trial proportion must be between 0.01 and 0.99.")
 
-        trials = _collect_trials(run, inputs["objective_id"], [hyperparameter_name])
+        display_parameter = _trial_display_parameter(hyperparameter)
+        if display_parameter is hyperparameter:
+            trials = _collect_trials(run, inputs["objective_id"], [hyperparameter_name])
+        else:
+            table = _get_trial_table(run, inputs["objective_id"])
+            trials = table[["trial_number", "objective", hyperparameter_name]].copy()
+            choices = cast(CategoricalHyperparameter, hyperparameter).choices
+            labels = dict(zip(choices, _value_labels(choices)))
+            trials[hyperparameter_name] = (
+                trials[hyperparameter_name].map(labels).fillna(labels[None])
+            )
         if trials.empty:
             raise ValueError("No successful trials are available for this analysis.")
 
@@ -577,13 +944,11 @@ class OneDimensionalAnalysis(DynamicPlugin):
         trials = trials.sort_values("trial_number").reset_index(drop=True)
         summary, tail_quantile, elite_threshold = _summarize_trials(
             trials,
-            hyperparameter,
+            display_parameter,
             objective.optimize,
             elite_proportion,
         )
-        _, importances = _cost_data(run, inputs["objective_id"])
         return {
-            "importances": importances,
             "trials": trials.to_dict(orient="records"),
             "summary": summary,
             "tail_quantile": tail_quantile,
@@ -592,12 +957,9 @@ class OneDimensionalAnalysis(DynamicPlugin):
 
     @staticmethod
     def get_output_layout(register: Callable) -> List[Any]:
-        """Group the plots under Objective, Cost and Coverage headings."""
-        sections = []
-        for title, importance, detail in (
-            ("Objective", "importance_graph", "trials_graph"),
-            ("Cost", "cost_importance", "parameter_duration"),
-        ):
+        """Lay out the objective, cost, and coverage plots."""
+
+        def paired_plots(title: str, importance: str, detail: str) -> Component:
             cards = [
                 html.Div(
                     dcc.Graph(
@@ -612,15 +974,34 @@ class OneDimensionalAnalysis(DynamicPlugin):
                 )
                 for name in (importance, detail)
             ]
-            sections.append(
-                html.Section(
-                    [
-                        html.H2(title, className="h5 mb-2"),
-                        html.Div(cards, className="analysis-grid analysis-grid--one-dimensional"),
-                    ],
-                    className="mb-3",
-                )
+            if detail == "trials_graph":
+                card = cards[1]
+                card.className += " one-dimensional-trials-card"
+                card.children = [
+                    card.children,
+                    html.Div(
+                        dbc.Button(
+                            "Var.Decomp",
+                            id=VARIANCE_VIEW_BUTTON_ID,
+                            n_clicks=0,
+                            color="secondary",
+                            outline=True,
+                            size="sm",
+                            title="Toggle relative variance decomposition",
+                        ),
+                        className="one-dimensional-variance-control d-flex justify-content-end px-2",
+                    ),
+                ]
+            return html.Section(
+                [
+                    html.H2(title, className="h5 mb-2"),
+                    html.Div(cards, className="analysis-grid analysis-grid--one-dimensional"),
+                ],
+                className="mb-3",
             )
+
+        objective = paired_plots("Objective", "importance_graph", "trials_graph")
+        cost = paired_plots("Cost", "cost_importance", "parameter_duration")
         coverage = html.Section(
             [
                 html.H2("Coverage", className="h5 mb-2"),
@@ -629,20 +1010,23 @@ class OneDimensionalAnalysis(DynamicPlugin):
                         dcc.Graph(
                             id=register("coverage_graph", "figure"),
                             responsive=True,
-                            style={"height": "180px", "flex": "1 1 65%", "minWidth": 0},
+                            style={"height": "180px", "width": "100%"},
                             config={"displayModeBar": False, "scrollZoom": False},
                         ),
                         html.Aside(
                             id=register("coverage_metrics", "children"),
-                            className="coverage-metric-stack",
+                            className="coverage-metric-stack d-flex flex-wrap gap-3 px-2",
                         ),
                     ],
-                    className="analysis-card d-flex flex-wrap align-items-center gap-3",
+                    className="analysis-card",
                     style={"backgroundColor": "#fff"},
                 ),
             ]
         )
-        return [*sections, coverage]
+        coverage_row = html.Div(
+            [coverage], className="analysis-grid analysis-grid--one-dimensional"
+        )
+        return [objective, cost, coverage_row, dcc.Store(id=IMPORTANCE_SELECTION_ID)]
 
     @staticmethod
     def load_outputs(
@@ -650,15 +1034,45 @@ class OneDimensionalAnalysis(DynamicPlugin):
         inputs: Dict[str, Any],
         outputs: Dict[str, Any],
     ) -> List[Any]:
-        """Build the figures and coverage metrics for the selected hyperparameter."""
+        """Build all outputs for callers of the analysis API."""
+        trials_figure = OneDimensionalAnalysis._trial_output(run, inputs, outputs)
+        parameter = inputs["hyperparameter_name"]
+        importance = _importances(run, inputs["objective_id"], outputs.get("importances"))
+        coverage_figure, coverage_metrics = OneDimensionalAnalysis._coverage_output(run, parameter)
+        return [
+            OneDimensionalAnalysis._importance_output(
+                run, parameter, importance, "objective", trials_figure.layout.margin.b
+            ),
+            trials_figure,
+            OneDimensionalAnalysis._importance_output(run, parameter, importance, "cost"),
+            OneDimensionalAnalysis._duration_output(
+                run, inputs, outputs["elite_threshold"] if inputs.get("mark_elite") else None
+            ),
+            coverage_figure,
+            coverage_metrics,
+        ]
+
+    @staticmethod
+    def _trial_output(
+        run: AbstractRun, inputs: Dict[str, Any], outputs: Dict[str, Any]
+    ) -> go.Figure:
+        """Build the selected parameter's trial plot or variance view."""
         objective = run.get_objective(inputs["objective_id"])
         if objective is None:
             raise PreventUpdate
 
         hyperparameter_name = inputs["hyperparameter_name"]
         hyperparameter = run.configspace[hyperparameter_name]
+        parameter_names = list(run.configspace.keys())
+        display_parameter = _trial_display_parameter(hyperparameter)
         trials = pd.DataFrame(outputs["trials"])
         summary = pd.DataFrame(outputs["summary"])
+        if not summary.empty and "objective_max" not in summary:
+            # Cached results from the alternate scatterplot omitted the per-bin maximum.
+            records, _, _ = _summarize_trials(
+                trials, display_parameter, objective.optimize, inputs["elite_proportion"]
+            )
+            summary = pd.DataFrame(records)
         tail_percent = int(round(100 * outputs["tail_quantile"]))
         label = objective_display_name(objective.name)
 
@@ -668,10 +1082,10 @@ class OneDimensionalAnalysis(DynamicPlugin):
             hyperparameter_name,
             lambda: _trials_figure(
                 trials,
-                hyperparameter,
+                display_parameter,
                 hyperparameter_name,
                 label,
-                get_color(list(run.configspace.keys()).index(hyperparameter_name)),
+                get_color(parameter_names.index(hyperparameter_name)),
             ),
             objective_label=label,
         )
@@ -679,18 +1093,23 @@ class OneDimensionalAnalysis(DynamicPlugin):
             trials_figure,
             trials,
             summary,
-            hyperparameter,
+            display_parameter,
             tail_percent,
         )
         _add_bin_means(trials_figure, summary)
         elite_threshold = outputs["elite_threshold"]
         meets_threshold = ge if objective.optimize == "upper" else le
-        elite_trials = trials.loc[meets_threshold(trials["objective"], elite_threshold)]
+        elite_mask = meets_threshold(trials["objective"], elite_threshold)
+        elite_trials = trials.loc[elite_mask]
         elite_values = elite_trials["hyperparameter_value"]
+        base_trace = trials_figure.data[0]
+        base_trace.meta = {
+            "elite_mask": elite_mask.tolist(),
+            "trial_opacity": base_trace.marker.opacity,
+        }
         _add_elite_range(trials_figure, elite_values)
         mark_elite = inputs.get("mark_elite", False)
         if mark_elite and not elite_trials.empty:
-            base_trace = trials_figure.data[0]
             trials_figure.add_trace(
                 go.Scatter(
                     x=(
@@ -710,45 +1129,74 @@ class OneDimensionalAnalysis(DynamicPlugin):
 
         save_image(trials_figure, "one_dimensional_trials.pdf")
 
-        timed_trials, importance = _cost_data(
-            run, inputs["objective_id"], outputs.get("importances")
-        )
-        importance_figure = importance_bar_figure(
+        if (inputs.get("variance_view_clicks") or 0) % 2:
+            variance_data = _conditional_variance(run, inputs["objective_id"], hyperparameter_name)
+            trials_figure = _variance_figure(hyperparameter, variance_data, parameter_names)
+        return trials_figure
+
+    @staticmethod
+    def _importance_output(
+        run: AbstractRun,
+        parameter: str,
+        importance: Dict[str, Any],
+        target: str,
+        margin_bottom: int = TRIAL_PLOT_BOTTOM_MARGIN,
+    ) -> go.Figure:
+        """Build an importance plot with the current parameter highlighted."""
+        figure = importance_bar_figure(
             run,
-            importance["objective"],
-            "Objective Importance",
-            importance["errors"].get("objective"),
-            selected_parameter=hyperparameter_name,
+            importance[target],
+            f"{target.title()} Importance",
+            importance["errors"].get(target),
+            selected_parameter=parameter,
         )
-        importance_figure.update_layout(height=None, margin_b=trials_figure.layout.margin.b)
-        cost_figure = importance_bar_figure(
-            run,
-            importance["cost"],
-            "Cost Importance",
-            importance["errors"].get("cost"),
-            selected_parameter=hyperparameter_name,
-        )
-        elite_timed_trials = (
-            [
+        figure.update_layout(height=None)
+        if target == "objective":
+            figure.update_layout(margin_b=margin_bottom)
+        return figure
+
+    @staticmethod
+    def _duration_output(
+        run: AbstractRun, inputs: Dict[str, Any], elite_threshold: Optional[float]
+    ) -> go.Figure:
+        """Build the duration plot using only recorded trials."""
+        hyperparameter_name = inputs["hyperparameter_name"]
+        timed_trials = _timed_trials(run, inputs["objective_id"])
+        elite_timed_trials = None
+        if elite_threshold is not None:
+            objective = run.get_objective(inputs["objective_id"])
+            assert objective is not None
+            meets_threshold = ge if objective.optimize == "upper" else le
+            elite_timed_trials = [
                 row
                 for row in timed_trials
                 if row["configuration"].get(hyperparameter_name) is not None
                 and meets_threshold(row["objective"], elite_threshold)
             ]
-            if mark_elite
-            else None
-        )
         duration_figure = parameter_figure(
             run, timed_trials, hyperparameter_name, show_trend=True, elite_rows=elite_timed_trials
         )
-        cost_figure.update_layout(height=None)
         duration_figure.update_layout(height=None)
+        return duration_figure
+
+    @staticmethod
+    def _coverage_output(run: AbstractRun, hyperparameter_name: str) -> Tuple[go.Figure, List[Any]]:
+        """Build the coverage plot and its accompanying metrics."""
         _, coverage_rows = _prepared_coverage(run)
         coverage_row = next(row for row in coverage_rows if row["name"] == hyperparameter_name)
         discrete = coverage_row["cardinality"] is not None
-        coverage_figure = univariate_preview_figure(coverage_row, show_gap_percentage=True)
+        coverage_figure = univariate_preview_figure(coverage_row, show_gap_percentage=not discrete)
         coverage_metrics = []
-        if not discrete and coverage_row["unique"]:
+        if discrete:
+            cardinality = coverage_row["cardinality"]
+            coverage_metrics = [
+                _metric("Values Observed", f"{coverage_row['unique']} / {cardinality}"),
+                _metric("Unseen Values", coverage_row["unseen_count"]),
+            ]
+            if coverage_row["type"] not in ("categorical", "constant"):
+                largest_gap = coverage_row["largest_missing_run"] / cardinality
+                coverage_metrics.insert(0, _metric("Largest Gap", f"{largest_gap:.2%}"))
+        elif coverage_row["unique"]:
             largest_gap = coverage_row["max_gap"]
             # N distinct observations divide the sampling interval into N + 1 gaps.
             reference_gap = 1 / (coverage_row["unique"] + 1)
@@ -757,11 +1205,4 @@ class OneDimensionalAnalysis(DynamicPlugin):
                 _metric("Equidistant Gap (Ref)", f"{reference_gap:.2%}"),
                 _metric("Gap Ratio", f"{largest_gap / reference_gap:.1f}×"),
             ]
-        return [
-            importance_figure,
-            trials_figure,
-            cost_figure,
-            duration_figure,
-            coverage_figure,
-            coverage_metrics,
-        ]
+        return coverage_figure, coverage_metrics

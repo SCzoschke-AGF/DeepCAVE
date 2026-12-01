@@ -325,7 +325,6 @@ class CostEfficiency(StaticPlugin):
         "and which configurations are compute-efficient."
     )
     icon = "fas fa-balance-scale"
-    help = "plugins/cost_efficiency.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
     configuration_output_ids = ("performance", "elite")

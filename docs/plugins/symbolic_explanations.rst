@@ -17,8 +17,7 @@ the model performance, the Symbolic Explanations plugin additionally allows to o
 formula capturing these effects.
 
 To learn more about Symbolic Explanations, please see the paper
-`Symbolic Explanations for Hyperparameter Optimization
-<https://openreview.net/forum?id=JQwAc91sg_x>`_.
+*Symbolic Explanations for Hyperparameter Optimization*.
 
 .. image:: ../images/plugins/symbolic_explanations.png
 .. image:: ../images/plugins/symbolic_explanations2.png

@@ -240,7 +240,6 @@ class Importances(StaticPlugin):
     processing_version = 3
     name = "Importances"
     icon = "far fa-star"
-    help = "plugins/importances.html"
     activate_run_selection = True
     main_objective_input = "objective_id1"
     input_update_inputs = (
@@ -250,9 +249,17 @@ class Importances(StaticPlugin):
 
     @interactive
     def register_callbacks(self) -> None:
-        """Show method-specific fields immediately when the method or order changes."""
+        """Update the method-specific fields and pair selection summary."""
         super().register_callbacks()
         from deepcave import app
+
+        app.clientside_callback(
+            """function (pairs) {
+                return (pairs || []).length + " selected";
+            }""",
+            Output("importances-pair-count", "children"),
+            Input(self.get_internal_input_id("pending_exact_pairs"), "value"),
+        )
 
         @app.callback(
             [
@@ -301,79 +308,75 @@ class Importances(StaticPlugin):
                 id=register("objective_id2", ["value", "options", "disabled"], type=int),
                 style={"display": "none"},
             ),
-            dbc.Row(
+            dcc.Tabs(
+                id=register("method", "value"),
+                value="local",
+                mobile_breakpoint=0,
+                className="importances-tab-list",
+                parent_className="importances-tabs",
+                content_style={"display": "none"},
+                children=[
+                    dcc.Tab(
+                        label=label,
+                        value=value,
+                        className="importances-tab",
+                        selected_className="importances-tab-selected",
+                    )
+                    for value, label in (
+                        ("local", "Local Parameter Importance"),
+                        ("global", "fANOVA (global)"),
+                        ("ped_anova", "PED-ANOVA (top region)"),
+                    )
+                ],
+            ),
+            html.Div(
                 [
-                    dbc.Col(
+                    html.Span("Settings", className="importances-settings-label"),
+                    html.Div(
                         [
-                            dbc.Label("Method"),
-                            help_button(
-                                "Local Parameter Importance: Quantify importance by changing the "
-                                "neighborhood of a configuration. Uses default and incumbent "
-                                "configuration as reference. \n\n"
-                                "fANOVA: Quantify importance globally. \n\n"
-                                "PED-ANOVA: Quantify which parameters distinguish the selected "
-                                "top-performing region."
-                            ),
-                            dbc.RadioItems(
-                                id=register("method", ["value", "options"]),
-                                className="multi-metrics-segmented",
-                            ),
-                        ],
-                        md=6,
-                    ),
-                    dbc.Col(
-                        [
-                            dbc.Label("Trees"),
-                            help_button(
-                                "The number of trees of the internal random forest to estimate the "
-                                "hyperparameter importance. "
-                                "The more trees are used the more accurate the results. "
-                                "However, also it takes longer to compute."
+                            html.Label(
+                                "Trees",
+                                htmlFor="importances-n_trees-input",
+                                title="More trees improve accuracy and increase processing time.",
                             ),
                             dbc.Input(
                                 id=register("n_trees", ["value", "disabled"], type=optional_int),
                                 type="number",
+                                size="sm",
                             ),
                         ],
                         id="importances-trees-field",
-                        md=6,
+                        className="importances-field",
                     ),
-                ],
-            ),
-            dbc.Row(
-                [
-                    dbc.Col(
+                    html.Div(
                         [
-                            dbc.Label("Target quantile"),
-                            help_button(
-                                "Fraction of best trials analyzed by PED-ANOVA. "
-                                "For example, 0.10 analyzes the top 10%."
+                            html.Label(
+                                "Target quantile",
+                                htmlFor="importances-target_quantile-input",
+                                title="Fraction of best trials analyzed. 0.10 uses the top 10%.",
                             ),
                             dbc.Input(
                                 id=register("target_quantile", ["value", "disabled"], type=float),
                                 type="number",
+                                size="sm",
                                 min=0.01,
                                 max=0.99,
                                 step=0.01,
                             ),
                         ],
-                        md=6,
+                        id="importances-quantile-field",
+                        className="importances-field",
+                        style={"display": "none"},
                     ),
-                ],
-                id="importances-quantile-field",
-                className="mt-3",
-                style={"display": "none"},
-            ),
-            dbc.Row(
-                [
-                    dbc.Col(
+                    html.Div(
                         [
-                            dbc.Label("Interaction order"),
-                            help_button(
-                                "Order 1 calculates main effects only. Order 2 additionally "
-                                "screens all parameter pairs and calculates exact interactions "
-                                "for promising or selected pairs. Exact marginalization can take "
-                                "several minutes per budget."
+                            html.Label(
+                                "Interaction order",
+                                htmlFor="importances-interaction_order-input",
+                                title=(
+                                    "Order 1 calculates main effects. Order 2 also screens pairs "
+                                    "and calculates exact interactions for selected pairs."
+                                ),
                             ),
                             dbc.Select(
                                 id=register(
@@ -381,77 +384,122 @@ class Importances(StaticPlugin):
                                     ["value", "options", "disabled"],
                                     type=int,
                                 ),
+                                size="sm",
                             ),
                         ],
-                        md=6,
-                    ),
-                    dbc.Col(
-                        [
-                            dbc.Label("Interaction hyperparameters"),
-                            help_button(
-                                "Select between two and four hyperparameters. All main effects "
-                                "remain visible; only pairwise interactions are limited to this "
-                                "selection."
-                            ),
-                            dcc.Dropdown(
-                                id=register(
-                                    "interaction_hp_names", ["value", "options", "disabled"]
-                                ),
-                                multi=True,
-                                placeholder="Select 2–4 hyperparameters ...",
-                            ),
-                        ],
-                        id="importances-interaction-hps-field",
+                        id="importances-interactions-field",
+                        className="importances-field",
                         style={"display": "none"},
-                        md=6,
                     ),
-                    dbc.Col(
-                        dbc.Row(
-                            [
-                                dbc.Col(
-                                    [
-                                        dbc.Label("Exact top pairs"),
-                                        help_button(
-                                            "Screen all pairs and refine promising or uncertain "
-                                            "pairs. Calculate the top pairs exactly; set 0 for "
-                                            "screening only."
-                                        ),
-                                        dbc.Input(
-                                            id=register("screen_top_k", "value", type=optional_int),
-                                            type="number",
-                                            min=0,
-                                            step=1,
-                                            value=5,
-                                        ),
-                                    ],
-                                    md=4,
-                                ),
-                                dbc.Col(
-                                    [
-                                        dbc.Label("Additional exact pairs"),
-                                        dcc.Dropdown(
-                                            id=register(
-                                                "pending_exact_pairs",
-                                                ["value", "options"],
-                                                filter=True,
+                    dcc.Dropdown(
+                        id=register("interaction_hp_names", ["value", "options", "disabled"]),
+                        multi=True,
+                        style={"display": "none"},
+                    ),
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    html.Label(
+                                        "Exact top pairs",
+                                        htmlFor="importances-screen_top_k-input",
+                                        title="Set to 0 to screen pairs without automatic refinement.",
+                                    ),
+                                    dbc.Input(
+                                        id=register("screen_top_k", "value", type=optional_int),
+                                        type="number",
+                                        size="sm",
+                                        min=0,
+                                        step=1,
+                                        value=5,
+                                    ),
+                                ],
+                                className="importances-field importances-top-pairs",
+                            ),
+                            html.Div(
+                                [
+                                    dbc.Label(
+                                        "Additional exact pairs",
+                                        id="importances-pair-label",
+                                    ),
+                                    html.Button(
+                                        html.Span("0 selected", id="importances-pair-count"),
+                                        id="importances-pair-trigger",
+                                        type="button",
+                                        className="form-select form-select-sm text-start",
+                                        **{
+                                            "aria-labelledby": (
+                                                "importances-pair-label importances-pair-count"
                                             ),
-                                            multi=True,
-                                            placeholder="Select pairs, then click Process ...",
-                                        ),
-                                    ],
-                                    md=8,
-                                ),
-                            ]
-                        ),
+                                            "aria-haspopup": "dialog",
+                                            "aria-controls": "importances-pair-panel",
+                                        },
+                                    ),
+                                    html.Div(
+                                        [
+                                            html.Label(
+                                                "Search parameter pairs",
+                                                htmlFor="importances-pair-search",
+                                                className="visually-hidden",
+                                            ),
+                                            dbc.Input(
+                                                id="importances-pair-search",
+                                                type="search",
+                                                size="sm",
+                                                placeholder="Search parameter pairs...",
+                                            ),
+                                            dcc.Checklist(
+                                                id=register(
+                                                    "pending_exact_pairs",
+                                                    ["value", "options"],
+                                                    filter=True,
+                                                ),
+                                                options=[],
+                                                value=[],
+                                                className="importances-pair-options",
+                                                labelClassName="importances-pair-option",
+                                            ),
+                                            html.Div(
+                                                "No pairs found",
+                                                className="importances-pair-empty",
+                                            ),
+                                        ],
+                                        id="importances-pair-panel",
+                                        role="dialog",
+                                        **{"aria-labelledby": "importances-pair-label"},
+                                    ),
+                                ],
+                                className="importances-field importances-additional-pairs",
+                            ),
+                        ],
                         id="importances-screening-fields",
                         style={"display": "none"},
-                        className="mt-3",
-                        md=12,
                     ),
                 ],
-                id="importances-interactions-field",
-                className="mt-3",
-                style={"display": "none"},
+                className="importances-toolbar",
+            ),
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            html.Label(
+                                "Plot Top N Feat.",
+                                htmlFor="importances-n_hps-input",
+                            ),
+                            dbc.Input(
+                                id=register("n_hps", "value", filter=True),
+                                type="number",
+                                size="sm",
+                            ),
+                        ],
+                        className="importances-field",
+                    ),
+                    help_button(
+                        "Shows the n most important main or interaction effects, "
+                        "considering all hyperparameters."
+                    ),
+                ],
+                className="importances-plot-controls",
             ),
         ]
 
@@ -476,17 +524,6 @@ class Importances(StaticPlugin):
                 id=register("hyperparameter_names", ["value", "options"]),
                 style={"display": "none"},
             ),
-            html.Div(
-                [
-                    dbc.Label("Plot top N Importances"),
-                    help_button(
-                        "Shows the n most important main or interaction effects, "
-                        "considering all hyperparameters."
-                    ),
-                    dbc.Input(id=register("n_hps", "value"), type="number"),
-                ],
-                className="mb-3",
-            ),
             dbc.Checklist(
                 id=register("budget_ids", ["value", "options"]),
                 style={"display": "none"},
@@ -506,25 +543,15 @@ class Importances(StaticPlugin):
         Dict[str, Dict[str, Any]]
             Content to be filled.
         """
-        method_labels = [
-            "Local Parameter Importance (local)",
-            "fANOVA (global)",
-            "PED-ANOVA (top region)",
-        ]
-        method_values = ["local", "global", "ped_anova"]
-
         return {
             "objective_id1": {"options": [], "value": None},
             "objective_id2": {"options": [], "value": -1, "disabled": False},
-            "method": {
-                "options": get_select_options(method_labels, method_values),
-                "value": "local",
-            },
+            "method": {"value": "local"},
             "n_trees": {"value": 10, "disabled": False},
             "target_quantile": {"value": 0.1, "disabled": True},
             "interaction_order": {
                 "options": get_select_options(
-                    ["1 — Main effects", "2 — Main effects + pairwise interactions"], [1, 2]
+                    ["1 — Main effects", "2 — Main + pairs"], [1, 2]
                 ),
                 "value": 1,
                 "disabled": True,
@@ -724,7 +751,7 @@ class Importances(StaticPlugin):
             },
             "interaction_order": {
                 "options": get_select_options(
-                    ["1 — Main effects", "2 — Main effects + pairwise interactions"], [1, 2]
+                    ["1 — Main effects", "2 — Main + pairs"], [1, 2]
                 ),
                 "value": interaction_order,
                 "disabled": not interactions_available,

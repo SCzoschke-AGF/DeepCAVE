@@ -64,7 +64,6 @@ class PartialDependencies(StaticPlugin):
     id = "pdp"
     name = "Partial Dependencies"
     icon = "fas fa-grip-lines"
-    help = "plugins/partial_dependencies.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
 

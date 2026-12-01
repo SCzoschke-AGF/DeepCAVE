@@ -112,7 +112,11 @@ def elite_summary(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def calculate_importances(
-    run: AbstractRun, rows: Sequence[Dict[str, Any]], n_trees: int = 16, objective_id: int = 0
+    run: AbstractRun,
+    rows: Sequence[Dict[str, Any]],
+    n_trees: int = 16,
+    objective_id: int = 0,
+    targets: Sequence[str] = ("cost", "objective"),
 ) -> Dict[str, Any]:
     """Reuse fANOVA on identical valid trial samples for duration and objective targets.
 
@@ -127,10 +131,7 @@ def calculate_importances(
     names = list(run.configspace.keys())
     result: Dict[str, Any] = {"cost": {}, "objective": {}, "errors": {}}
     if len(rows) < 2 or not names:
-        result["errors"] = {
-            "cost": "Insufficient valid trials.",
-            "objective": "Insufficient valid trials.",
-        }
+        result["errors"] = {target: "Insufficient valid trials." for target in targets}
         return result
 
     serialized = run.configspace.to_serialized_dict()
@@ -148,7 +149,8 @@ def calculate_importances(
     cs = ConfigurationSpace.from_serialized_dict(serialized)
     matrix = np.asarray([Configuration(cs, row["configuration"]).get_array() for row in rows])
 
-    for target, field in (("cost", COST_METRIC["field"]), ("objective", "objective")):
+    for target in targets:
+        field = COST_METRIC["field"] if target == "cost" else "objective"
         values = np.asarray([row[field] for row in rows], dtype=float)
         if np.ptp(values) == 0:
             result["errors"][target] = "Importance is undefined: the target has no variation."
@@ -156,8 +158,10 @@ def calculate_importances(
         objective = run.get_objective(objective_id) if target == "objective" else None
         if (
             objective is None
-            or objective.lower is None or objective.upper is None
-            or not np.isfinite(objective.lower) or not np.isfinite(objective.upper)
+            or objective.lower is None
+            or objective.upper is None
+            or not np.isfinite(objective.lower)
+            or not np.isfinite(objective.upper)
             or objective.upper <= objective.lower
         ):
             objective = Objective(

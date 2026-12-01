@@ -1,0 +1,214 @@
+#importances-title {
+    margin: 0;
+    padding: .5rem .6rem;
+    background: #f4f4f4;
+    font-size: 1.125rem;
+    font-weight: 600;
+}
+
+#importances-input {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    reading-flow: flex-visual;
+    gap: .4rem .65rem;
+    padding: 0 .45rem .5rem !important;
+    border-bottom: .65rem solid #f4f4f4;
+}
+
+.importances-tabs {
+    flex: 0 0 calc(100% + .9rem);
+    margin-inline: -.45rem;
+    padding-inline: .6rem;
+    border-bottom: .5rem solid #f4f4f4;
+}
+
+.importances-tab-list {
+    flex-wrap: wrap;
+    gap: 0 1.25rem;
+}
+
+#importances-input .importances-tab {
+    width: auto;
+    padding: .5rem .25rem .4rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: #343a40;
+    font-size: .75rem;
+}
+
+#importances-input .importances-tab:hover,
+#importances-input .importances-tab-selected {
+    color: #5743e6;
+}
+
+#importances-input .importances-tab-selected {
+    border-bottom-color: #5743e6;
+    font-weight: 600;
+}
+
+.importances-toolbar,
+#importances-screening-fields {
+    display: contents;
+}
+
+.importances-settings-label {
+    margin-inline-start: .45rem;
+    font-size: .625rem;
+}
+
+.importances-field {
+    display: flex;
+    align-items: stretch;
+    width: max-content;
+    max-width: 100%;
+}
+
+.importances-field > label,
+.importances-field > .form-control,
+.importances-field > .form-select {
+    min-height: 1.5rem;
+    padding: .2rem .4rem;
+    font-size: .625rem;
+    line-height: 1rem;
+    border: 1px solid #dedede;
+}
+
+.importances-field > label {
+    margin: 0;
+    background: #eee;
+    border-radius: .2rem 0 0 .2rem;
+    white-space: nowrap;
+}
+
+.importances-field > .form-control,
+.importances-field > .form-select {
+    min-width: 0;
+    width: auto;
+    flex: 1;
+    border-inline-start: 0;
+    border-radius: 0 .2rem .2rem 0;
+}
+
+.importances-field > .form-control {
+    flex: 1 0 auto;
+    width: 4rem;
+}
+
+#importances-n_trees-input,
+#importances-screen_top_k-input {
+    flex-grow: 0;
+    /* Four digits plus the spinner, horizontal padding and right border. */
+    width: calc(4ch + 1.8rem + 1px);
+}
+
+.importances-field > .form-select {
+    padding-inline-end: 1.45rem;
+    background-position: right .4rem center;
+    background-size: .65rem;
+    text-overflow: ellipsis;
+}
+
+.importances-plot-controls {
+    display: flex;
+    align-items: center;
+    order: 1;
+    margin-inline-start: auto;
+    font-size: .7rem;
+}
+
+.importances-plot-controls .importances-field {
+    min-width: min(9.25rem, 100%);
+}
+
+#importances-filter {
+    display: none;
+}
+
+.importances-additional-pairs {
+    min-width: min(11.5rem, 100%);
+}
+
+#importances-pair-trigger {
+    white-space: nowrap;
+}
+
+#importances-pair-panel {
+    display: none;
+    position: fixed;
+    inset: auto;
+    box-sizing: border-box;
+    width: min(480px, calc(100vw - 24px));
+    margin: 0;
+    padding: .5rem;
+    border: 1px solid #d6d6d6;
+    border-radius: .5rem;
+    background: #fff;
+    box-shadow: 0 .4rem 1.25rem rgb(0 0 0 / 15%);
+}
+
+#importances-pair-panel:popover-open {
+    display: block;
+}
+
+.importances-pair-options {
+    max-height: min(240px, 40vh);
+    overflow: auto;
+    margin-top: .25rem;
+}
+
+/* Dash's checklist sets display inline on each option label. */
+#importances-pair-panel .importances-pair-option {
+    display: flex !important;
+    align-items: center;
+    gap: .5rem;
+    min-width: max-content;
+    height: 30px;
+    margin: 0;
+    padding: 0 .4rem;
+    color: #242424;
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+#importances-pair-panel .importances-pair-option[hidden] {
+    display: none !important;
+}
+
+.importances-pair-option:hover {
+    background: #f3f1ff;
+}
+
+.importances-pair-empty {
+    padding: .4rem;
+    color: #606060;
+    font-size: 13px;
+}
+
+#importances-input > div:has(> #importances-update-button) {
+    margin-top: 0 !important;
+}
+
+#importances-update-button {
+    min-height: 1.5rem;
+    padding: .2rem .55rem;
+    border-color: #623ed8;
+    border-radius: .15rem;
+    background: #623ed8;
+    font-size: .625rem;
+    font-weight: 600;
+    line-height: 1rem;
+}
+
+#importances-update-button:hover {
+    border-color: #4533c8;
+    background: #4533c8;
+}
+
+#importances-update-button::before {
+    content: "\f144";
+    margin-right: .4rem;
+    font: 400 .8em "Font Awesome 5 Free";
+}

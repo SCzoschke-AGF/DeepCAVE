@@ -106,7 +106,7 @@ To do this, simply add `activate_run_selection` to your class variables and set 
 Adjustment 2: Icon
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-You can choose your own icon from the `Font Awesome <https://fontawesome.com/start>`_ library.
+You can choose your own icon from the Font Awesome library.
 Please note that at this moment icons from the newer versions may not be available.
 
     .. code-block:: python

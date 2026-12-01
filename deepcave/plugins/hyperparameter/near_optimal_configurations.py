@@ -1851,7 +1851,6 @@ class NearOptimalConfigurations(StaticPlugin):
     name = "Rashomon Set Analysis"
     description = "Rashomon Set Analysis"
     icon = "fas fa-layer-group"
-    help = "plugins/near_optimal_configurations.html"
     button_caption = "Run analysis"
     activate_run_selection = True
     main_objective_input = "objective_id"

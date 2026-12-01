@@ -62,7 +62,6 @@ class ConfigurationCube(DynamicPlugin):
     icon = "fas fa-cube"
     activate_run_selection = True
     main_objective_input = "objective_id"
-    help = "plugins/configuration_cube.html"
 
     @staticmethod
     def get_input_layout(register: Callable) -> List[dbc.Row]:

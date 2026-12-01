@@ -178,15 +178,12 @@ def performance_panel() -> Any:
             html.Div(
                 [
                     html.H5("KDE score (Log Density Ratio) distribution"),
-                    dcc.Loading(
-                        dcc.Graph(
-                            id=_id("performance-chart"),
-                            figure=performance_figure(None),
-                            config={"displayModeBar": False},
-                            responsive=True,
-                            style={"height": "165px"},
-                        ),
-                        color="#9470d5",
+                    dcc.Graph(
+                        id=_id("performance-chart"),
+                        figure=performance_figure(None),
+                        config={"displayModeBar": False},
+                        responsive=True,
+                        style={"height": "165px"},
                     ),
                     html.Div(
                         [

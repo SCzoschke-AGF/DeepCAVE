@@ -382,8 +382,7 @@ is a potential concern rather than proof of a sampling problem. Discrete axes
 with more values than bins are grouped.
 Pairwise MMD compares the empirical joint distribution against legal reference
 configurations conditioned on both parameters being active. It uses the biased
-empirical estimator from `Gretton et al. (2012)
-<https://jmlr.org/papers/v13/gretton12a.html>`_, with a product of Gaussian kernels
+empirical estimator from Gretton et al. (2012), with a product of Gaussian kernels
 for ordered parameters (fixed scale 0.2) and equality kernels for categories.
 Continuous coordinates follow the sampling CDF; discrete ordered coordinates use
 the valid support ranks scaled to [0, 1]. Category ordering has no effect.

@@ -143,7 +143,6 @@ class SelectCandidates(Plugin):
     id = "select_candidates"
     name = "Select Candidates"
     icon = "fas fa-check-square"
-    help = "plugins/select_candidates.html"
     activate_run_selection = True
 
     @staticmethod

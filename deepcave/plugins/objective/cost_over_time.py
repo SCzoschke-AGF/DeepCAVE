@@ -105,7 +105,6 @@ class CostOverTime(DynamicPlugin):
     main_objective_input = "objective_id"
     name = "Multi-Run Comparison"
     icon = "fas fa-chart-line"
-    help = "plugins/cost_over_time.html"
     allow_additional_runs = True
     output_view_inputs = (("comparison_state", STATE_ID, "data"),)
 

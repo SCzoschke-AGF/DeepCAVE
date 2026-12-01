@@ -52,7 +52,6 @@ class FootPrint(StaticPlugin):
     id = "footprint"
     name = "Configuration Footprint"
     icon = "fas fa-shoe-prints"
-    help = "plugins/configuration_footprint.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
 

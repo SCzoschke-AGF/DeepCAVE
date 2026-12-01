@@ -13,7 +13,7 @@ A system-wide ``redis-server`` installation is also supported. See :doc:`redis` 
 
 The following commands install DeepCAVE. We recommend using anaconda, as this way `swig` can be
 installed directly. If you use a different environment, make sure that
-`swig <https://www.swig.org/index.html>`_ is installed.
+SWIG is installed.
 
 .. code:: bash
 
@@ -36,11 +36,10 @@ To try the examples for recording your results in DeepCAVE format, run this afte
 
     pip install deepcave[examples]
 
-If you want to contribute to DeepCAVE, you can clone it from GitHub and install the dev package:
+To contribute to DeepCAVE, install the dev package from a local checkout.
 
 .. code:: bash
 
-    git clone https://github.com/automl/DeepCAVE.git
     conda create -n DeepCAVE python=3.9
     conda activate DeepCAVE
     conda install -c anaconda swig

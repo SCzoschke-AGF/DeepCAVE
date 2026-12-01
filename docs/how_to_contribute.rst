@@ -3,14 +3,14 @@ How to Contribute
 ==================
 We would appreciate your help in making this project better.
 Whether it's a bug report, new feature, correction, or additional documentation, we greatly value feedback and contributions from our community.
-If you think you have found a bug, or have a new feature idea, please check for `github issues <github_issues_>`_ and create a new issue if needed.
+If you think you have found a bug, or have a new feature idea, please check for existing GitHub issues and create a new issue if needed.
 If you'd like to work on a bug or new feature idea, or have a correction or addition to the documentation, please open a new issue and setup a development workflow to work on the issue and submit a pull request.
 
 .. _contribute_fork_project:
 
 Setup Development Workflow
 ---------------------------
-The development workflow is based on the "fork-and-pull" Git workflow. A full description of the workflow can be found `here <fork_and_pull_>`_. To contribute to the project, follow these steps:
+The steps below follow the "fork-and-pull" Git workflow.
 
 1. Fork the project.
 2. Install the project in development mode as described in the :ref:`installation` section.
@@ -71,7 +71,3 @@ Before submitting a pull request, please make sure of the following:
 - Make sure to select the correct source and destination repositories and according branches, usually your fork to the main repository's `development` branch.
 - Add the change to the CHANGELOG.md file.
 - The pull request should include a description of the change and the reason for the change.
-
-
-.. _github_issues: https://github.com/automl/DeepCAVE/issues
-.. _fork_and_pull: https://reflectoring.io/github-fork-and-pull/

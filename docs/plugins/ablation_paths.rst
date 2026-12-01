@@ -13,8 +13,7 @@ This plugin is capable of answering following questions:
 * Are there specific hyperparameters that are consistently crucial for performance improvements, regardless of the budget?
 
 To learn more about Ablation Paths, please see the paper
-`Efficient Parameter Importance Analysis via Ablation with Surrogates
-<https://ml.informatik.uni-freiburg.de/wp-content/uploads/papers/17-AAAI-Surrogate-Ablation.pdf>`_.
+*Efficient Parameter Importance Analysis via Ablation with Surrogates*.
 
 .. image:: ../images/plugins/ablation_paths.png
 .. image:: ../images/plugins/ablation_paths2.png
@@ -29,8 +28,7 @@ contribution of each hyperparameter to the performance for different weightings,
 default performance. Note that the y-axis displays the sum of the scalarized normalized performance.
 The weightings are calculated based on the points on the pareto-front, which is the set of
 non-dominated solutions. For more detail on this, please see the paper
-`Hyperparameter Importance Analysis for Multi-Objective AutoML
-<https://arxiv.org/abs/2405.07640>`_.
+*Hyperparameter Importance Analysis for Multi-Objective AutoML*.
 
 .. image:: ../images/plugins/ablation_paths_mo.png
 

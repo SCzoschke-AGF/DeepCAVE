@@ -26,7 +26,7 @@ budget, we gain insights into the expected objective values around these points 
 information about other points in the configuration space.
 
 To visualize a high-dimensional configuration space in 2D, we use a **dimensionality reduction** algorithm,
-here `MDS <https://en.wikipedia.org/wiki/Multidimensional_scaling>`_. MDS aims to
+here multidimensional scaling (MDS). MDS aims to
 preserve distances as accurately as possible when mapping from a high-dimensional space to a
 lower-dimensional one. While not perfect, this technique provides valuable insights.
 

@@ -68,7 +68,6 @@ class SymbolicExplanations(StaticPlugin):
     id = "symbolic_explanations"
     name = "Symbolic Explanations"
     icon = "fas fa-subscript"
-    help = "plugins/symbolic_explanations.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
 

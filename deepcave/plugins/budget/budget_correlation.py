@@ -56,7 +56,6 @@ class BudgetCorrelation(DynamicPlugin):
     id = "budget_correlation"
     name = "Budget Correlation"
     icon = "fas fa-coins"
-    help = "plugins/budget_correlation.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
 

@@ -1034,6 +1034,26 @@ table.table.exclude-head tbody {
     aspect-ratio: 1.5;
 }
 
+.one-dimensional-trials-card {
+    container-type: inline-size;
+}
+
+.one-dimensional-variance-control {
+    position: absolute;
+    right: 0;
+    /* Match the center of the Plotly legend in graph coordinates. */
+    bottom: 6%;
+    transform: translateY(50%);
+}
+
+@container (max-width: 34rem) {
+    .one-dimensional-variance-control {
+        position: static;
+        padding-bottom: 0.5rem;
+        transform: none;
+    }
+}
+
 @media (max-width: 600px) {
     .one-dimensional-primary-graph {
         aspect-ratio: 1;

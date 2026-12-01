@@ -85,6 +85,44 @@ def test_initial_inputs_are_safe_for_dependency_loading() -> None:
     assert updated["hyperparameter_names"]["value"] == list("abcde")
 
 
+def test_method_tabs_use_the_processing_input_values() -> None:
+    plugin = Importances()
+    method_id = plugin.get_internal_input_id("method")
+    tabs = next(
+        component
+        for component in plugin.get_input_layout(plugin.register_input)
+        if getattr(component, "id", None) == method_id
+    )
+
+    assert tabs.value == plugin.load_inputs()["method"]["value"] == "local"
+    assert [(tab.label, tab.value) for tab in tabs.children] == [
+        ("Local Parameter Importance", "local"),
+        ("fANOVA (global)", "global"),
+        ("PED-ANOVA (top region)", "ped_anova"),
+    ]
+    assert [attribute for name, attribute, _, _ in plugin.inputs if name == "method"] == ["value"]
+
+
+def test_plot_top_n_is_a_plot_filter_in_the_header() -> None:
+    plugin = Importances()
+    plot_controls = next(
+        component
+        for component in plugin.get_input_layout(plugin.register_input)
+        if "importances-plot-controls" in getattr(component, "className", "").split()
+    )
+    top_n_id = plugin.get_internal_input_id("n_hps")
+
+    assert plot_controls.children[0].children[0].children == "Plot Top N Feat."
+    assert any(
+        getattr(control, "id", None) == top_n_id
+        for field in plot_controls.children
+        for control in getattr(field, "children", [])
+    )
+    assert [entry for entry in plugin.inputs if entry[0] == "n_hps"] == [
+        ("n_hps", "value", True, None)
+    ]
+
+
 def test_interaction_dependency_inputs_and_selection_limit() -> None:
     plugin = Importances()
     run = _dependency_run()
@@ -98,7 +136,7 @@ def test_interaction_dependency_inputs_and_selection_limit() -> None:
     assert updated["interaction_order"] == {
         "options": [
             {"label": "1 — Main effects", "value": 1},
-            {"label": "2 — Main effects + pairwise interactions", "value": 2},
+            {"label": "2 — Main + pairs", "value": 2},
         ],
         "value": 2,
         "disabled": False,

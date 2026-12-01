@@ -43,7 +43,6 @@ class RunOverview(CostOverTime):
     activate_run_selection = True
     allow_additional_runs = False
     output_view_inputs = ()
-    help = "plugins/run_overview.html"
 
     @staticmethod
     def check_run_compatibility(run: AbstractRun) -> bool:

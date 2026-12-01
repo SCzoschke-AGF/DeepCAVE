@@ -37,7 +37,7 @@ from dash.dependencies import Input, Output, State
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
-from deepcave import DOC_ROOT, interactive
+from deepcave import interactive
 from deepcave.layouts import Layout
 from deepcave.runs import AbstractRun, check_equality
 from deepcave.runs.group import Group, NotMergeableError
@@ -93,8 +93,6 @@ class Plugin(Layout, ABC):
         A list of the abstract runs.
     groups : List[Group]
         A list of the groups.
-    help : str
-        The path to the documentation.
     name : str
         The name of the plugin.
         It is shown in the navigation and title.
@@ -106,7 +104,6 @@ class Plugin(Layout, ABC):
     name: str
     description: Optional[str] = None
     icon: str = "far fa-file"
-    help: Optional[str] = None
     button_caption: str = "Process"
     processing_version: int = 0
     activate_run_selection: bool = False
@@ -450,20 +447,6 @@ class Plugin(Layout, ABC):
                     None if event_updates and ctx.triggered_id == component_id else no_update
                     for _, component_id, _ in self.input_update_inputs
                 ]
-
-        # Register modal for help here
-        @app.callback(  # type: ignore
-            [
-                Output(self.get_internal_id("help"), "is_open"),
-            ],
-            Input(self.get_internal_id("show_help"), "n_clicks"),
-            State(self.get_internal_id("help"), "is_open"),
-        )
-        def toggle_help_modal(n: Optional[int], is_open: bool) -> bool:
-            """Toggle the help modal."""
-            if n:
-                return not is_open
-            return is_open
 
         # Register callback to click on configurations
         for id, attribute in self.outputs:
@@ -863,8 +846,6 @@ class Plugin(Layout, ABC):
         ------
         NotMergeableError
             If runs are not compatible.
-        FileNotFoundError
-            If the help file can not be found.
         """
         from deepcave import notification, run_handler
 
@@ -872,29 +853,7 @@ class Plugin(Layout, ABC):
         self.previous_inputs = {}
         self.raw_outputs = None
 
-        components = []
-
-        if self.help is not None:
-            doc_path = DOC_ROOT + self.help
-            components += [
-                html.H1(
-                    [
-                        html.Span(self.name),
-                        dbc.Button(
-                            [html.I(className="far fa-question-circle")],
-                            id=self.get_internal_id("show_help"),
-                            href=doc_path,
-                            target="_blank",
-                            style={"float": "right"},
-                            color="primary",
-                            outline=True,
-                            n_clicks=0,
-                        ),
-                    ]
-                ),
-            ]
-        else:
-            components += [html.H1(self.name)]
+        components = [html.H1(self.name, id=self.get_internal_id("title"))]
 
         if self.main_objective_input is not None:
             components.append(

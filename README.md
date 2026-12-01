@@ -53,17 +53,15 @@ To try the examples for recording your results in DeepCAVE format, run this afte
 pip install deepcave[examples]
 ```
 
-If you want to contribute to DeepCAVE, use the following steps instead:
+To contribute to DeepCAVE, run these commands from a local checkout:
 ```bash
-git clone https://github.com/automl/DeepCAVE.git
-cd DeepCAVE
 conda create -n DeepCAVE python=3.9
 conda activate DeepCAVE
 conda install -c anaconda swig
 make install-dev
 ```
 
-Please visit the [documentation](https://automl.github.io/DeepCAVE/main/installation.html) to get
+Please visit the [installation guide](docs/installation.rst) to get
 further help (e.g. if you cannot install redis server or if you are on MacOS).
 
 
@@ -80,7 +78,7 @@ for mounted data, port settings, and remote access precautions.
 
 If you specify `--open` your webbrowser automatically opens at `http://127.0.0.1:8050/`.
 You can find more arguments and information (like using custom configurations) in the
-[documentation](https://automl.github.io/DeepCAVE/main/getting_started.html).
+[getting started guide](docs/getting_started.rst).
 
 ### Importing an Optuna SQLite study
 
@@ -99,8 +97,8 @@ state. Automatic refresh is intentionally not part of this first version.
 
 DeepCAVE comes with some pre-evaluated runs to get a feeling for what DeepCAVE can do.
 
-If you cloned the repository from GitHub via `git clone https://github.com/automl/DeepCAVE.git`,
-you can try out some examples by exploring the `logs` directory inside the DeepCAVE dashboard.
+With a local checkout, you can try out some examples by exploring the `logs` directory
+inside the DeepCAVE dashboard.
 For example, if you navigate to `logs/DeepCAVE/mnist_pytorch`, you can view its runs if you hit
 the `+` button left to them.
 
@@ -151,13 +149,12 @@ the `+` button left to them.
 
 ## Citation
 
-If you use DeepCAVE in one of your research projects, please cite our [ReALML@ICML'22 workshop paper](https://arxiv.org/abs/2206.03493):
+If you use DeepCAVE in one of your research projects, please cite our ReALML@ICML'22 workshop paper.
 ```
 @misc{sass-realml2022,
     title = {DeepCAVE: An Interactive Analysis Tool for Automated Machine Learning},
     author = {Sass, René and Bergman, Eddie and Biedenkapp, André and Hutter, Frank and Lindauer, Marius},
     doi = {10.48550/ARXIV.2206.03493},
-    url = {https://arxiv.org/abs/2206.03493},
     publisher = {arXiv},
     year = {2022},
     copyright = {arXiv.org perpetual, non-exclusive license}

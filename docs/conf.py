@@ -8,8 +8,8 @@ options = {
     "version": version,
     "name": name,
     "html_theme_options": {
-        "github_url": "https://github.com/automl/DeepCAVE",
-        "twitter_url": "https://twitter.com/automl_org?lang=de",
+        "github_url": "",
+        "footer_items": "templates/copyright.html",
     },
     "sphinx_gallery_conf": {
         "examples_dirs": "../examples",

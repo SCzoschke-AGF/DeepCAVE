@@ -495,7 +495,6 @@ class MultiMetricsComparison(DynamicPlugin):
     id = "multi_metrics_comparison"
     name = "Multi-Metrics Comparison"
     icon = "fas fa-project-diagram"
-    help = "plugins/multi_metrics_comparison.html"
     activate_run_selection = True
 
     @staticmethod

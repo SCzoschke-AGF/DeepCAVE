@@ -2341,7 +2341,6 @@ class HPOPlanning(DynamicPlugin):
     id = "hpo_planning"
     name = "HPO Planner"
     icon = "fas fa-drafting-compass"
-    help = "plugins/hpo_planning.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
     main_objective_input_type = None

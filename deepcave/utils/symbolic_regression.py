@@ -77,8 +77,8 @@ def convert_symb(
     """
     Convert a fitted symbolic regression to a simplified and rounded mathematical expression.
 
-    Warning: eval is used in this function, thus it should not be used on unsanitized input (see
-    https://docs.sympy.org/latest/modules/core.html?highlight=eval#module-sympy.core.sympify).
+    Warning: eval is used in this function, thus it should not be used on unsanitized input.
+    See the SymPy documentation for ``sympy.sympify``.
 
     Parameters
     ----------

@@ -38,7 +38,7 @@ population MMD. These checks establish joint sensitivity in controlled examples,
 not finite-sample power in arbitrary dimension.
 
 The MMD estimator and its interpretation as a distance between distribution
-embeddings follow [Gretton et al., A Kernel Two-Sample Test, JMLR 2012](https://www.jmlr.org/papers/volume13/gretton12a/gretton12a.pdf).
+embeddings follow Gretton et al., *A Kernel Two-Sample Test*, JMLR 2012.
 Section 7.4 discusses dependence through joint distribution embeddings. The
 mixed inactive-state construction and the conclusions below are specific to this
 repository and its experiments.

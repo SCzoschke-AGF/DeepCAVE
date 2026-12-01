@@ -97,7 +97,7 @@ CACHE_SCHEMA_VERSION = 2
 TRIAL_COLOR_MODE_ID = "two_dimensional_analysis-trial_color_mode-input"
 INTERACTION_GRAPH_ID = "two-dimensional-interaction-importance"
 COVERAGE_PANEL_ID = "two-dimensional-pair-coverage"
-PERFORMANCE_FIGURE_ID = "two-dimensional-pair-performance"
+INTERACTION_SELECTION_ID = "two-dimensional-interaction-selection"
 PAIR_VIEW_ID = "two-dimensional-pair-view"
 PAIR_VIEW_GRAPH_ID = "two-dimensional-pair-view-graph"
 COST_PREFIX = "cost-"
@@ -996,7 +996,6 @@ class TwoDimensionalAnalysis(DynamicPlugin):
     id = "two_dimensional_analysis"
     name = "2-D Analyses"
     icon = "fas fa-th"
-    help = "plugins/two_dimensional_analysis.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
     output_view_inputs = (("trial_color_mode", TRIAL_COLOR_MODE_ID, "value"),)
@@ -1047,6 +1046,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                             dbc.Input(
                                 id=bin_id,
                                 type="number",
+                                debounce=True,
                                 min=MIN_BINS,
                                 max=MAX_BINS,
                                 step=1,
@@ -1127,21 +1127,56 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             return graph, f" · {description}"
 
         @app.callback(  # type: ignore
-            Output(PERFORMANCE_FIGURE_ID, "data"),
-            [*pair_inputs, bin_input, objective_input],
+            [Output(PAIR_VIEW_GRAPH_ID, "figure"), Output(f"{PAIR_VIEW_ID}-title", "children")],
+            [
+                *pair_inputs,
+                bin_input,
+                objective_input,
+                Input(self.get_internal_input_id("elite_proportion"), "value"),
+                Input(PAIR_VIEW_ID, "value"),
+            ],
         )
-        def render_pair_performance(
-            run_id: str, x: str, y: str, n_bins: Any, objective_id: Any
-        ) -> Any:
+        def render_pair_view(
+            run_id: str, x: str, y: str, n_bins: Any, objective_id: Any, elite: Any, view: str
+        ) -> Tuple[Any, str]:
+            title = {
+                "elite": "Elite enrichment (1x = Baseline)",
+                "median": "Empirical objective median contour",
+            }.get(view, BEST_TRIAL_TITLE)
             if not run_id or not x or not y or x == y or objective_id is None:
-                return None
+                return {}, title
             if n_bins is None or not MIN_BINS <= n_bins <= MAX_BINS:
-                return None
+                return {}, title
             run = run_handler.get_run(run_id)
             if x not in run.configspace or y not in run.configspace:
-                return None
-            figure, _ = _pair_coverage(run, x, y, int(n_bins), objective_id)
-            return figure
+                return {}, title
+            if view not in ("elite", "median"):
+                figure, _ = _pair_coverage(run, x, y, int(n_bins), objective_id)
+                return figure, title
+            if not 0.01 <= (elite or 0) <= 0.99:
+                return {}, title
+            objective = run.get_objective(objective_id)
+            if objective is None:
+                return {}, title
+            inputs = {
+                "objective_id": objective_id,
+                "hyperparameter_name_1": x,
+                "hyperparameter_name_2": y,
+                "elite_proportion": elite,
+                BIN_COUNT_INPUT: n_bins,
+            }
+            outputs = self._pair_analysis_data(run, inputs, objective_id, objective.optimize)
+            if not outputs:
+                return {}, title
+            figure = self._pair_analysis_figure(
+                run,
+                inputs,
+                outputs,
+                objective_display_name(objective.name),
+                objective.optimize,
+                view,
+            )
+            return figure, title
 
         @app.callback(  # type: ignore
             [
@@ -1194,57 +1229,63 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             outputs = self._pair_analysis_data(run, inputs, time_id, "lower")
             if not outputs:
                 return _interaction_placeholder(no_durations), title
-            scatter, enrichment, median = self._pair_analysis_figures(
-                run, inputs, outputs, DURATION_LABEL, "lower", right_colorbar=True
+            panel = view if view in ("elite", "median") else "trials"
+            figure = self._pair_analysis_figure(
+                run, inputs, outputs, DURATION_LABEL, "lower", panel, right_colorbar=True
             )
-            return {"elite": enrichment, "median": median}.get(view, scatter), title
+            return figure, title
 
+        # Give the empirical views time to respond before starting CPU-heavy fANOVA screening.
         app.clientside_callback(  # type: ignore
-            f"""function(view, median, elite, performance) {{
-                if (view === "elite") {{
-                    return [elite || {{}}, "Elite enrichment (1x = Baseline)"];
-                }}
-                if (view === "median") {{
-                    return [median || {{}}, "Empirical objective median contour"];
-                }}
-                return [performance || {{}}, "{BEST_TRIAL_TITLE}"];
-            }}""",
-            [Output(PAIR_VIEW_GRAPH_ID, "figure"), Output(f"{PAIR_VIEW_ID}-title", "children")],
+            """function(_trials, _cells, _coverage, _cost, runId, x, y, objectiveId, previous) {
+                if (runId == null || x == null || y == null || x === y || objectiveId == null) {
+                    return window.dash_clientside.no_update;
+                }
+                const selection = [runId, x, y, objectiveId];
+                return JSON.stringify(selection) === JSON.stringify(previous)
+                    ? window.dash_clientside.no_update
+                    : selection;
+            }""",
+            Output(INTERACTION_SELECTION_ID, "data"),
             [
-                Input(PAIR_VIEW_ID, "value"),
-                Input(self.get_internal_output_id("objective_graph"), "data"),
-                Input(self.get_internal_output_id("elite_rate_graph"), "data"),
-                Input(PERFORMANCE_FIGURE_ID, "data"),
+                Input(self.get_internal_output_id("trials_graph"), "figure"),
+                Input(PAIR_VIEW_GRAPH_ID, "figure"),
+                Input(COVERAGE_PANEL_ID, "children"),
+                Input(COST_GRAPH_ID, "figure"),
+            ],
+            [
+                *(State(item.component_id, item.component_property) for item in pair_inputs),
+                State(objective_input.component_id, objective_input.component_property),
+                State(INTERACTION_SELECTION_ID, "data"),
             ],
         )
 
         @app.callback(  # type: ignore
             Output(INTERACTION_GRAPH_ID, "figure"),
-            [*pair_inputs, objective_input],
+            Input(INTERACTION_SELECTION_ID, "data"),
             State(INTERACTION_GRAPH_ID, "figure"),
         )
         def calculate_interactions(
-            run_id: str,
-            first: str,
-            second: str,
-            objective_id: Any,
+            selection: Optional[List[Any]],
             current_figure: Any,
         ) -> Any:
+            if selection is None:
+                raise PreventUpdate
+            run_id, first, second, objective_id = selection
             return render_interactions(run_id, objective_id, first, second, current_figure)
 
         cost_graph_id = f"{COST_PREFIX}{INTERACTION_GRAPH_ID}"
 
         @app.callback(  # type: ignore
             Output(cost_graph_id, "figure"),
-            pair_inputs,
+            Input(INTERACTION_SELECTION_ID, "data"),
             State(cost_graph_id, "figure"),
         )
-        def calculate_cost_interactions(
-            run_id: str, first: str, second: str, current_figure: Any
-        ) -> Any:
-            return render_interactions(
-                run_id, None, first, second, current_figure, duration=True
-            )
+        def calculate_cost_interactions(selection: Optional[List[Any]], current_figure: Any) -> Any:
+            if selection is None:
+                raise PreventUpdate
+            run_id, first, second, _ = selection
+            return render_interactions(run_id, None, first, second, current_figure, duration=True)
 
         def render_interactions(
             run_id: str,
@@ -1298,6 +1339,34 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             [State(bin_id, "value"), State(bin_id, "min"), State(bin_id, "max")],
             prevent_initial_call=True,
         )
+
+    def _register_output_callbacks(self) -> None:
+        """Render the observed trials through the shared processing cache."""
+
+        def render_trials(
+            inputs: Dict[str, Any],
+            raw_outputs: Dict[str, Any],
+            runs: List[AbstractRun],
+            view_inputs: Dict[str, Any],
+        ) -> go.Figure:
+            run = runs[0]
+            cleaned = {**self._clean_inputs(inputs), **view_inputs}
+            outputs = raw_outputs[run.id]
+            if config.SAVE_IMAGES:
+                return self.load_outputs(run, cleaned, outputs)[0]
+            objective = run.get_objective(cleaned["objective_id"])
+            if objective is None:
+                raise PreventUpdate
+            return self._pair_analysis_figure(
+                run,
+                cleaned,
+                outputs,
+                objective_display_name(objective.name),
+                objective.optimize,
+                "trials",
+            )
+
+        self._register_cached_output_callback(("trials_graph",), render=render_trials)
 
     def load_input_updates(self, events: Dict[str, Any]) -> Dict[str, Any]:
         """Apply heatmap pair selection."""
@@ -1461,8 +1530,6 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             TRIALS_PANEL_HEIGHT,
             config.FIGURE_DOWNLOAD_SCALE,
         )
-        elite_rate_source = dcc.Store(id=register("elite_rate_graph", "data"))
-        objective_source = dcc.Store(id=register("objective_graph", "data"))
 
         def view_buttons(control_id: str, modes: Dict[str, str], default: str, **kwargs) -> Component:
             return dbc.RadioItems(
@@ -1515,7 +1582,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             return html.Div(
                 [
                     html.Div(header, className="two-dimensional-card-header"),
-                    dcc.Loading(graph) if interactions else graph,
+                    graph,
                 ],
                 className="analysis-card" + (" two-dimensional-trials-card" if trials else ""),
             )
@@ -1527,7 +1594,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             graph.figure = _interaction_placeholder("Select a study to screen feature pairs.")
             return card("fANOVA · Feature interactions", graph, interactions=True)
 
-        def pair_card(elite_source: Component, median_source: Component) -> Component:
+        def pair_card() -> Component:
             return html.Div(
                 [
                     html.Div(
@@ -1554,9 +1621,6 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                     analysis_graph(
                         PAIR_VIEW_GRAPH_ID, PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE
                     ),
-                    elite_source,
-                    median_source,
-                    dcc.Store(id=PERFORMANCE_FIGURE_ID),
                 ],
                 className="analysis-card two-dimensional-pair-view",
             )
@@ -1598,7 +1662,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                 [
                     interaction_card(),
                     card("Observed trials", trials_graph, trials=True),
-                    pair_card(elite_rate_source, objective_source),
+                    pair_card(),
                     html.Div(
                         [
                             html.Div(
@@ -1634,6 +1698,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                 ],
                 className="mt-3",
             ),
+            dcc.Store(id=INTERACTION_SELECTION_ID),
         ]
 
     @staticmethod
@@ -1647,79 +1712,77 @@ class TwoDimensionalAnalysis(DynamicPlugin):
         if objective is None:
             raise PreventUpdate
 
-        figures = TwoDimensionalAnalysis._pair_analysis_figures(
-            run, inputs, outputs, objective_display_name(objective.name), objective.optimize
-        )
+        label = objective_display_name(objective.name)
+        figures = [
+            TwoDimensionalAnalysis._pair_analysis_figure(
+                run, inputs, outputs, label, objective.optimize, panel
+            )
+            for panel in ("trials", "elite", "median")
+        ]
         for figure, name in zip(figures, ("trials", "elite_enrichment", "objective")):
             save_image(figure, f"two_dimensional_{name}.pdf")
         return figures
 
     @staticmethod
-    def _pair_analysis_figures(
+    def _pair_analysis_figure(
         run: AbstractRun,
         inputs: Dict[str, Any],
         outputs: Dict[str, Any],
         label: str,
         optimize: str,
+        panel: str,
         *,
         right_colorbar: bool = False,
-    ) -> List[go.Figure]:
-        """Render the scatter, enrichment and median for either analysis target."""
+    ) -> go.Figure:
+        """Render the selected empirical view for either analysis target."""
         hyperparameter_name_1 = inputs["hyperparameter_name_1"]
         hyperparameter_name_2 = inputs["hyperparameter_name_2"]
         hyperparameter_1 = run.configspace[hyperparameter_name_1]
         hyperparameter_2 = run.configspace[hyperparameter_name_2]
-        trials = pd.DataFrame(outputs["trials"]).sort_values("rank_quantile")
-        cells = pd.DataFrame(outputs["cells"])
-        x_labels = [axis["label"] for axis in outputs["axis_1"]]
-        y_labels = [axis["label"] for axis in outputs["axis_2"]]
-
-        trials_figure = _observed_trials_figure(
-            trials,
-            hyperparameter_1,
-            hyperparameter_2,
-            hyperparameter_name_1,
-            hyperparameter_name_2,
-            label,
-            optimize,
-            inputs.get("trial_color_mode", "continuous"),
-        )
-        elite_enrichment_figure = _elite_enrichment_figure(
-            cells,
-            x_labels,
-            y_labels,
-            hyperparameter_name_1,
-            hyperparameter_name_2,
-            outputs["elite_threshold"],
-            float(inputs["elite_proportion"]),
-            " s" if label == DURATION_LABEL else "",
-            right_colorbar=right_colorbar,
-        )
-        objective_figure = _objective_median_figure(
-            cells,
-            outputs["axis_1"],
-            outputs["axis_2"],
-            hyperparameter_1,
-            hyperparameter_2,
-            hyperparameter_name_1,
-            hyperparameter_name_2,
-            label,
-            optimize,
-            right_colorbar=right_colorbar,
-        )
-
+        if panel == "trials":
+            color_mode = inputs.get("trial_color_mode", "continuous")
+            figure = _observed_trials_figure(
+                pd.DataFrame(outputs["trials"]).sort_values("rank_quantile"),
+                hyperparameter_1,
+                hyperparameter_2,
+                hyperparameter_name_1,
+                hyperparameter_name_2,
+                label,
+                optimize,
+                color_mode,
+            )
+            figure.update_layout(legend_uirevision=color_mode)
+            revision_panel = "trials"
+        elif panel == "elite":
+            figure = _elite_enrichment_figure(
+                pd.DataFrame(outputs["cells"]),
+                [axis["label"] for axis in outputs["axis_1"]],
+                [axis["label"] for axis in outputs["axis_2"]],
+                hyperparameter_name_1,
+                hyperparameter_name_2,
+                outputs["elite_threshold"],
+                float(inputs["elite_proportion"]),
+                " s" if label == DURATION_LABEL else "",
+                right_colorbar=right_colorbar,
+            )
+            revision_panel = "enrichment"
+        else:
+            figure = _objective_median_figure(
+                pd.DataFrame(outputs["cells"]),
+                outputs["axis_1"],
+                outputs["axis_2"],
+                hyperparameter_1,
+                hyperparameter_2,
+                hyperparameter_name_1,
+                hyperparameter_name_2,
+                label,
+                optimize,
+                right_colorbar=right_colorbar,
+            )
+            revision_panel = "objective"
         analysis_revision = (
             f"{getattr(run, 'id', '')}:{inputs['objective_id']}:"
-            f"{hyperparameter_name_1}:{hyperparameter_name_2}"
+            f"{hyperparameter_name_1}:{hyperparameter_name_2}:{revision_panel}"
         )
-        for figure, panel in (
-            (trials_figure, "trials"),
-            (elite_enrichment_figure, "enrichment"),
-            (objective_figure, "objective"),
-        ):
-            figure.update_layout(uirevision=f"{analysis_revision}:{panel}")
-        trials_figure.update_layout(
-            legend_uirevision=inputs.get("trial_color_mode", "continuous"),
-        )
-
-        return [trials_figure, elite_enrichment_figure, objective_figure]
+        figure.update_layout(uirevision=analysis_revision)
+        return figure

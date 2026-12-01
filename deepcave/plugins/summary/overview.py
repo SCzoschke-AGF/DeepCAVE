@@ -130,7 +130,6 @@ class Overview(DynamicPlugin):
     id = "overview"
     name = "Run Metadata"
     icon = "fas fa-search"
-    help = "plugins/overview.html"
     use_cache = False
     activate_run_selection = True
 

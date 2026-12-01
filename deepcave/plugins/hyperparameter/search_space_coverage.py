@@ -619,7 +619,6 @@ class SearchSpaceCoverage(Plugin):
     id = PREFIX
     name = "Search Space Coverage"
     icon = "fas fa-border-all"
-    help = "plugins/search_space_coverage.html"
     activate_run_selection = True
 
     @staticmethod

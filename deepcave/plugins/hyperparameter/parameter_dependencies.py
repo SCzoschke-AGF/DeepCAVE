@@ -249,7 +249,6 @@ class ParameterDependencies(DynamicPlugin):
     id = PLUGIN_ID
     name = "Parameter Dependencies"
     icon = "fas fa-th"
-    help = "plugins/parameter_dependencies.html"
     activate_run_selection = True
     main_objective_input = "objective_id"
     input_update_inputs = (

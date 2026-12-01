@@ -377,7 +377,6 @@ class SensitivityAnalysis(Plugin):
     id = "sensitivity_analysis"
     name = "Sensitivity Analysis"
     icon = "fas fa-random"
-    help = "plugins/sensitivity_analysis.html"
     activate_run_selection = True
 
     @staticmethod

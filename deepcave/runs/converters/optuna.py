@@ -223,7 +223,7 @@ class OptunaRun(Run):
                         distribution=Uniform(),
                         default=None,
                         log=hp.log,
-                        meta={"step": hp.step},
+                        meta={"step": hp.step, "optuna_bounds": (hp.low, hp.high)},
                     )
                 )
             elif isinstance(hp, IntDistribution):

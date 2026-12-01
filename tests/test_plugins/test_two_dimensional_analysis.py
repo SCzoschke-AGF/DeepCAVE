@@ -81,6 +81,7 @@ def test_toolbar_has_one_bin_control_for_both_selectors():
     assert bins.id == analysis.BIN_COUNT_INPUT
     assert bin_label.children.htmlFor == bins.id
     assert bins.type == "number"
+    assert bins.debounce is True
     assert (bins.min, bins.max, bins.step, bins.value) == (
         analysis.MIN_BINS,
         analysis.MAX_BINS,
@@ -101,15 +102,14 @@ def test_toolbar_has_one_bin_control_for_both_selectors():
 
 def test_interactions_are_top_left_next_to_trials_above_the_binned_views():
     registered = []
-    grid, cost = analysis.TwoDimensionalAnalysis.get_output_layout(
+    grid, cost, interaction_selection = analysis.TwoDimensionalAnalysis.get_output_layout(
         lambda name, prop: registered.append((name, prop)) or name
     )
     assert grid.className == "analysis-grid analysis-grid--two-dimensional"
     assert registered == [
         ("trials_graph", "figure"),
-        ("elite_rate_graph", "data"),
-        ("objective_graph", "data"),
     ]
+    assert interaction_selection.id == analysis.INTERACTION_SELECTION_ID
     interactions, scatter, pair_view, coverage = grid.children
     assert "two-dimensional-trials-card" in scatter.className
     assert "two-dimensional-pair-view" in pair_view.className
@@ -121,7 +121,9 @@ def test_interactions_are_top_left_next_to_trials_above_the_binned_views():
         "Observed trials",
         "Cell performance · Best trial",
     ]
-    assert scatter.children[1].id == "trials_graph"
+    trials_graph = scatter.children[1]
+    assert isinstance(trials_graph, dcc.Graph)
+    assert trials_graph.id == "trials_graph"
     (pair_graph,) = [c for c in _walk_components(pair_view) if isinstance(c, dcc.Graph)]
     assert pair_graph.id == analysis.PAIR_VIEW_GRAPH_ID
     (view_modes,) = [c for c in _walk_components(pair_view) if isinstance(c, dbc.RadioItems)]
@@ -134,18 +136,13 @@ def test_interactions_are_top_left_next_to_trials_above_the_binned_views():
     ]
     assert not any(isinstance(c, dbc.Select) for c in _walk_components(grid))
     assert not any(isinstance(c, dbc.Select) for c in _walk_components(cost))
-    assert {c.id for c in _walk_components(pair_view) if isinstance(c, dcc.Store)} == {
-        "elite_rate_graph",
-        "objective_graph",
-        analysis.PERFORMANCE_FIGURE_ID,
-    }
     (heatmap,) = [c for c in _walk_components(interactions) if isinstance(c, dcc.Graph)]
     assert heatmap.id == analysis.INTERACTION_GRAPH_ID
     assert not heatmap.figure.data
     assert not any(isinstance(c, dbc.Button) for c in _walk_components(interactions))
     assert all(
         graph.style == {"width": "100%", "height": f"{analysis.COVERAGE_PANEL_HEIGHT}px"}
-        for graph in (heatmap, scatter.children[1], pair_graph)
+        for graph in (heatmap, trials_graph, pair_graph)
     )
     (color_modes,) = [c for c in _walk_components(scatter) if isinstance(c, dbc.RadioItems)]
     assert color_modes.id == "two_dimensional_analysis-trial_color_mode-input"
@@ -225,7 +222,14 @@ def test_coverage_projection_follows_selected_pair_and_shared_bin_count(monkeypa
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)
     plugin.register_callbacks.__wrapped__(plugin)
     render = callbacks["render_pair_coverage"]
-    performance = callbacks["render_pair_performance"]
+
+    def performance(run_id, x, y, n_bins, objective_id):
+        figure, title = callbacks["render_pair_view"](
+            run_id, x, y, n_bins, objective_id, 0.1, "performance"
+        )
+        assert title == analysis.BEST_TRIAL_TITLE
+        return figure
+
     for objective_id in (0, 1):
         figure = performance("run", "x", "y", 20, objective_id)
         assert all(trace.type == "heatmap" for trace in figure.data)
@@ -239,7 +243,7 @@ def test_coverage_projection_follows_selected_pair_and_shared_bin_count(monkeypa
         color for _, color in get_colorscale("Viridis")
     ]
     assert background.colorscale[0][1] == "#e7d3b2"
-    assert performance("run", "x", "y", 4, None) is None
+    assert performance("run", "x", "y", 4, None) == {}
 
     for x, y in [("x", "y"), ("y", "x")]:
         for n_bins in (3, 7, 20):
@@ -430,6 +434,18 @@ def test_cost_callbacks_show_duration_of_best_trial(monkeypatch, tmp_path):
     assert best_duration.reversescale
     assert best_duration.colorscale == marker.colorscale
 
+    render_pair_view = callbacks["render_pair_view"]
+    render_figure = Mock(wraps=plugin._pair_analysis_figure)
+    monkeypatch.setattr(plugin, "_pair_analysis_figure", render_figure)
+    for mode, heading in (
+        ("elite", "Elite enrichment (1x = Baseline)"),
+        ("median", "Empirical objective median contour"),
+    ):
+        figure, title = render_pair_view("run", "x", "y", 4, 0, 0.25, mode)
+        assert title == heading
+        assert figure.data[0].type == "heatmap"
+    assert [call.args[-1] for call in render_figure.call_args_list] == ["elite", "median"]
+
     evaluator = SimpleNamespace(
         screen_interactions=lambda *args, **kwargs: [
             {"members": ["x", "y"], "score": 0.1, "status": "Stable"}
@@ -438,7 +454,7 @@ def test_cost_callbacks_show_duration_of_best_trial(monkeypatch, tmp_path):
     get_cached = Mock(return_value=(evaluator, tmp_path / "model.pkl"))
     monkeypatch.setattr(analysis, "get_cached_fanova", get_cached)
     monkeypatch.setattr(analysis, "save_cached_fanova", Mock())
-    figure = callbacks["calculate_cost_interactions"]("run", "x", "y", None)
+    figure = callbacks["calculate_cost_interactions"](["run", "x", "y", 0], None)
     screened_run, objective, *_ = get_cached.call_args.args
     assert [trial.costs[1] for trial in screened_run.history] == [3.125, 7.25, 10]
     assert len(run.history) == 6
@@ -647,19 +663,22 @@ def test_interaction_callback_calculates_automatically_for_each_study_and_object
     import deepcave
 
     callbacks = {}
+    dependencies = {}
 
     def callback(*args, **kwargs):
         def register(function):
             callbacks[function.__name__] = function
+            dependencies[function.__name__] = args[1]
             return function
 
         return register
 
     run = object()
+    clientside_callback = Mock()
     monkeypatch.setattr(
         deepcave,
         "app",
-        SimpleNamespace(callback=callback, clientside_callback=lambda *args, **kwargs: None),
+        SimpleNamespace(callback=callback, clientside_callback=clientside_callback),
         raising=False,
     )
     monkeypatch.setattr(
@@ -668,7 +687,20 @@ def test_interaction_callback_calculates_automatically_for_each_study_and_object
     monkeypatch.setattr(analysis.DynamicPlugin, "register_callbacks", lambda self: None)
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)
     plugin.register_callbacks.__wrapped__(plugin)
-    calculate = callbacks["calculate_interactions"]
+    for callback_name in ("calculate_interactions", "calculate_cost_interactions"):
+        assert dependencies[callback_name].component_id == analysis.INTERACTION_SELECTION_ID
+    _, gate, empirical_inputs, _ = clientside_callback.call_args_list[0].args
+    assert gate.component_id == analysis.INTERACTION_SELECTION_ID
+    assert [(item.component_id, item.component_property) for item in empirical_inputs] == [
+        (plugin.get_internal_output_id("trials_graph"), "figure"),
+        (analysis.PAIR_VIEW_GRAPH_ID, "figure"),
+        (analysis.COVERAGE_PANEL_ID, "children"),
+        (analysis.COST_GRAPH_ID, "figure"),
+    ]
+
+    def calculate(run_id, x, y, objective_id, current):
+        return callbacks["calculate_interactions"]([run_id, x, y, objective_id], current)
+
     figure = analysis.go.Figure(analysis.go.Heatmap(z=[[0.1]]))
     figure.add_shape(type="rect", x0=0, x1=1, y0=0, y1=1, line={"width": 0})
     figure.update_layout(meta={"interaction_pairs": [["x", "y"]]})
