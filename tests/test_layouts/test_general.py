@@ -10,7 +10,6 @@ from dash import no_update
 from dash.exceptions import PreventUpdate
 
 import deepcave
-from deepcave.runs import Status
 from deepcave.runs.handler import RunHandler
 from deepcave.runs.objective import Objective
 from deepcave.utils.cache import Cache
@@ -175,7 +174,7 @@ def test_group_layout_restores_relaxed_configspace_setting(monkeypatch):
 
     layout = object.__new__(general_module.GeneralLayout)
     layout._callback_display_groups()
-    children, _clicks, hydration = callbacks[0](None, None, None, None)
+    children, _clicks, hydration = callbacks[0](None, None, None, None, None, None)
     components = [component for child in children for component in _walk_components(child)]
     checkbox = next(
         component
@@ -219,7 +218,7 @@ def test_initial_run_management_callback_preserves_plugin_inputs(monkeypatch):
     layout = object.__new__(general_module.GeneralLayout)
     layout._callback_manage_run()
     monkeypatch.setattr(general_module, "ctx", SimpleNamespace(triggered_id=None))
-    callbacks[0]([], [], None, [], 0, [])
+    callbacks[0]([], None, 0, [])
 
     assert writes == []
 
@@ -329,97 +328,16 @@ def test_database_restore_without_a_saved_path(general_callbacks, monkeypatch):
     )
 
 
-def test_selected_run_table_uses_real_metadata_and_preserves_remove_targets(
-    general_callbacks, monkeypatch
-):
-    module, layout, callbacks = general_callbacks
-    paths = ["/data/run-a", "/data/run-b", "/data/unavailable"]
-    long_name = "xgboost_full_study_name_" * 8
-    names = {paths[0]: long_name, paths[1]: "legacy run", paths[2]: "unavailable run"}
-    selected = paths.copy()
-    monkeypatch.setattr(
-        module,
-        "run_handler",
-        SimpleNamespace(
-            runs={
-                paths[0]: SimpleNamespace(
-                    get_meta=lambda: {
-                        "optuna_sampler": "TPESampler",
-                        "optuna_user_attrs": {
-                            "experiment_label": "batch-42",
-                            "model": "xgboost",
-                            "dataset": 0,
-                            "empty": "",
-                            "unset": None,
-                        },
-                    },
-                    history=[
-                        SimpleNamespace(status=status)
-                        for status in (
-                            Status.SUCCESS,
-                            Status.FAILED,
-                            Status.SUCCESS,
-                            Status.PRUNED,
-                        )
-                    ],
-                    configspace={"x": None, "y": None, "z": None},
-                ),
-                paths[1]: SimpleNamespace(get_meta=lambda: {}, history=[], configspace={}),
-            },
-            get_run_name=lambda path: names[path],
-            get_selected_run_paths=lambda: selected.copy(),
-            remove_run=lambda path: selected.remove(path),
-            update_groups=Mock(),
-        ),
-    )
-    layout._callback_display_selected_runs()
-    table, count = callbacks[0](paths, "experiment_label", ["experiment_label"])
-    rows = table.children[1].children
-    assert count == "3 runs"
-    assert rows[0].children[0].children[0].children == long_name
-    assert len(rows[0].children[0].children) == 1
-    assert [header.children for header in table.children[0].children.children] == [
-        "Run Name",
-        "Run Abbrev.",
-        "Successful Trials",
-        "Hyperparameters",
-        "Sampler",
-        "Actions",
+def test_selected_studies_layout_keeps_selection_store_without_selected_runs_card(general_callbacks):
+    _, layout, _ = general_callbacks
+    ids = [
+        getattr(component, "id", None)
+        for child in layout()
+        for component in _walk_components(child)
     ]
-    badge = rows[0].children[1].children
-    assert isinstance(badge, module.dbc.Badge)
-    assert badge.children == "batch-42"
-    assert badge.color == "success"
-    assert badge.pill is True
-    assert rows[1].children[1].children == "—"
-    assert rows[2].children[1].children == "—"
-    assert [cell.children for cell in rows[0].children[2:5]] == [2, 3, "TPESampler"]
-    assert [cell.children for cell in rows[1].children[2:5]] == [0, 0, "Unknown"]
-    assert [cell.children for cell in rows[2].children[2:5]] == ["—", "—", "—"]
-    for index, row in enumerate(rows):
-        button, store = row.children[5].children
-        assert button.id == {"type": "general-dynamic-remove-run", "index": index}
-        assert store.data == paths[index]
-
-    for selection in (None, []):
-        cleared, _ = callbacks[0](paths, "experiment_label", selection)
-        assert all(row.children[1].children == "—" for row in cleared.children[1].children)
-
-    composed, _ = callbacks[0](
-        paths, "experiment_label", ["model", "missing", "empty", "unset", "dataset"]
-    )
-    assert composed.children[1].children[0].children[1].children.children == "xgboost_0"
-    assert composed.children[1].children[1].children[1].children == "—"
-    assert composed.children[1].children[2].children[1].children == "—"
-    reordered, _ = callbacks[0](paths, None, ["dataset", "model", "experiment_label"])
-    assert reordered.children[1].children[0].children[1].children.children == "0_xgboost_batch-42"
-
-    layout._callback_manage_run()
-    monkeypatch.setattr(module, "ctx", SimpleNamespace(
-        triggered_id={"type": "general-dynamic-remove-run", "index": 1}
-    ))
-    result = callbacks[1]([None, 1, None], [], None, paths, 0, paths)
-    assert result[1] == [paths[0], paths[2]]
+    assert "general-selected-runs" in ids
+    assert "general-selected-runs-container" not in ids
+    assert "general-selected-runs-count" not in ids
 
 
 @pytest.mark.parametrize("saved", [None, False, True])
@@ -457,8 +375,7 @@ def test_run_abbrev_name_checkbox_restores_and_updates_names(general_callbacks, 
         module.RUN_ABBREV_ATTRIBUTES_ID, module.RUN_ABBREV_ATTRIBUTES_CACHE_KEY, multi=True
     )
     layout._callback_run_abbrev_as_name()
-    layout._callback_display_selected_runs()
-    select_attributes, apply_names, display_runs = callbacks
+    select_attributes, apply_names = callbacks
 
     monkeypatch.setattr(module, "ctx", SimpleNamespace(triggered_id=None))
     _, attributes = select_attributes(["/run"], [])
@@ -469,8 +386,7 @@ def test_run_abbrev_name_checkbox_restores_and_updates_names(general_callbacks, 
     monkeypatch.setattr(module, "ctx", SimpleNamespace(triggered_id=module.RUN_ABBREV_AS_NAME_ID))
     assert apply_names(True, attributes, ["/run"]) is True
     assert module.c.get(module.RUN_ABBREV_AS_NAME_CACHE_KEY) is True
-    table, _ = display_runs(["/run"], None, attributes, True)
-    assert table.children[1].children[0].children[0].children[0].children == "xgb_iris"
+    assert run.name == "xgb_iris"
 
     monkeypatch.setattr(
         module, "ctx", SimpleNamespace(triggered_id=module.RUN_ABBREV_ATTRIBUTES_ID)
@@ -481,8 +397,6 @@ def test_run_abbrev_name_checkbox_restores_and_updates_names(general_callbacks, 
     _, attributes = select_attributes(["/run"], [])
     apply_names(True, attributes, ["/run"])
     assert run.name == "original study"
-    table, _ = display_runs(["/run"], "model", attributes, True)
-    assert table.children[1].children[0].children[1].children == "—"
 
     _, attributes = select_attributes(["/run"], ["model"])
     apply_names(True, attributes, ["/run"])
@@ -631,21 +545,6 @@ def test_seed_metadata_uses_existing_scoped_mapping_and_persistence(
     assert module.c.get(cache_key) == "study:seed"
     callbacks[0]([], None)
     assert module.c.get(cache_key) is None
-
-
-@pytest.mark.parametrize("paths, count", [([], "0 runs"), (None, "0 runs"), (["/run"], "1 run")])
-def test_selected_run_table_empty_state_and_count(general_callbacks, monkeypatch, paths, count):
-    module, layout, callbacks = general_callbacks
-    monkeypatch.setattr(
-        module, "run_handler", SimpleNamespace(runs={}, get_run_name=lambda _path: "Run")
-    )
-    layout._callback_display_selected_runs()
-    table, label = callbacks[0](paths)
-    assert label == count
-    if not paths:
-        empty_cell = table.children[1].children[0].children
-        assert empty_cell.children == "No runs selected."
-        assert empty_cell.colSpan == 6
 
 
 def test_database_change_discovers_the_new_studies(
@@ -848,14 +747,14 @@ def test_loading_multiple_studies_preserves_existing_runs_and_database_selection
          "database": str(database), "study_name": name, "run": name}
         for name in ["first", "second"]
     ]
-    first = load([], [0], rows, [], 0, selected_runs.copy())
-    second = load([], [0, 1], rows, [], first[2], selected_runs.copy())
-    assert second[1] == [
+    first = load([0], rows, 0, selected_runs.copy())
+    second = load([0, 1], rows, first[1], selected_runs.copy())
+    assert second[0] == [
         "/existing-run",
         rows[0]["id"],
         rows[1]["id"],
     ]
-    assert second[2] == 2
+    assert second[1] == 2
     assert groups == {"existing-group": ["/existing-run"]}
     assert [call.args for call in snapshot.call_args_list] == [
         (database, "first", tmp_path),
@@ -876,9 +775,9 @@ def test_overview_refresh_restores_checkboxes_without_selecting_or_removing_stud
         triggered_id="all-runs-table", triggered_prop_ids={"all-runs-table.data": "all-runs-table"}
     ))
     layout._callback_manage_run()
-    result = callbacks[0]([], [], [{"id": "/new"}, {"id": "/selected"}], [], 0, [])
-    assert result[1] == ["/selected", "/other-database"]
-    assert result[3] == [1]
+    result = callbacks[0]([], [{"id": "/new"}, {"id": "/selected"}], 0, [])
+    assert result[0] == ["/selected", "/other-database"]
+    assert result[2] == [1]
     handler.add_run.assert_not_called()
     handler.remove_run.assert_not_called()
 
@@ -895,11 +794,9 @@ def test_unchecking_a_study_preserves_selections_outside_the_overview(general_ca
         triggered_id="all-runs-table", triggered_prop_ids={"all-runs-table.selected_rows": "all-runs-table"}
     ))
     layout._callback_manage_run()
-    result = callbacks[0](
-        [], [1], [{"id": "/first"}, {"id": "/second"}], [], 0, paths.copy()
-    )
-    assert result[1] == ["/second", "/other-database"]
-    assert result[2] == 1
+    result = callbacks[0]([1], [{"id": "/first"}, {"id": "/second"}], 0, paths.copy())
+    assert result[0] == ["/second", "/other-database"]
+    assert result[1] == 1
 
 
 def test_group_filter_selection_uses_displayed_rows_and_retains_hidden_studies(
@@ -935,8 +832,8 @@ def test_group_filter_selection_uses_displayed_rows_and_retains_hidden_studies(
         ],
     }
     visible = group_filter_rows(data, True, ["family"], "successful", "max")
-    result = callbacks[0]([], [0], visible, [], 0, paths.copy())
-    assert result[1] == ["/hidden", "/winner"]
+    result = callbacks[0]([0], visible, 0, paths.copy())
+    assert result[0] == ["/hidden", "/winner"]
     add_run.assert_called_once_with("/winner")
     monkeypatch.setattr(
         module,
@@ -946,8 +843,8 @@ def test_group_filter_selection_uses_displayed_rows_and_retains_hidden_studies(
             triggered_prop_ids={"all-runs-table.data": "all-runs-table"},
         ),
     )
-    restored = callbacks[0]([], [0], data["rows"], [], 1, paths.copy())
-    assert restored[3] == [0, 1]
+    restored = callbacks[0]([0], data["rows"], 1, paths.copy())
+    assert restored[2] == [0, 1]
     handler.remove_run.assert_not_called()
 
 
@@ -979,14 +876,14 @@ def test_lineage_predecessor_copies_share_one_run_selection(general_callbacks, m
         {"id": "left-parent", "run_id": "/parent"},
         {"id": "right-parent", "run_id": "/parent"},
     ]
-    selected = callbacks[0]([], [0], rows, [], 0, [])
-    assert selected[1] == ["/parent"]
-    assert selected[3] == [0, 1]
+    selected = callbacks[0]([0], rows, 0, [])
+    assert selected[0] == ["/parent"]
+    assert selected[2] == [0, 1]
     add_run.assert_called_once_with("/parent")
 
-    deselected = callbacks[0]([], [1], rows, [], 1, ["/parent"])
-    assert deselected[1] == []
-    assert deselected[3] == []
+    deselected = callbacks[0]([1], rows, 1, ["/parent"])
+    assert deselected[0] == []
+    assert deselected[2] == []
     remove_run.assert_called_once_with("/parent")
 
 
@@ -1015,10 +912,9 @@ def test_failed_study_import_does_not_leave_its_checkbox_selected(
     layout.logger = Mock()
     layout._callback_manage_run()
     result = callbacks[0](
-        [], [0], [{"id": "/study", "database": str(database), "study_name": "study"}],
-        [], 0, [],
+        [0], [{"id": "/study", "database": str(database), "study_name": "study"}], 0, []
     )
-    assert result[3] == []
+    assert result[2] == []
     handler.add_run.assert_not_called()
     assert snapshot.call_count == (0 if busy else 1)
     assert module.notification.update.call_count == 1

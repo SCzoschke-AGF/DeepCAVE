@@ -62,7 +62,11 @@ def test_layout_registers_only_compact_sections():
     assert registered == ["card", "meta", "objectives", "status_details", "configspace"]
     assert "Quick Information" not in text(layout)
     assert "Statuses" not in text(layout)
-    assert "Failed Trials" in text(layout)
+    left, right = layout[0].children[1].children
+    assert "Meta" in text(left.children[0])
+    assert "Failed Trials" in text(left.children[1])
+    assert "Objectives" in text(right.children[0])
+    assert "Configuration Space" in text(right.children[1])
 
 
 def test_metrics_preserve_incumbents_bounds_and_source_values(run):

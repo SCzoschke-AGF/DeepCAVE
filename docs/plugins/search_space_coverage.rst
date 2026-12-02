@@ -17,10 +17,8 @@ Five internal tabs keep each question in its own view:
 * **Overview** shows trial counts, parameter types, and the recorded sampler.
   The search-space definition is collapsed initially. Samplers
   are read from run metadata; missing sampler metadata is labelled as not recorded.
-* **Univariate** shows compact parameter rows with plots and KPIs, with grouping,
-  sorting, and a problem filter. Type groups remain visible. Switch between
-  Distribution and ECDF for continuous and integer parameters; categorical and
-  ordinal parameters retain frequency plots.
+* **Univariate** shows distribution plots and KPIs for all parameters, grouped
+  by type and sorted by largest gap within each group.
   Frequency tables and interpretation notes live in collapsed parameter details.
 * **Pairwise** displays a clickable coverage matrix with occupancy, empty-cell,
   MMD distance, and maximum coverage-radius choices for continuous, integer, ordinal,

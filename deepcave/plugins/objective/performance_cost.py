@@ -152,21 +152,24 @@ class PerformanceCost(DynamicPlugin):
         assert objective is not None
         rows = outputs["trials"]
         figure = go.Figure()
-        sources = run.runs if isinstance(run, Group) else [run]
+        show_tooltips = not inputs.get("deactivate_tooltips", False)
         hovertexts = []
-        for row in rows:
-            source = sources[row["source_index"]]
-            hover = (
-                f"<b>Trial {row['trial_id']}</b><br>"
-                f"Run: {escape(source.name)}<br>"
-                f"{escape(objective_display_name(objective.name))}: {row['objective']:.4g}<br>"
-                f"Trial duration: {row['duration']:.4g} s<br><br>"
-            )
-            hover += get_hovertext_from_config(source, row["config_id"], row["budget"])
-            link = Configurations.get_link(source, row["config_id"])
-            hover += f"<br><a href='{link}'>Open configuration</a>"
-            hovertexts.append(hover)
+        if show_tooltips:
+            sources = run.runs if isinstance(run, Group) else [run]
+            for row in rows:
+                source = sources[row["source_index"]]
+                hover = (
+                    f"<b>Trial {row['trial_id']}</b><br>"
+                    f"Run: {escape(source.name)}<br>"
+                    f"{escape(objective_display_name(objective.name))}: {row['objective']:.4g}<br>"
+                    f"Trial duration: {row['duration']:.4g} s<br><br>"
+                )
+                hover += get_hovertext_from_config(source, row["config_id"], row["budget"])
+                link = Configurations.get_link(source, row["config_id"])
+                hover += f"<br><a href='{link}'>Open configuration</a>"
+                hovertexts.append(hover)
 
+        hoverinfo = "text" if show_tooltips else "none"
         if rows:
             figure.add_trace(
                 go.Scatter(
@@ -175,8 +178,8 @@ class PerformanceCost(DynamicPlugin):
                     customdata=[[row["source_index"], row["history_id"]] for row in rows],
                     mode="markers",
                     marker={"color": "#94A3B8", "opacity": 0.5, "size": 6},
-                    hovertext=hovertexts,
-                    hoverinfo="text",
+                    hovertext=hovertexts if show_tooltips else None,
+                    hoverinfo=hoverinfo,
                     name="Trials",
                 )
             )
@@ -193,10 +196,12 @@ class PerformanceCost(DynamicPlugin):
                         mode="lines+markers",
                         marker={"color": get_color(0), "size": 9},
                         line={"color": get_color(0), "width": 1.5},
-                        hovertext=[
-                            "<b>Pareto-efficient</b><br>" + hovertexts[index] for index in indices
-                        ],
-                        hoverinfo="text",
+                        hovertext=(
+                            ["<b>Pareto-efficient</b><br>" + hovertexts[index] for index in indices]
+                            if show_tooltips
+                            else None
+                        ),
+                        hoverinfo=hoverinfo,
                         name="Pareto front",
                     )
                 )

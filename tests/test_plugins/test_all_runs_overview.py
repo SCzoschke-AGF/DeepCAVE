@@ -79,7 +79,7 @@ def test_statistics_include_only_successful_trials_across_budgets(tmp_path):
         assert row[column(source, name, "range")] == 7
     assert row[column("user_attr", "partial", "std")] == 0
     assert row[column("user_attr", "partial", "avg")] == 7
-    labels = " ".join(item["name"] for item in summary["columns"])
+    labels = " ".join(item["name"] for item in summary["columns"] if item["type"] == "numeric")
     for excluded in ("boolean", "list", "nan", "infinite", "failed_only"):
         assert excluded not in labels
 
@@ -115,7 +115,11 @@ def test_promoted_user_attributes_appear_once_and_objective_collisions_stay_dist
     assert row[column("user_attr", "score", "avg")] == 9
     run.meta["user_attr_objectives"] = {"score": 0}
     summary = summarize_runs([run])
-    assert len(summary["columns"]) == 5 + 6
+    statistic_columns = [
+        item for item in summary["columns"]
+        if item["type"] == "numeric" and item["id"].startswith("[")
+    ]
+    assert len(statistic_columns) == 6
     key = column("user_attr", "score", "avg")
     assert summary["rows"][0][key] == 2
     monkeypatch.setattr(
@@ -199,6 +203,45 @@ def test_loads_all_database_studies_including_empty_studies_without_snapshots(tm
     assert {row[study_key] for row in summary["rows"]} == {"first", "second", "empty-cohort"}
     assert not list(tmp_path.rglob("*.pkl"))
     assert all(row["metadata_url"].startswith("/runs/optuna/") for row in summary["rows"])
+
+
+@pytest.mark.parametrize(
+    ("samplers", "expected"), [(["TPE", "TPE"], "TPE"), (["TPE", "Random", "TPE"], '["TPE", "Random"]')]
+)
+def test_sampler_and_trial_attribute_columns_for_unloaded_studies(tmp_path, samplers, expected):
+    database = tmp_path / "studies.db"
+    study = optuna.create_study(storage=f"sqlite:///{database}", study_name="study")
+    study.set_user_attr("optuna_sampler", "TPESampler")
+    for sampler in samplers:
+        study.add_trial(
+            optuna.trial.create_trial(
+                state=optuna.trial.TrialState.FAIL, user_attrs={"sampler": sampler}
+            )
+        )
+    handler = SimpleNamespace(
+        get_runs=lambda **_: [],
+        get_available_run_paths=lambda: {},
+        get_working_directory=lambda: tmp_path,
+    )
+    runs, errors = load_overview_runs(handler, str(database))
+    assert not errors
+    summary = summarize_runs(runs, selected=[])
+    key = json.dumps(["trial_attr", "sampler"])
+    assert key not in summary["rows"][0]
+    tree = all_runs_overview.column_choices(summary, "sampler", [])
+    assert {
+        option["value"]
+        for item in components(tree)
+        if isinstance(item, dcc.Checklist)
+        for option in item.options
+    } == {"sampler", json.dumps(["study_attr", "optuna_sampler"]), key}
+
+    updated = load_selected_statistics(handler, summary, ["sampler", key])
+    columns, rows = table_view(updated, ["sampler", key])
+    assert [item["name"] for item in columns] == ["Run", "Sampler", "sampler (trial)"]
+    assert rows[0]["sampler"] == "TPESampler"
+    assert rows[0][key] == expected
+    assert not list(tmp_path.rglob("*.pkl"))
 
 
 @pytest.mark.parametrize("changing_ranges", [False, True])
@@ -350,6 +393,8 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     assert isinstance(selection, dcc.Store)
     restore = callbacks["restore_columns"]
     assert restore(selection.id) == ["successful"]
+    tab = next(item for item in layout if getattr(item, "tab_id", None) == "selected-studies")
+    assert tab.label == "Configurations"
     assert callbacks["show_studies"]("selected-studies") == (
         {"display": "none"}, {"display": "block"}, {"display": "none"}
     )

@@ -214,7 +214,7 @@ class SidebarLayout(Layout):
             ):
                 return (no_update,) * 5
             help_text = (
-                "Choose Sampler under All Runs Overview → Selected Studies → Optuna metadata."
+                "Choose Sampler under Load Runs → Configurations → Optuna metadata."
                 if not attribute
                 else ""
             )

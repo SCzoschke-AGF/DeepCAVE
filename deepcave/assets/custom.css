@@ -126,20 +126,10 @@ thead {
     opacity: 1;
 }
 
-.general-selected-runs-card {
-    margin: 0.75rem 0;
-}
-
-.general-card-heading,
 .general-card-title {
     display: flex;
     align-items: center;
     gap: 0.6rem;
-}
-
-.general-card-heading {
-    justify-content: space-between;
-    margin-bottom: 0.65rem;
 }
 
 .general-card-title {
@@ -165,90 +155,6 @@ thead {
     color: #667085;
     font-size: 0.8rem;
     margin: 0.3rem 0 0.65rem;
-}
-
-.general-run-count {
-    display: inline-block;
-    background: #edf4ff;
-    color: #1859bd;
-    border-radius: 0.45rem;
-    padding: 0.15rem 0.45rem;
-    font-size: 0.72rem;
-}
-
-.general-run-count {
-    flex-shrink: 0;
-}
-
-.general-runs-table-wrapper {
-    position: relative;
-    overflow-x: auto;
-    border: 1px solid #e5e9ef;
-    border-radius: 0.5rem;
-}
-
-.general-runs-table {
-    width: 100%;
-    min-width: 49rem;
-    table-layout: fixed;
-    border-collapse: collapse;
-    font-size: 0.8rem;
-}
-
-.general-runs-table th,
-.general-runs-table td {
-    padding: 0.5rem 0.65rem;
-    text-align: left;
-    vertical-align: middle;
-    overflow-wrap: anywhere;
-}
-
-.general-runs-table th {
-    background: #f7f9fc;
-    color: #526075;
-    font-size: 0.72rem;
-    font-weight: 600;
-}
-
-.general-runs-table td {
-    border-top: 1px solid #edf0f5;
-}
-
-.general-run-batch {
-    width: 9rem;
-}
-
-.general-run-trials {
-    width: 7.5rem;
-}
-
-.general-run-hyperparameters {
-    width: 8rem;
-}
-
-.general-run-sampler {
-    width: 10rem;
-}
-
-.general-runs-table .general-run-actions {
-    width: 4.5rem;
-    text-align: right;
-}
-
-.general-run-name {
-    font-weight: 500;
-}
-
-.general-run-remove {
-    padding: 0.2rem 0.4rem;
-    border-color: #f4c9cd;
-    border-radius: 0.4rem;
-}
-
-.general-runs-table .general-runs-empty {
-    color: #667085;
-    text-align: center;
-    padding: 0.8rem;
 }
 
 #overview-output {
@@ -307,6 +213,12 @@ thead {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
     align-items: start;
     gap: 0.75rem;
+}
+
+.run-metadata-column {
+    display: flex;
+    flex-direction: column;
+    gap: inherit;
 }
 
 .run-metadata-heading {
@@ -551,11 +463,6 @@ table.table.exclude-head tbody {
     background: transparent !important;
     box-shadow: none !important;
     padding: 0 !important;
-}
-
-.multi-metrics-subtitle {
-    color: #667085;
-    margin: -0.75rem 0 0.5rem 0.5rem;
 }
 
 .multi-metrics-toolbar__primary,
@@ -3426,16 +3333,7 @@ table.table.exclude-head tbody {
     padding: 1.25rem;
 }
 
-.coverage-univariate-header,
-.coverage-univariate-controls {
-    display: flex;
-    align-items: center;
-    gap: 1.5rem;
-}
-
 .coverage-univariate-header {
-    justify-content: space-between;
-    flex-wrap: wrap;
     margin-bottom: 0.75rem;
 }
 
@@ -3446,36 +3344,10 @@ table.table.exclude-head tbody {
 }
 
 .coverage-univariate-heading p,
-.coverage-univariate-controls label,
 .coverage-univariate-name small {
     color: #64748b;
     font-size: 0.85rem;
     margin-bottom: 0;
-}
-
-.coverage-univariate-controls {
-    flex-wrap: wrap;
-    gap: 1rem;
-}
-
-.coverage-univariate-controls .form-label {
-    margin-bottom: 0.25rem;
-}
-
-.coverage-univariate-controls .form-check-label {
-    color: #20264d;
-}
-
-.coverage-univariate-controls .form-check-inline {
-    margin-right: 0.75rem;
-}
-
-.coverage-univariate-select {
-    width: 140px;
-}
-
-.coverage-univariate-filter {
-    padding-top: 1.25rem;
 }
 
 .coverage-univariate-legend {

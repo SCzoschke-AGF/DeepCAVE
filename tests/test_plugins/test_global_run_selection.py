@@ -14,7 +14,7 @@ class MultiRunPlugin(Plugin):
         self.candidates = candidates
         super().__init__()
 
-    def get_additional_run_candidates(self, active_run):
+    def get_additional_run_candidates(self, active_run, objective_state=None):
         return self.candidates
 
 

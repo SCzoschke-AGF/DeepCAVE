@@ -945,34 +945,26 @@ def test_region_drilldown_uses_sorted_row_identity_and_shows_inactive_values(cal
     assert not queue.calls
 
 
-def test_univariate_switches_all_continuous_plots_without_queuing(callbacks, run):
+def test_univariate_shows_continuous_distributions_without_queuing(callbacks, run):
     registered, queue, _ = callbacks
     callback = next(c for c in registered if c.__name__ == "marginal")
-    content, options, mode = callback({"run_id": run.id}, "ecdf", "type", "max_gap", False)
-    assert options[1]["disabled"] is False and mode == "ecdf"
+    content = callback({"run_id": run.id})
     group = content.children[0]
     assert isinstance(group, html.Section)
     assert group.children[0].children == "Continuous (2)"
     for row in group.children[1].children:
         graph = row.children[1]
-        assert graph.figure.data[0].line.shape == "hv"
-        assert [trace.name for trace in graph.figure.data] == [
-            "Observed ECDF",
-            "Expected CDF",
-            "Observed trials",
-            "Largest gap",
-        ]
+        assert graph.figure.data[0].type == "bar"
     assert not queue.calls
 
 
-def test_univariate_resets_ecdf_when_switching_to_a_categorical_run(callbacks, run):
+def test_univariate_shows_categorical_distributions_without_queuing(callbacks, run):
     registered, queue, _ = callbacks
     run.configspace = ConfigurationSpace()
     run.configspace.add(CategoricalHyperparameter("model", ["a", "b"]))
     run.get_config = lambda index: {"model": "a" if index == 0 else "b"}
     callback = next(c for c in registered if c.__name__ == "marginal")
-    content, options, mode = callback({"run_id": run.id}, "ecdf", "type", "name", False)
-    assert mode == "distribution" and options[1]["disabled"] is True
+    content = callback({"run_id": run.id})
     assert (
         content.children[0].children[1].children[0].children[1].figure.data[0].type
         == "bar"
@@ -980,14 +972,12 @@ def test_univariate_resets_ecdf_when_switching_to_a_categorical_run(callbacks, r
     assert not queue.calls
 
 
-def test_univariate_integer_only_run_keeps_ecdf_enabled(callbacks, run):
-    registered, queue, _ = callbacks
+def test_univariate_integer_ecdf_uses_discrete_probability_masses(run):
     run.configspace = ConfigurationSpace()
     run.configspace.add(UniformIntegerHyperparameter("depth", 13, 17))
     run.get_config = lambda index: {"depth": 13 if index == 0 else 17}
-    callback = next(c for c in registered if c.__name__ == "marginal")
-    content, options, mode = callback({"run_id": run.id}, "ecdf", "type", "ks", False)
-    assert mode == "ecdf" and options[1]["disabled"] is False
+    rows = compute_univariate_coverage(prepare_coverage(run))
+    content = views._univariate_rows(rows, "ecdf", "type", "max_gap", False)
     row = content.children[0].children[1].children[0]
     preview = row.children[1]
     assert preview.figure.layout.xaxis.type == "linear"
@@ -1001,7 +991,6 @@ def test_univariate_integer_only_run_keeps_ecdf_enabled(callbacks, run):
     assert summary_metrics[1].children[1].children == "0.3"
     assert isinstance(row, html.Div)
     assert len(row.children) == 3
-    assert not queue.calls
 
 
 def test_univariate_mixed_types_keep_groups_visible_and_discrete_distributions(run):
@@ -2394,6 +2383,7 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         "Global",
     ]
     assert tabs.active_tab == "univariate"
+    assert tab_ids["univariate"] == {suite._id("univariate")}
     assert suite._id("overview") not in ids
     assert suite._id("definition") not in ids
     assert suite._id("combinatorial-run") not in ids
@@ -2876,6 +2866,7 @@ def test_planning_only_starts_on_explicit_button_and_persists_result(callbacks, 
         event.triggered_id = suite._id(trigger)
         output = _planner_call(callback, run, clicks=1)
         assert output[0]["status"] == "not_run"
+        assert output[1] == ""
         assert output[2] == "Compute Plan"
     assert queue.calls == []
     event.triggered_id = suite._id("planning-run")

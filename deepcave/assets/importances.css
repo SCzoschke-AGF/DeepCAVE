@@ -23,28 +23,32 @@
     border-bottom: .5rem solid #f4f4f4;
 }
 
-.importances-tab-list {
+.importances-tab-list,
+.all-runs-tabs .nav-tabs {
     flex-wrap: wrap;
     gap: 0 1.25rem;
 }
 
-#importances-input .importances-tab {
+:is(#importances-input, #run_overview-input) .importances-tab,
+.all-runs-tabs .nav-tabs .nav-link {
     width: auto;
     padding: .5rem .25rem .4rem;
     border: 0;
     border-bottom: 2px solid transparent;
     background: transparent;
-    color: #343a40;
+    color: var(--run-text, #343a40);
     font-size: .75rem;
 }
 
-#importances-input .importances-tab:hover,
-#importances-input .importances-tab-selected {
-    color: #5743e6;
+:is(#importances-input, #run_overview-input) .importances-tab:hover,
+:is(#importances-input, #run_overview-input) .importances-tab-selected,
+.all-runs-tabs .nav-tabs .nav-link:is(:hover, .active) {
+    color: var(--run-tab-accent, #5743e6);
 }
 
-#importances-input .importances-tab-selected {
-    border-bottom-color: #5743e6;
+:is(#importances-input, #run_overview-input) .importances-tab-selected,
+.all-runs-tabs .nav-tabs .nav-link.active {
+    border-bottom-color: var(--run-tab-accent, #5743e6);
     font-weight: 600;
 }
 

@@ -57,6 +57,7 @@ BASE_COLUMNS = [
     {"id": "run", "name": "Run", "type": "text"},
     {"id": "path", "name": "Path", "type": "text"},
     {"id": "optimizer", "name": "Optimizer", "type": "text"},
+    {"id": "sampler", "name": "Sampler", "type": "text"},
     {"id": "successful", "name": "Successful Trials", "type": "numeric"},
     {"id": "duration", "name": "Total Trial Duration (s)", "type": "numeric"},
 ]
@@ -90,6 +91,7 @@ class OptunaStudyOverview:
     total_duration: Optional[float] = None
     start_datetime: Optional[str] = None
     user_attribute_names: List[str] = field(default_factory=list)
+    trial_attribute_names: List[str] = field(default_factory=list)
     prefix = "Optuna"
 
     def get_meta(self) -> Dict[str, Any]:
@@ -99,6 +101,21 @@ class OptunaStudyOverview:
     def get_objectives(self) -> List[Objective]:
         """Match the importer's objective names and duration column."""
         return self.objectives
+
+    def trial_attribute_values(self, names: List[str]) -> Dict[str, List[Any]]:
+        """Read the selected trial attributes in trial order."""
+        values: Dict[str, List[Any]] = defaultdict(list)
+        if names:
+            placeholders = ", ".join("?" for _ in names)
+            with closing(sqlite3.connect(self.database)) as connection:
+                for key, value in connection.execute(
+                    "SELECT a.key, a.value_json FROM trial_user_attributes a "
+                    "JOIN trials t ON t.trial_id = a.trial_id "
+                    f"WHERE t.study_id = ? AND a.key IN ({placeholders}) ORDER BY t.number",
+                    (self.study_id, *names),
+                ):
+                    values[key].append(json.loads(value))
+        return values
 
     def metric_samples(self, metrics: List[str]) -> Dict[str, List[float]]:
         """Read only requested values, without parameters, distributions, or trial objects."""
@@ -207,6 +224,11 @@ def _load_optuna_overviews(database: Path, working_directory: Path) -> List[Optu
             studies[study_id].start_datetime = start
         for study_id, key in connection.execute(
             "SELECT DISTINCT t.study_id, a.key FROM trial_user_attributes a "
+            "JOIN trials t ON t.trial_id = a.trial_id"
+        ):
+            studies[study_id].trial_attribute_names.append(key)
+        for study_id, key in connection.execute(
+            "SELECT DISTINCT t.study_id, a.key FROM trial_user_attributes a "
             "JOIN trials t ON t.trial_id = a.trial_id WHERE t.state = 'COMPLETE' "
             "AND CASE WHEN json_valid(a.value_json) THEN json_type(a.value_json) END IN ('integer', 'real') "
             "AND CAST(a.value_json AS REAL) BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308"
@@ -227,15 +249,26 @@ def summarize_runs(
     rows = []
     metrics: Dict[str, str] = {}
     study_attributes: Dict[str, str] = {}
+    trial_attributes: Dict[str, str] = {}
     sources = {}
     selected_metrics = {json.loads(key)[0] for key in selected or [] if key.startswith("[")}
     for run in runs:
         successful = [trial for trial in run.history if trial.status == Status.SUCCESS]
+        meta = run.get_meta()
+        sampler = meta.get("optuna_original_sampler", meta.get("optuna_sampler"))
+        if isinstance(run, OptunaStudyOverview):
+            stored_sampler = run.study_attributes.get("optuna_sampler")
+            sampler = (
+                stored_sampler.strip()
+                if isinstance(stored_sampler, str) and stored_sampler.strip()
+                else "Unknown sampler"
+            )
         row = {
             "id": str(run.path),
             "run": run.name,
             "path": str(run.path or ""),
             "optimizer": run.prefix,
+            "sampler": sampler,
             "successful": len(successful),
             "metadata_url": getattr(run, "metadata_url", None),
             "database": (
@@ -277,8 +310,9 @@ def summarize_runs(
                 "study_id": run.study_id,
                 "objectives": [objective.name for objective in run.objectives],
                 "user_attributes": run.user_attribute_names,
+                "trial_attributes": run.trial_attribute_names,
             }
-        for name, value in run.get_meta().get("optuna_user_attrs", {}).items():
+        for name, value in meta.get("optuna_user_attrs", {}).items():
             key = json.dumps(["study_attr", name])
             study_attributes[key] = name
             row[key] = (
@@ -286,8 +320,45 @@ def summarize_runs(
                 if isinstance(value, (dict, list, bool))
                 else value
             )
+        trial_names = (
+            run.trial_attribute_names
+            if isinstance(run, OptunaStudyOverview)
+            else dict.fromkeys(
+                name for trial in run.history for name in trial.additional.get("user_attrs", {})
+            )
+        )
+        requested_names = []
+        for name in trial_names:
+            key = json.dumps(["trial_attr", name])
+            trial_attributes[key] = name
+            if selected is None or key in selected:
+                requested_names.append(name)
+        if requested_names:
+            trial_values = (
+                run.trial_attribute_values(requested_names)
+                if isinstance(run, OptunaStudyOverview)
+                else {
+                    name: [
+                        attrs[name]
+                        for trial in run.history
+                        if name in (attrs := trial.additional.get("user_attrs", {}))
+                    ]
+                    for name in requested_names
+                }
+            )
+            for name, samples in trial_values.items():
+                distinct = []
+                for value in samples:
+                    if value not in distinct:
+                        distinct.append(value)
+                display_value = distinct[0] if len(distinct) == 1 else distinct
+                row[json.dumps(["trial_attr", name])] = (
+                    display_value
+                    if isinstance(display_value, str)
+                    else json.dumps(display_value, ensure_ascii=False)
+                )
         values: Dict[str, List[float]] = {}
-        promoted = run.get_meta().get("user_attr_objectives", {})
+        promoted = meta.get("user_attr_objectives", {})
         for index, objective in enumerate(run.get_objectives()):
             source = "user_attr" if promoted.get(objective.name) == index else "objective"
             metric = json.dumps([source, objective.name])
@@ -338,6 +409,14 @@ def summarize_runs(
     columns.extend(
         {"id": item["value"], "name": item["label"], "type": "any"} for item in study_options
     )
+    trial_options = [
+        {"label": name, "value": key}
+        for key, name in sorted(trial_attributes.items(), key=lambda item: item[1].casefold())
+    ]
+    columns.extend(
+        {"id": item["value"], "name": f"{item['label']} (trial)", "type": "text"}
+        for item in trial_options
+    )
     for metric, name in sorted(metrics.items(), key=lambda item: item[1].casefold()):
         columns.extend(
             {
@@ -352,12 +431,13 @@ def summarize_runs(
         "rows": rows,
         "columns": columns,
         "study_attributes": study_options,
+        "trial_attributes": trial_options,
         "sources": sources,
         "computed_columns": [
             column["id"]
             for column in columns
             if column["id"] not in {item["id"] for item in BASE_COLUMNS}
-            and column["type"] == "numeric"
+            and (column["type"] == "numeric" or column["id"] in trial_attributes)
             and (selected is None or column["id"] in selected)
         ],
         "metrics": [{"label": name, "value": metric} for metric, name in metrics.items()],
@@ -396,8 +476,9 @@ def load_overview_runs(
 def load_selected_statistics(
     handler: Any, data: Dict[str, Any], selected: List[str]
 ) -> Dict[str, Any]:
-    """Fill missing metric columns while retaining previously computed values."""
+    """Fill requested statistics and trial attribute lists that have not been loaded."""
     available = {column["id"] for column in data["columns"] if column["type"] == "numeric"}
+    available.update(item["value"] for item in data.get("trial_attributes", []))
     needed = [
         key
         for key in selected
@@ -418,6 +499,7 @@ def load_selected_statistics(
                 database=Path(source["database"]),
                 study_id=source["study_id"],
                 user_attribute_names=source["user_attributes"],
+                trial_attribute_names=source.get("trial_attributes", []),
             )
         else:
             run = handler.update_run(row["id"])
@@ -491,12 +573,13 @@ def group_filter_rows(
     numeric = {column["id"] for column in data["columns"] if column["type"] == "numeric"}
     if target not in numeric:
         return rows
-    base = {column["id"] for column in BASE_COLUMNS}
+    deferred = numeric - {column["id"] for column in BASE_COLUMNS}
+    deferred.update(item["value"] for item in data.get("trial_attributes", []))
     if any(
-        key in numeric - base and key not in data.get("computed_columns", [])
+        key in deferred and key not in data.get("computed_columns", [])
         for key in [*group_by, target]
     ):
-        return rows  # Keep the current rows visible while a required statistic is loaded.
+        return rows  # Keep the current rows visible while a required column is loaded.
     winners = {}
     for row in rows:
         group, value = tuple(row.get(key) for key in group_by), row.get(target)
@@ -621,22 +704,22 @@ def column_choices(data: Optional[Dict[str, Any]], query: str, selected: List[st
                 open=True,
             )
         )
-    study_options = [
-        item
-        for item in (data or {}).get("study_attributes", [])
-        if query in item["label"].casefold()
-    ]
-    if study_options:
+    for source, title in [("study", "Study attributes"), ("trial", "Trial attributes")]:
+        options = [
+            item
+            for item in (data or {}).get(f"{source}_attributes", [])
+            if query in item["label"].casefold()
+        ]
+        if not options:
+            continue
         groups.append(
             html.Details(
                 [
-                    html.Summary(f"Study attributes ({len(study_options)})"),
+                    html.Summary(f"{title} ({len(options)})"),
                     dcc.Checklist(
-                        id={"type": "all-runs-column-choice", "metric": "study_attr"},
-                        options=study_options,
-                        value=[
-                            item["value"] for item in study_options if item["value"] in selected
-                        ],
+                        id={"type": "all-runs-column-choice", "metric": f"{source}_attr"},
+                        options=options,
+                        value=[item["value"] for item in options if item["value"] in selected],
                         labelStyle={"display": "flex"},
                         className="all-runs-column-checklist",
                     ),
@@ -1119,7 +1202,7 @@ class AllRunsOverview(Plugin):
                 dbc.Tabs(
                     [
                         dbc.Tab(label="All Studies", tab_id="all-studies"),
-                        dbc.Tab(label="Selected Studies", tab_id="selected-studies"),
+                        dbc.Tab(label="Configurations", tab_id="selected-studies"),
                         dbc.Tab(label="Study Lineage", tab_id="study-lineage"),
                     ],
                     id="all-runs-tabs",
@@ -1177,7 +1260,7 @@ class AllRunsOverview(Plugin):
                                                 className="all-runs-column-tree",
                                             ),
                                             html.Div(
-                                                "Select statistics to show as columns.",
+                                                "Select columns to show in the table.",
                                                 className="all-runs-column-footer",
                                             ),
                                         ],

@@ -5,8 +5,9 @@ import numpy as np
 import plotly.graph_objects as go
 import pytest
 from dash import dcc
-from ConfigSpace import ConfigurationSpace
+from ConfigSpace import ConfigurationSpace, Float
 
+import deepcave
 from deepcave.plugins.objective import cost_over_time
 from deepcave.plugins.objective import performance_cost
 from deepcave.runs.converters.deepcave import DeepCAVERun
@@ -18,6 +19,7 @@ from deepcave.utils.run_comparison import (
     comparison_rows,
     comparison_state,
     prepare_distribution,
+    search_space_figure,
 )
 
 
@@ -229,23 +231,94 @@ def test_load_outputs_only_renders_passed_studies(monkeypatch):
     assert list(figure.data[1].x) == [0]
 
 
-def _comparison_run(name):
+def _comparison_run(name, metrics=("score", "loss"), score_direction="upper"):
+    objectives = {
+        "score": Objective("score", optimize=score_direction),
+        "loss": Objective("loss"),
+        "extra": Objective("extra"),
+    }
     run = DeepCAVERun(
         name,
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
-        objectives=[Objective("score", optimize="upper"), Objective("loss")],
+        objectives=[objectives[metric] for metric in metrics],
     )
     run.path = Path("/tmp") / name
     for index, (duration, score, budget) in enumerate([(1, 4, 1), (2, 7, 2), (3, 6, 2)]):
+        values = {"score": score, "loss": 10 - score, "extra": 100 + score}
         run.add(
             config={"x": index / 4},
-            costs=[score, 10 - score],
+            costs=[values[metric] for metric in metrics],
             start_time=0,
             end_time=duration,
             budget=budget,
             seed=0,
         )
     return run
+
+
+@pytest.mark.parametrize("derived", [False, True])
+def test_comparison_resolves_selected_metric_per_run(monkeypatch, derived):
+    monkeypatch.setattr(DeepCAVERun, "prefix", "Optuna")
+    primary = _comparison_run("primary")
+    reordered = _comparison_run("reordered", ("loss", "extra", "score"))
+    opposite = _comparison_run("opposite", score_direction="lower" if not derived else "upper")
+    missing = _comparison_run("missing", ("loss", "extra"))
+    state = {"value": "objective:0", "direction": "upper"}
+    if derived:
+        primary.meta["user_attr_objectives"] = {"score": 0}
+        reordered.meta["user_attr_objectives"] = {"score": 2}
+        state = {"value": "user_attr:score", "direction": "lower"}
+    runs = {run.id: run for run in (primary, reordered, opposite, missing)}
+
+    callbacks = {}
+
+    def register_callback(*_args, **_kwargs):
+        def decorate(callback):
+            callbacks[callback.__name__] = callback
+            return callback
+
+        return decorate
+
+    monkeypatch.setattr(deepcave, "_api_mode", False)
+    monkeypatch.setattr(
+        deepcave,
+        "run_handler",
+        SimpleNamespace(get_runs=lambda: list(runs.values()), get_run=runs.__getitem__),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        deepcave,
+        "app",
+        SimpleNamespace(
+            callback=register_callback, clientside_callback=lambda *_args, **_kwargs: None
+        ),
+        raising=False,
+    )
+    cache = SimpleNamespace(get=lambda *_args: None, set=lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(deepcave, "c", cache, raising=False)
+    monkeypatch.setattr(deepcave, "rc", cache, raising=False)
+    monkeypatch.setattr(cost_over_time, "save_image", lambda *_args: None)
+    monkeypatch.setattr(performance_cost.Configurations, "get_link", lambda *_args: "/config")
+
+    plugin = cost_over_time.CostOverTime()
+    plugin.check_runs_compatibility([primary])
+    inputs = plugin.load_inputs()
+    inputs.update(plugin.load_additional_run_inputs(primary, state))
+    assert [option["value"] for option in inputs["additional_runs"]["options"]] == [reordered.id]
+    inputs["additional_runs"]["value"] = [reordered.id, opposite.id, missing.id]
+    controls = plugin._dict_to_list(inputs, input=True)
+    updated = callbacks["plugin_output_update"](0, primary.id, *controls, state, {})
+    distribution, trajectory, performance, elite, search_space, search_space_style = updated
+
+    assert list(plugin.raw_outputs) == [primary.id, reordered.id]
+    assert plugin.raw_outputs[primary.id]["objective_id"] == 0
+    assert plugin.raw_outputs[reordered.id]["objective_id"] == 2
+    assert list(distribution.data[1].x) == [7, 6]
+    assert list(trajectory.data[-1].y) == ([7, 6] if derived else [7])
+    assert list(performance.data[2].y) == [7, 6]
+    assert list(elite.data[2].y) == ([6] if derived else [7])
+    assert [trace.legendgroup for trace in search_space.data] == [primary.id, reordered.id]
+    assert search_space_style["minWidth"].endswith("px")
 
 
 @pytest.mark.parametrize("objective_id", [0, 1])
@@ -382,8 +455,14 @@ def test_responsive_panels_keep_data_axes_colors_visibility_and_drilldown(monkey
     panels = cost_over_time.CostOverTime.load_outputs(
         runs, {**inputs, "comparison_panels": True}, outputs
     )
-    assert list(panels) == ["distribution", "running_best", "performance_cost", "elite"]
-    for index, output in enumerate(panels.values(), 1):
+    assert list(panels) == [
+        "distribution", "running_best", "performance_cost", "elite", "search_space"
+    ]
+    search_space = panels["search_space"]["figure"]
+    assert search_space.layout.annotations[0].text == "x"
+    assert search_space.layout.showlegend is False
+    assert [trace.visible for trace in search_space.data] == [True, False, True]
+    for index, output in enumerate(list(panels.values())[:4], 1):
         figure = next(iter(output.values()))
         xref = f"x{index}" if index > 1 else "x"
         original = [trace for trace in combined.data if trace.xaxis == xref]
@@ -422,16 +501,20 @@ def test_responsive_panels_keep_data_axes_colors_visibility_and_drilldown(monkey
                 )
 
 
-def test_output_layout_registers_four_responsive_graphs():
+def test_output_layout_registers_responsive_graphs():
     registered = []
     layout = cost_over_time.CostOverTime.get_output_layout(
         lambda name, *_: registered.append(name) or name
     )
-    assert registered == ["distribution", "running_best", "performance_cost", "elite"]
+    assert registered == ["distribution", "running_best", "performance_cost", "elite", "search_space"]
     assert layout.className == "run-comparison-grid"
-    assert all(card.children[1].responsive for card in layout.children)
+    assert all(card.children[1].responsive for card in layout.children[:4])
+    search_space = layout.children[-1]
+    assert search_space.children[0].children == "Search Space Comparison"
+    assert search_space.children[1].children.responsive
     header = layout.children[0].children[0]
     assert header.children[0].children == "Objective Distribution"
+    assert layout.children[3].children[0].children == "Elite Trials"
     toggle = header.children[1]
     assert toggle.id == DISTRIBUTION_MODE_ID
     assert toggle.value == "probability"
@@ -439,6 +522,61 @@ def test_output_layout_registers_four_responsive_graphs():
     source = layout.children[0].children[2]
     assert isinstance(source, dcc.Store)
     assert layout.children[0].children[1].id == source.id + "-graph"
+
+
+def test_search_space_uses_union_of_varied_parameters_and_declared_bounds():
+    first_space = ConfigurationSpace(space={"fixed": 1, "depth": (2, 14), "mode": ["fast"]})
+    first_space.add(
+        Float(
+            "rate",
+            (0.0000999, 0.100001),
+            log=True,
+            meta={"optuna_bounds": (0.0001, 0.1)},
+        )
+    )
+    second_space = ConfigurationSpace(
+        space={"fixed": 2, "depth": 7, "mode": ["fast", "slow"], "trees": (10, 100)}
+    )
+    runs = [
+        SimpleNamespace(id="first", name="First", configspace=first_space),
+        SimpleNamespace(id="second", name="Second", configspace=second_space),
+    ]
+    state = comparison_state(["first", "second"], {"hidden": ["second"]})
+    figure = search_space_figure(runs, state)
+
+    assert [annotation.text for annotation in figure.layout.annotations] == [
+        "rate", "trees", "depth", "mode"
+    ]
+    assert figure.layout.yaxis4.ticktext == ("fast", "slow")
+    assert figure.layout.yaxis.type == "log"
+    for axis in figure.select_xaxes():
+        assert axis.title.text == "Runs"
+        assert axis.showticklabels is False
+    traces = {(trace.xaxis, trace.legendgroup): trace for trace in figure.data}
+    fixed_depth = traces["x3", "second"]
+    assert fixed_depth.y == (7,)
+    assert fixed_depth.mode == "markers"
+    assert traces["x", "first"].y == (0.0001, 0.1)
+    assert ("x", "second") not in traces
+    assert traces["x2", "second"].visible is False
+    assert traces["x2", "second"].line.color == state["colors"]["second"]
+    assert not search_space_figure(
+        [SimpleNamespace(configspace=ConfigurationSpace(space={"fixed": ["only"]}))], state
+    ).data
+
+
+def test_search_space_orders_parameters_by_pairwise_overlap():
+    runs = []
+    for index, (lower, choices) in enumerate([(1.0, ["a", "b", "c"]), (10.0, ["a", "b"])]):
+        space = ConfigurationSpace(space={"a_linear": (lower, 100.0), "m_choices": choices})
+        space.add([Float("z_log", (lower, 100.0), log=True), Float("b_same", (0.0, 1.0))])
+        runs.append(SimpleNamespace(id=str(index), name=str(index), configspace=space))
+
+    figure = search_space_figure(runs, comparison_state([run.id for run in runs], {}))
+
+    assert [annotation.text for annotation in figure.layout.annotations] == [
+        "z_log", "m_choices", "a_linear", "b_same"
+    ]
 
 
 @pytest.mark.parametrize(

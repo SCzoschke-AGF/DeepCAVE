@@ -64,24 +64,15 @@ def test_summary_registration_and_single_run_controls(run):
         return name
 
     layout = plugin.get_input_layout(register)
-    assert list(registered) == [
-        "budget_id", "highlight_mode", "top_percent", "deactivate_tooltips"
-    ]
-    selector = layout[0].children[2]
-    assert selector.className == "multi-metrics-segmented"
-    assert [option["label"] for option in selector.options] == ["None", "Pareto front", "Elite trials"]
-    assert inputs["highlight_mode"]["value"] == "pareto"
-    assert inputs["top_percent"]["value"] == 5
-    assert registered["highlight_mode"]["filter"] is True
-    assert registered["top_percent"]["filter"] is True
-    assert inputs["deactivate_tooltips"]["value"] is False
+    assert list(registered) == ["budget_id", "deactivate_tooltips"]
+    percent_group, switch = layout[0].children[3].children
+    assert percent_group.children[1].value == 5
+    assert switch.label == "Hide tooltips"
     assert registered["deactivate_tooltips"]["filter"] is True
     assert plugin.get_filter_layout(
         lambda name, *args: register(name, *args, filter=True)
     ) == []
-    assert list(registered) == [
-        "budget_id", "highlight_mode", "top_percent", "deactivate_tooltips", "importance_view"
-    ]
+    assert list(registered) == ["budget_id", "deactivate_tooltips", "importance_view"]
     assert registered["importance_view"]["filter"] is True
     assert inputs["importance_view"]["value"] == "objective"
     assert [option["value"] for option in inputs["importance_view"]["options"]] == [
@@ -89,6 +80,20 @@ def test_summary_registration_and_single_run_controls(run):
     ]
     assert "elite_fraction" not in inputs
     assert "xaxis" not in inputs
+
+
+def test_highlight_mode_uses_tabs():
+    layout = run_overview.RunOverview.get_input_layout(lambda name, *_, **__: name)
+    selector = layout[0].children[2]
+    assert isinstance(selector, dcc.Tabs)
+    assert selector.id == run_overview.HIGHLIGHT_ID
+    assert [(tab.label, tab.value) for tab in selector.children] == [
+        ("None", "none"),
+        ("Pareto front", "pareto"),
+        ("Elite trials", "top"),
+    ]
+    assert selector.value == "pareto"
+    assert selector.persistence and selector.persistence_type == "local"
 
 
 @pytest.mark.parametrize(
@@ -108,7 +113,13 @@ def test_callback_registration_only_requires_comparison_controls_on_comparison_p
         return decorator
 
     monkeypatch.setattr(deepcave, "_api_mode", False)
-    monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=register_callback), raising=False)
+    clientside_callback = Mock()
+    monkeypatch.setattr(
+        deepcave,
+        "app",
+        SimpleNamespace(callback=register_callback, clientside_callback=clientside_callback),
+        raising=False,
+    )
     for name in ("c", "rc", "run_handler"):
         monkeypatch.setattr(deepcave, name, SimpleNamespace(), raising=False)
     comparison_callbacks = Mock()
@@ -123,6 +134,19 @@ def test_callback_registration_only_requires_comparison_controls_on_comparison_p
         comparison_callbacks.assert_called_once_with(plugin)
     else:
         comparison_callbacks.assert_not_called()
+        assert run_overview.HIGHLIGHT_ID not in input_ids
+        assert run_overview.TOP_PERCENT_ID not in input_ids
+        _, target, base, mode, percent = clientside_callback.call_args.args
+        assert target.component_id == run_overview.GRAPH_ID
+        assert base.component_id == plugin.get_internal_output_id("graph_base")
+        assert mode.component_id == run_overview.HIGHLIGHT_ID
+        assert percent.component_id == run_overview.TOP_PERCENT_ID
+        (toolbar,) = plugin.get_input_layout(plugin.register_input)
+        mode_control = toolbar.children[2]
+        percent_control = toolbar.children[3].children[0].children[1]
+        for control in (mode_control, percent_control):
+            assert control.persistence is True
+            assert control.persistence_type == "local"
 
 
 def test_output_layout_keeps_full_figures_in_separate_graphs():
@@ -130,14 +154,19 @@ def test_output_layout_keeps_full_figures_in_separate_graphs():
     layout = run_overview.RunOverview.get_output_layout(
         lambda name, *_: registered.append(name) or name
     )
-    assert registered == ["graph", "objective_importance"]
-    performance, importance = layout.children
+    assert registered == ["objective_importance", "importance_legend", "graph_base"]
+    performance, importance, base = layout.children
     assert performance.children[0].children == "Performance vs. Computational Cost"
     assert isinstance(performance.children[1], dcc.Graph)
+    assert performance.children[1].id == run_overview.GRAPH_ID
+    assert isinstance(base, dcc.Store)
+    assert base.id == "graph_base"
     assert importance.children[0].children == "fANOVA Feature Importance"
-    importance_graph, view_control = importance.children[1].children
+    chart_column, legend_column = importance.children[1].children
+    importance_graph, view_control = chart_column.children
     assert importance_graph.id == "objective_importance"
     assert importance_graph.style["height"] == "500px"
+    assert legend_column.children.id == "importance_legend"
     label, selector = view_control.children
     assert label.children == "Importance"
     assert selector.id == "run_overview-importance_view-input"
@@ -162,7 +191,7 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
     assert run_overview.calculate_importances is cost_efficiency.calculate_importances
     monkeypatch.setattr(run_overview, "calculate_importances", importance)
     monkeypatch.setattr(cost_efficiency, "calculate_importances", importance)
-    inputs = {"objective_id": objective_id, "budget_id": 1}
+    inputs = {"objective_id": objective_id, "budget_id": 1, "deactivate_tooltips": False}
     outputs = run_overview.RunOverview.process(run, inputs)
     cost_inputs = {"objective_id": objective_id, "trials": "budget:1", "importance_view": 1}
     cost_outputs = cost_efficiency.CostEfficiency.process(run, cost_inputs)
@@ -177,9 +206,8 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
     assert list(scatter.x) == pytest.approx([duration, 12])
     assert list(scatter.y) == ([4, 3] if objective_id == 0 else [1, 2])
     assert [list(row) for row in scatter.customdata] == [[0, 1], [0, 2]]
-    assert "Trial 1" in scatter.hovertext[0]
-    assert "Trial duration:" in scatter.hovertext[0]
-    assert "Open configuration" in scatter.hovertext[0]
+    assert scatter.hovertext is None
+    assert scatter.hoverinfo == "none"
     histogram = next(trace for trace in figure.data if trace.type == "histogram")
     assert histogram.x is None
     assert list(histogram.y) == list(scatter.y)
@@ -226,8 +254,10 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
     assert importance.layout.xaxis.title.text == "Objective Importance"
     assert importance.layout.annotations[0].text == "x"
     assert importance.layout.annotations[0].captureevents is True
-    native = performance_cost.PerformanceCost.load_outputs(run, inputs, outputs["performance_cost"])
-    # Preserve native trial and Pareto traces, including configuration links.
+    native = performance_cost.PerformanceCost.load_outputs(
+        run, {**inputs, "deactivate_tooltips": True}, outputs["performance_cost"]
+    )
+    # Preserve the native trial and Pareto traces with hover disabled.
     assert [trace.to_plotly_json() for trace in figure.data[:2]] == [
         {**trace.to_plotly_json(), "xaxis": "x", "yaxis": "y"} for trace in native.data
     ]
@@ -247,7 +277,7 @@ def test_top_percent_highlights_objective_elite_without_filtering(
         run_overview, "calculate_importances",
         lambda *_, **_kwargs: {"objective": {"x": 0.75}, "cost": {"x": 0.25}, "errors": {}},
     )
-    inputs = {"objective_id": objective_id, "budget_id": 1}
+    inputs = {"objective_id": objective_id, "budget_id": 1, "deactivate_tooltips": False}
     outputs = run_overview.RunOverview.process(run, inputs)
     baseline = run_overview.RunOverview.load_outputs(run, inputs, outputs)
     rendered = run_overview.RunOverview.load_outputs(
@@ -261,7 +291,8 @@ def test_top_percent_highlights_objective_elite_without_filtering(
     assert len(elite.x) == count
     assert list(elite.customdata[0]) == [0, 1]
     assert elite.y[0] == (4 if objective_id == 0 else 1)
-    assert "Open configuration" in elite.hovertext[0]
+    assert elite.hovertext is None
+    assert elite.hoverinfo == "none"
     figure = rendered["graph"]["figure"]
     if count == 1:
         # The threshold coincides with the best value; draw and label it only once.
@@ -295,28 +326,47 @@ def test_top_percent_highlights_objective_elite_without_filtering(
     )
 
 
-@pytest.mark.parametrize("importance_view", ["objective", "cost", "comparison"])
-def test_tooltip_switch_disables_both_plots_and_restores_hover(run, monkeypatch, importance_view):
+@pytest.mark.parametrize(
+    "highlight_mode, importance_view",
+    [("pareto", "objective"), ("top", "cost"), ("none", "comparison")],
+)
+def test_tooltip_switch_only_controls_histogram_and_importance(
+    run, monkeypatch, highlight_mode, importance_view
+):
+    plugin = run_overview.RunOverview()
+    plugin.check_runs_compatibility([run])
+    assert plugin.load_inputs()["deactivate_tooltips"]["value"] is True
+    (toolbar,) = plugin.get_input_layout(lambda name, *_args, **_kwargs: name)
+    _, switch = toolbar.children[3].children
+    assert switch.id == "deactivate_tooltips"
+    assert switch.value is True
     monkeypatch.setattr(
         run_overview, "calculate_importances",
         lambda *_, **_kwargs: {"objective": {"x": 0.75}, "cost": {"x": 0.25}, "errors": {}},
     )
     inputs = {
-        "objective_id": 0, "budget_id": 1, "highlight_mode": "top",
+        "objective_id": 0, "budget_id": 1, "highlight_mode": highlight_mode,
         "importance_view": importance_view,
     }
     outputs = run_overview.RunOverview.process(run, inputs)
-    baseline = run_overview.RunOverview.load_outputs(run, inputs, outputs)
-    disabled = run_overview.RunOverview.load_outputs(
-        run, {**inputs, "deactivate_tooltips": True}, outputs
-    )
-    restored = run_overview.RunOverview.load_outputs(
+    tooltip_builder = Mock()
+    monkeypatch.setattr(performance_cost, "get_hovertext_from_config", tooltip_builder)
+    disabled = run_overview.RunOverview.load_outputs(run, inputs, outputs)
+    enabled = run_overview.RunOverview.load_outputs(
         run, {**inputs, "deactivate_tooltips": False}, outputs
     )
+    tooltip_builder.assert_not_called()
+    for rendered in (disabled, enabled):
+        *scatter_traces, histogram = rendered["graph"]["figure"].data
+        assert histogram.type == "histogram"
+        assert "Trials: %{x}" in histogram.hovertemplate
+        for trace in scatter_traces:
+            assert trace.type == "scatter"
+            assert trace.hovertext is None
+            assert trace.hoverinfo == "none"
     for name in ("graph", "objective_importance"):
-        assert baseline[name]["figure"].layout.hovermode is not False
         assert disabled[name]["figure"].layout.hovermode is False
-        assert restored[name]["figure"].to_json() == baseline[name]["figure"].to_json()
+        assert enabled[name]["figure"].layout.hovermode is not False
 
 
 def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
@@ -327,7 +377,10 @@ def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
         return {"objective": {"x": 0.75}, "cost": {"x": 0.25}, "errors": {}}
 
     monkeypatch.setattr(run_overview, "calculate_importances", importance)
-    inputs = {"objective_id": 0, "budget_id": 1, "highlight_mode": "top"}
+    inputs = {
+        "objective_id": 0, "budget_id": 1, "highlight_mode": "top",
+        "deactivate_tooltips": False,
+    }
     outputs = run_overview.RunOverview.process(run, inputs)
     cost, comparison = cost_efficiency.importance_figures(
         run,
@@ -342,6 +395,14 @@ def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
             run, {**inputs, "importance_view": view}, outputs
         )
         assert rendered["objective_importance"]["figure"].to_json() == expected.to_json()
+        title, legend = rendered["importance_legend"]["children"]
+        assert title.children == "Parameters"
+        assert [item.children[1].children for item in legend.children] == list(
+            expected.data[0].customdata
+        )
+        assert [item.children[0].style["backgroundColor"] for item in legend.children] == list(
+            expected.data[0].marker.color
+        )
     assert len(calls) == 1
     assert list(comparison.data[0].x) == [0.25]
     assert list(comparison.data[0].y) == [0.75]
@@ -365,6 +426,7 @@ def test_unavailable_importance_is_explained(run, monkeypatch, view):
     outputs = run_overview.RunOverview.process(run, inputs)
     outputs["performance_cost"]["trials"] = []
     rendered = run_overview.RunOverview.load_outputs(run, inputs, outputs)
+    assert rendered["importance_legend"]["children"] == []
     figure = rendered["objective_importance"]["figure"]
     expected = "Insufficient duration trials." if view == "cost" else "Insufficient objective trials."
     message = next(a for a in figure.layout.annotations if a.text == expected)

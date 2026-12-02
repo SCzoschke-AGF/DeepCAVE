@@ -526,10 +526,6 @@ class MultiMetricsComparison(DynamicPlugin):
         return [
             html.Div(
                 [
-                    html.P(
-                        "Compare two metrics, analyze top trials and their agreement.",
-                        className="multi-metrics-subtitle",
-                    ),
                     html.Div(
                         [
                             field(

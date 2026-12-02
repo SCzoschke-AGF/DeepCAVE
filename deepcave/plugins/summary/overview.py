@@ -149,33 +149,25 @@ class Overview(DynamicPlugin):
         List[Any]
             The layouts for the output block.
         """
+        kpis = html.Div(id=register("card", "children"), className="run-metadata-kpis")
+        meta = _section("Meta", "file-alt", html.Div(id=register("meta", "children")))
+        objectives = _section(
+            "Objectives", "bullseye", html.Div(id=register("objectives", "children"))
+        )
+        failed_trials = _section(
+            "Failed Trials", "exclamation-triangle", html.Div(id=register("status_details", "children"))
+        )
+        configspace = _section(
+            "Configuration Space", "sliders-h", html.Div(id=register("configspace", "children"))
+        )
         return [
             html.Div(
                 [
-                    html.Div(id=register("card", "children"), className="run-metadata-kpis"),
+                    kpis,
                     html.Div(
                         [
-                            _section("Meta", "file-alt", html.Div(id=register("meta", "children"))),
-                            _section(
-                                "Objectives",
-                                "bullseye",
-                                html.Div(id=register("objectives", "children")),
-                            ),
-                        ],
-                        className="run-metadata-grid",
-                    ),
-                    html.Div(
-                        [
-                            _section(
-                                "Failed Trials",
-                                "exclamation-triangle",
-                                html.Div(id=register("status_details", "children")),
-                            ),
-                            _section(
-                                "Configuration Space",
-                                "sliders-h",
-                                html.Div(id=register("configspace", "children")),
-                            ),
+                            html.Div([meta, failed_trials], className="run-metadata-column"),
+                            html.Div([objectives, configspace], className="run-metadata-column"),
                         ],
                         className="run-metadata-grid",
                     ),

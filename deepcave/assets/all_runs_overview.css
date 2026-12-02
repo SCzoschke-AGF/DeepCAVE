@@ -27,24 +27,17 @@
 }
 
 .all-runs-tabs {
+    --run-tab-accent: light-dark(#5743e6, #aa9bff);
     margin-bottom: 12px;
 }
 
 .all-runs-tabs .nav-tabs {
-    border-color: var(--run-border);
+    border-bottom: 0;
 }
 
 .all-runs-tabs .nav-link {
-    padding: 7px 10px;
-    color: var(--run-muted);
-    border-top-left-radius: var(--run-radius);
-    border-top-right-radius: var(--run-radius);
-}
-
-.all-runs-tabs .nav-link.active {
-    color: var(--run-text);
-    background: var(--run-bg);
-    border-color: var(--run-border) var(--run-border) var(--run-bg);
+    margin-bottom: 0;
+    border-radius: 0;
 }
 
 .all-runs-column-menu > summary,

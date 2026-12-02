@@ -84,13 +84,15 @@
 
         // The column ID preserves the original name and source independently of display labels.
         const [metric, statistic] = JSON.parse(id);
-        const [source, name] = metric === "study_attr" ? [metric, statistic] : JSON.parse(metric);
+        const isAttribute = metric === "study_attr" || metric === "trial_attr";
+        const [source, name] = isAttribute ? [metric, statistic] : JSON.parse(metric);
         const sourceLabel = {
             objective: "Objective",
             user_attr: "User attribute",
             study_attr: "Study attribute",
+            trial_attr: "Trial attribute",
         }[source];
-        const metadata = source === "study_attr"
+        const metadata = isAttribute
             ? sourceLabel : sourceLabel + " · " + statistic[0].toUpperCase() + statistic.slice(1);
         const details = document.createElement("span");
         details.className = "all-runs-metric-header";

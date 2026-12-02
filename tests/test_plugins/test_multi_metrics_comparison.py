@@ -134,8 +134,7 @@ def test_input_controls_use_compact_groups_with_directions_under_advanced():
         lambda name, attribute="value", **_kwargs: registered.append(name) or name
     )
 
-    subtitle, primary, secondary = controls.children
-    assert subtitle.children == "Compare two metrics, analyze top trials and their agreement."
+    primary, secondary = controls.children
     assert primary.className == "multi-metrics-toolbar__primary"
     assert secondary.className == "multi-metrics-toolbar__secondary"
     assert isinstance(primary.children[2].children[1], dbc.RadioItems)

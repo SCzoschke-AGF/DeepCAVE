@@ -36,7 +36,7 @@ from dash.exceptions import PreventUpdate
 
 from deepcave import app, c, notification, queue, rc, run_handler
 from deepcave.layouts import Layout
-from deepcave.runs import NotMergeableError, Status
+from deepcave.runs import NotMergeableError
 from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.handler import (
     DATA_SEED_ATTRIBUTE_CACHE_KEY,
@@ -44,7 +44,6 @@ from deepcave.runs.handler import (
     OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY,
     RUN_ABBREV_AS_NAME_CACHE_KEY,
     RUN_ABBREV_ATTRIBUTES_CACHE_KEY,
-    get_run_abbreviation,
 )
 from deepcave.utils.global_objective import (
     OBJECTIVE_LABELS_CACHE_KEY,
@@ -97,7 +96,6 @@ class GeneralLayout(Layout):
         )
         self._callback_run_abbrev_as_name()
         self._callback_objective_labels()
-        self._callback_display_selected_runs()
         self._callback_manage_run()
         self._callback_display_groups()
         self._callback_manage_groups()
@@ -372,175 +370,26 @@ class GeneralLayout(Layout):
             c.set(OBJECTIVE_LABELS_CACHE_KEY, value=labels)
             return labels, f"Saved label for {name}." if label else f"Restored the name {name}."
 
-    def _callback_display_selected_runs(self) -> None:
-        """Display the selected runs."""
-        outputs = [
-            Output("general-selected-runs-container", "children"),
-            Output("general-selected-runs-count", "children"),
-        ]
-        inputs = [
-            Input("general-selected-runs", "data"),
-            Input(SAMPLER_ATTRIBUTE_ID, "value"),
-            Input(RUN_ABBREV_ATTRIBUTES_ID, "value"),
-            Input(RUN_ABBREV_AS_NAME_ID, "value"),
-        ]
-
-        @app.callback(outputs, inputs)  # type: ignore
-        def callback(
-            run_paths: List[str],
-            sampler_attribute: Optional[str] = None,
-            abbrev_attributes: Optional[List[str]] = None,
-            use_abbrev_as_name: bool = False,
-        ):
-            """
-            Display the selected runs.
-
-            Parameters
-            ----------
-            run_paths : List[str]
-                The run paths.
-            sampler_attribute : Optional[str]
-                Triggers a refresh after the sampler attribute selection changes.
-            abbrev_attributes : Optional[List[str]]
-                User attributes joined in selection order to form the run abbreviation.
-            use_abbrev_as_name : bool
-                Triggers a refresh after the central display-name preference is applied.
-            """
-            rows = []
-
-            for i, run_path in enumerate(run_paths or []):
-                run_name = run_handler.get_run_name(run_path)
-                run = run_handler.runs.get(run_path)
-                successful_trials = (
-                    sum(trial.status == Status.SUCCESS for trial in run.history)
-                    if run is not None
-                    else "—"
-                )
-                hyperparameters = len(run.configspace) if run is not None else "—"
-                sampler = (
-                    (run.get_meta().get("optuna_sampler") or "Unknown") if run is not None else "—"
-                )
-                if isinstance(sampler, list):
-                    sampler = str(sampler)
-                study_name = get_run_abbreviation(run, abbrev_attributes)
-
-                rows.append(
-                    html.Tr(
-                        [
-                            html.Td(
-                                [
-                                    html.Div(run_name, className="general-run-name"),
-                                ],
-                            ),
-                            html.Td(
-                                dbc.Badge(
-                                    str(study_name),
-                                    color="success",
-                                    pill=True,
-                                    className="text-wrap",
-                                )
-                                if study_name is not None and study_name != ""
-                                else "—"
-                            ),
-                            html.Td(successful_trials),
-                            html.Td(hyperparameters),
-                            html.Td(sampler),
-                            html.Td(
-                                [
-                                    dbc.Button(
-                                        [
-                                            html.I(
-                                                className="far fa-trash-alt",
-                                                **{"aria-hidden": "true"},
-                                            ),
-                                            html.Span(
-                                                f"Remove {run_name}", className="visually-hidden"
-                                            ),
-                                        ],
-                                        id={"type": "general-dynamic-remove-run", "index": i},
-                                        color="danger",
-                                        outline=True,
-                                        size="sm",
-                                        title=f"Remove {run_name}",
-                                        className="general-run-remove",
-                                    ),
-                                    dcc.Store(
-                                        id={
-                                            "type": "general-dynamic-selected-run-path",
-                                            "index": i,
-                                        },
-                                        data=run_path,
-                                    ),
-                                ],
-                                className="general-run-actions",
-                            ),
-                        ],
-                    )
-                )
-
-            count = len(rows)
-            if not rows:
-                rows = [
-                    html.Tr(html.Td("No runs selected.", colSpan=6, className="general-runs-empty"))
-                ]
-
-            table = html.Table(
-                [
-                    html.Thead(
-                        html.Tr(
-                            [
-                                html.Th("Run Name", scope="col"),
-                                html.Th("Run Abbrev.", scope="col", className="general-run-batch"),
-                                html.Th(
-                                    "Successful Trials", scope="col", className="general-run-trials"
-                                ),
-                                html.Th(
-                                    "Hyperparameters",
-                                    scope="col",
-                                    className="general-run-hyperparameters",
-                                ),
-                                html.Th("Sampler", scope="col", className="general-run-sampler"),
-                                html.Th("Actions", scope="col", className="general-run-actions"),
-                            ]
-                        )
-                    ),
-                    html.Tbody(rows),
-                ],
-                className="general-runs-table",
-                **{"aria-label": "Selected runs"},
-            )
-            return table, f"{count} {'run' if count == 1 else 'runs'}"
-
     def _callback_manage_run(self) -> None:
         """Keep the overview checkboxes and the selected studies in sync."""
         outputs = [
-            Output({"type": "general-dynamic-remove-run", "index": ALL}, "n_clicks"),
             Output("general-selected-runs", "data"),
             Output("general-optuna-import-trigger", "data"),
             Output("all-runs-table", "selected_rows"),
         ]
 
         inputs = [
-            Input({"type": "general-dynamic-remove-run", "index": ALL}, "n_clicks"),
             Input("all-runs-table", "selected_rows"),
             Input("all-runs-table", "data"),
         ]
 
         states = [
-            State({"type": "general-dynamic-selected-run-path", "index": ALL}, "data"),
             State("general-optuna-import-trigger", "data"),
             State("general-selected-runs", "data"),
         ]
 
         @app.callback(outputs, inputs, states)  # type: ignore
-        def callback(
-            remove_n_clicks,
-            selected_rows,
-            rows,
-            selected_run_paths,
-            optuna_import_trigger,
-            previous_paths,
-        ):
+        def callback(selected_rows, rows, optuna_import_trigger, previous_paths):
             """Import newly checked studies; data refreshes only restore existing selections."""
             rows = rows or []
             before = list(run_handler.get_selected_run_paths())
@@ -582,11 +431,6 @@ class GeneralLayout(Layout):
                         except Exception as exception:
                             self.logger.exception("Could not select study.")
                             notification.update(str(exception))
-            elif isinstance(ctx.triggered_id, dict):
-                for n_click, run_path in zip(remove_n_clicks, selected_run_paths):
-                    if not n_click:
-                        continue
-                    run_handler.remove_run(run_path)
             paths = list(run_handler.get_selected_run_paths())
             if paths != before:
                 run_handler.update_groups()
@@ -597,7 +441,6 @@ class GeneralLayout(Layout):
             ]
 
             return (
-                [None for _ in remove_n_clicks],
                 paths if paths != previous_paths else no_update,
                 optuna_import_trigger if paths != before else no_update,
                 checked if checked != (selected_rows or []) else no_update,
@@ -612,14 +455,16 @@ class GeneralLayout(Layout):
         ]
         inputs = [
             Input("general-add-group", "n_clicks"),
-            Input("general-selected-runs-container", "children"),
+            Input("general-selected-runs", "data"),
+            Input(RUN_ABBREV_ATTRIBUTES_ID, "value"),
+            Input(RUN_ABBREV_AS_NAME_ID, "value"),
             Input("general-group-trigger", "data"),
             State("general-group-container", "children"),
         ]
 
         # Let's take care of the groups here
         @app.callback(outputs, inputs)  # type: ignore
-        def callback(n_clicks: int, _trigger1, _trigger2, children):
+        def callback(n_clicks: int, _paths, _abbrev_attributes, _abbrev_as_name, _revision, children):
             """Display groups."""
 
             def get_layout(
@@ -968,37 +813,6 @@ class GeneralLayout(Layout):
             dcc.Store(id="general-selected-runs", data=[]),
             dcc.Store(id="general-group-trigger", data=0),
             dcc.Store(id=OBJECTIVE_LABELS_STORE_ID, data=c.get(OBJECTIVE_LABELS_CACHE_KEY) or {}),
-            dbc.Card(
-                dbc.CardBody(
-                    [
-                        html.Div(
-                            [
-                                html.H2(
-                                    [
-                                        html.I(
-                                            className="fas fa-play general-card-icon",
-                                            **{"aria-hidden": "true"},
-                                        ),
-                                        "Selected Runs",
-                                    ],
-                                    className="general-card-title",
-                                ),
-                                html.Span(
-                                    "0 runs",
-                                    id="general-selected-runs-count",
-                                    className="general-run-count",
-                                ),
-                            ],
-                            className="general-card-heading",
-                        ),
-                        html.Div(
-                            id="general-selected-runs-container",
-                            className="general-runs-table-wrapper",
-                        ),
-                    ]
-                ),
-                className="general-management-card general-selected-runs-card",
-            ),
             html.Div(
                 [
                     dbc.Card(
@@ -1184,9 +998,8 @@ class GeneralLayout(Layout):
                         ),
                         dbc.Popover(
                             "Select user attributes in the desired order. Values are joined with "
-                            "underscores; missing values are skipped. With no selection, "
-                            "Run Abbrev. remains empty. Enable the checkbox to use abbreviations "
-                            "as run names. Runs without an abbreviation keep their original names.",
+                            "underscores and missing values are skipped. Enable the checkbox to "
+                            "use abbreviations as run names where available.",
                             target="general-run-abbrev-info",
                             trigger="hover focus",
                             placement="top",

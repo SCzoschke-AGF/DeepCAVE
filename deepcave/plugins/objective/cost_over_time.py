@@ -35,15 +35,21 @@ from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 from plotly.subplots import make_subplots
 
-from deepcave import config, interactive, notification
+from deepcave import config, interactive
 from deepcave.constants import COMBINED_BUDGET
 from deepcave.plugins.cost_efficiency import elite_figure
 from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.plugins.objective.performance_cost import PerformanceCost
-from deepcave.runs import AbstractRun, check_equality
-from deepcave.runs.exceptions import NotMergeableError, RunInequality
+from deepcave.runs import AbstractRun
+from deepcave.runs.exceptions import NotMergeableError
 from deepcave.runs.status import Status
-from deepcave.utils.global_objective import objective_display_name, objective_display_names
+from deepcave.utils.global_objective import (
+    apply_main_objective_direction,
+    is_user_attr_objective,
+    objective_display_name,
+    objective_display_names,
+    resolve_main_objective_id,
+)
 from deepcave.utils.analysis_layout import (
     analysis_card,
     analysis_graph,
@@ -59,11 +65,13 @@ from deepcave.utils.performance_cost import (
 )
 from deepcave.utils.run_comparison import (
     DISTRIBUTION_MODE_ID,
+    SEARCH_SPACE_HEIGHT,
     STATE_ID,
     comparison_layout,
     comparison_state,
     prepare_distribution,
     register_comparison_callbacks,
+    search_space_figure,
 )
 from deepcave.utils.styled_plotty import (
     get_hovertext_from_config,
@@ -89,6 +97,30 @@ def performance_cost_data(run: AbstractRun, inputs: Dict[str, Any]) -> Dict[str,
     return prepare_plot_data(rows, maximize=objective.optimize == "upper")
 
 
+def _derived_objective_direction(run: AbstractRun, state: Dict[str, Any]) -> Dict[int, str]:
+    """Return the sidebar's direction override for a derived metric in this run."""
+    value, direction = state.get("value"), state.get("direction")
+    if is_user_attr_objective(value) and direction in ("upper", "lower"):
+        objective_id = resolve_main_objective_id(run, value)
+        if objective_id is not None:
+            return {objective_id: direction}
+    return {}
+
+
+def _matching_objective_id(
+    run: AbstractRun, name: str, direction: str, state: Dict[str, Any]
+) -> Optional[int]:
+    overrides = _derived_objective_direction(run, state)
+    return next(
+        (
+            index
+            for index, objective in enumerate(run.get_objectives())
+            if objective.name == name and overrides.get(index, objective.optimize) == direction
+        ),
+        None,
+    )
+
+
 class CostOverTime(DynamicPlugin):
     """
     A plugin to provide a visualization for the cost over time.
@@ -102,6 +134,7 @@ class CostOverTime(DynamicPlugin):
     """
 
     id = "cost_over_time"
+    processing_version = 1
     main_objective_input = "objective_id"
     name = "Multi-Run Comparison"
     icon = "fas fa-chart-line"
@@ -145,68 +178,71 @@ class CostOverTime(DynamicPlugin):
         """Display the primary and additional runs in one comparison panel."""
         return comparison_layout(register)
 
-    def get_additional_run_candidates(self, active_run: AbstractRun) -> List[AbstractRun]:
-        """Return compatible individual Optuna studies except for the active study."""
+    def get_additional_run_candidates(
+        self, active_run: AbstractRun, objective_state: Any = None
+    ) -> List[AbstractRun]:
+        """Return Optuna studies with the selected metric and the same budget stages."""
         return [
             run
             for run in self.optuna_runs
-            if run.id != active_run.id and self.check_additional_run_compatibility(active_run, run)
+            if run.id != active_run.id
+            and self.check_additional_run_compatibility(active_run, run, objective_state)
         ]
 
+    def check_additional_run_compatibility(
+        self, active_run: AbstractRun, candidate: AbstractRun, objective_state: Any = None
+    ) -> bool:
+        """Match the selected objective by name and optimization direction."""
+        state = objective_state if isinstance(objective_state, dict) else {}
+        objective_id = resolve_main_objective_id(active_run, state.get("value")) or 0
+        objective = active_run.get_objective(objective_id)
+        assert objective is not None
+        direction = _derived_objective_direction(active_run, state).get(
+            objective_id, objective.optimize
+        )
+        return (
+            active_run.get_budgets(include_combined=False)
+            == candidate.get_budgets(include_combined=False)
+            and _matching_objective_id(candidate, objective.name, direction, state) is not None
+        )
+
+    def _apply_global_main_objectives(
+        self, inputs: Dict[str, Any], runs: List[AbstractRun], state: Any
+    ) -> Dict[str, Dict[str, Any]]:
+        """Keep the primary metric fixed while assigning local objective IDs to other runs."""
+        if not self.allow_additional_runs:
+            return super()._apply_global_main_objectives(inputs, runs, state)
+
+        primary, *additional = runs
+        state = state if isinstance(state, dict) else {}
+        value = state.get("value")
+        primary_id = resolve_main_objective_id(primary, value) or 0
+        inputs["objective_id"]["value"] = primary_id
+        self.apply_global_main_objective(inputs, primary, state, include_cache_signature=True)
+        objective = primary.get_objective(primary_id)
+        assert objective is not None
+
+        overrides = {}
+        for run in additional:
+            objective_id = _matching_objective_id(run, objective.name, objective.optimize, state)
+            if objective_id is None:
+                raise PreventUpdate
+            if objective_id in _derived_objective_direction(run, state):
+                apply_main_objective_direction(run, value, state.get("direction"))
+            overrides[run.id] = {"objective_id": {**inputs["objective_id"], "value": objective_id}}
+        return overrides
+
     def check_runs_compatibility(self, runs: List[AbstractRun]) -> None:
-        """
-        Check if the runs are compatible.
-
-        This function is needed if all selected runs need something in common
-        (e.g. budget or objective).
-        Since this function is called before the layout is created,
-        it can be also used to set common values for the plugin.
-
-        If the runs are not mergeable, they still should be displayed
-        but with a corresponding warning message.
-
-        Parameters
-        ----------
-        runs : List[AbstractRun]
-            A list containing the selected runs.
-
-        Raises
-        ------
-        NotMergeableError
-            If the meta data of the runs are not equal.
-            If the budgets of the runs are not equal.
-            If the objective of the runs are not equal.
-        """
-        optuna_runs = [run for run in runs if run.prefix == "Optuna"]
-        if not optuna_runs:
+        """Populate the available objectives and budgets from the primary Optuna study."""
+        if not runs or not self.check_run_compatibility(runs[0]):
             raise NotMergeableError("No Optuna studies are loaded.")
-
-        try:
-            check_equality(optuna_runs, configspace=False, objectives=True, budgets=True)
-        except NotMergeableError as e:
-            run_inequality = e.args[1]
-            if run_inequality == RunInequality.INEQ_BUDGET:
-                notification.update("The budgets of the runs are not equal.", color="warning")
-            elif run_inequality == RunInequality.INEQ_META:
-                notification.update("The meta data of the runs is not equal.", color="warning")
-            elif run_inequality == RunInequality.INEQ_OBJECTIVE:
-                raise NotMergeableError("The objectives of the selected runs cannot be merged.")
-
-        # Set some attributes here
-        # It is necessary to get the run with the smallest budget and objective options
-        # as first comparative value, else there is gonna be an index problem
-        objective_options = []
-        budget_options = []
-        for run in optuna_runs:
-            objective_names = objective_display_names(run)
-            objective_ids = run.get_objective_ids()
-            objective_options.append(get_select_options(objective_names, objective_ids))
-
-            budgets = run.get_budgets(human=True)
-            budget_ids = run.get_budget_ids()
-            budget_options.append(get_select_options(budgets, budget_ids))
-        self.objective_options = min(objective_options, key=len)
-        self.budget_options = min(budget_options, key=len)
+        primary = runs[0]
+        self.objective_options = get_select_options(
+            objective_display_names(primary), primary.get_objective_ids()
+        )
+        self.budget_options = get_select_options(
+            primary.get_budgets(human=True), primary.get_budget_ids()
+        )
 
     @staticmethod
     def get_input_layout(register: Callable) -> List[Component]:
@@ -333,6 +369,7 @@ class CostOverTime(DynamicPlugin):
         ]
 
         return {
+            "objective_id": objective_id,
             "times": times,
             "costs_mean": costs_mean,
             "costs_std": costs_std,
@@ -356,7 +393,7 @@ class CostOverTime(DynamicPlugin):
         Returns
         -------
         Component
-            Four responsive plot cards in the existing comparison order.
+            Responsive plot cards in comparison order.
         """
         distribution_source = register("distribution", "data")
         layout = html.Div(
@@ -377,7 +414,7 @@ class CostOverTime(DynamicPlugin):
                     ("distribution", "Objective Distribution"),
                     ("running_best", "Running Best"),
                     ("performance_cost", "Performance vs. Computational Cost"),
-                    ("elite", "Near-Optimal Cost Efficiency"),
+                    ("elite", "Elite Trials"),
                 )
             ],
             className="run-comparison-grid",
@@ -397,6 +434,18 @@ class CostOverTime(DynamicPlugin):
         ]
         header.className += " run-comparison__distribution-header"
         layout.children[0].children.append(dcc.Store(id=distribution_source))
+        search_space = analysis_graph(
+            register("search_space", ["figure", "style"]),
+            SEARCH_SPACE_HEIGHT,
+            config.FIGURE_DOWNLOAD_SCALE,
+        )
+        layout.children.append(
+            analysis_card(
+                "Search Space Comparison",
+                html.Div(search_space, className="run-comparison__search-space-scroll"),
+                modifier="run-comparison__search-space",
+            )
+        )
         return layout
 
     @staticmethod
@@ -443,7 +492,7 @@ class CostOverTime(DynamicPlugin):
                     "Objective Distribution",
                     "Running Best",
                     "Performance vs. Computational Cost",
-                    "Near-Optimal Cost Efficiency",
+                    "Elite Trials",
                 )
             ),
             horizontal_spacing=0.1,
@@ -453,7 +502,9 @@ class CostOverTime(DynamicPlugin):
         visible_cost_rows = []
         visible_elite_rows = []
         for run in runs:
-            objective = run.get_objective(inputs["objective_id"])
+            objective_id = outputs[run.id].get("objective_id", inputs["objective_id"])
+            run_inputs = {**inputs, "objective_id": objective_id}
+            objective = run.get_objective(objective_id)
             ids = outputs[run.id]["ids"]
             x = ids
 
@@ -532,10 +583,10 @@ class CostOverTime(DynamicPlugin):
             if not trajectory_only:
                 cost_data = outputs[run.id].get("performance_cost")
                 if cost_data is None:
-                    cost_data = performance_cost_data(run, inputs)
+                    cost_data = performance_cost_data(run, run_inputs)
                 visible_cost_rows.extend(cost_data["trials"])
                 if cost_data["trials"]:
-                    cost_figure = PerformanceCost.load_outputs(run, inputs, cost_data)
+                    cost_figure = PerformanceCost.load_outputs(run, run_inputs, cost_data)
                     for trace in cost_figure.data:
                         trace.legendgroup = run.id
                         trace.showlegend = False
@@ -547,7 +598,7 @@ class CostOverTime(DynamicPlugin):
                             trace.marker.color = color
                         figure.add_trace(trace, row=2, col=1)
                     elite, _summary = elite_figure(
-                        run, inputs, cost_data["trials"], objective.optimize == "upper"
+                        run, run_inputs, cost_data["trials"], objective.optimize == "upper"
                     )
                     visible_elite_rows.extend(
                         {"duration": duration, "objective": value}
@@ -666,7 +717,18 @@ class CostOverTime(DynamicPlugin):
             save_image(figure, "cost_over_time.pdf")
 
         if inputs.get("comparison_panels") and not trajectory_only:
-            return comparison_figures(figure, inputs)
+            panels = comparison_figures(figure, inputs)
+            search_space = search_space_figure(runs, state)
+            panel_width = max(180, 28 * len(runs) + 80)
+            panels["search_space"] = {
+                "figure": search_space,
+                "style": {
+                    "width": "100%",
+                    "height": f"{SEARCH_SPACE_HEIGHT}px",
+                    "minWidth": f"{panel_width * len(search_space.layout.annotations)}px",
+                },
+            }
+            return panels
 
         return figure
 

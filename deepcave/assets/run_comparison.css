@@ -1,4 +1,4 @@
-/* One compact comparison panel above four responsive analysis cards. */
+/* One compact comparison panel above the analysis cards. */
 #cost_over_time-input {
     display: block;
     padding: 0 !important;
@@ -99,6 +99,9 @@
     background: white;
     overflow: hidden;
 }
+
+.run-comparison__search-space { grid-column: 1 / -1; }
+.run-comparison__search-space-scroll { overflow-x: auto; }
 
 .run-comparison-grid .run-comparison__distribution-header {
     right: 0.75rem;

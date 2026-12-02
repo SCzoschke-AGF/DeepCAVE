@@ -87,6 +87,14 @@ class DynamicPlugin(Plugin, ABC):
         """Register the default callback for all outputs."""
         self._register_cached_output_callback()
 
+    def _apply_global_main_objectives(
+        self, inputs: Dict[str, Any], runs: List[AbstractRun], state: Any
+    ) -> Dict[str, Dict[str, Any]]:
+        """Apply the sidebar objective and return any run-specific input overrides."""
+        for index, run in enumerate(runs):
+            self.apply_global_main_objective(inputs, run, state, include_cache_signature=index == 0)
+        return {}
+
     def _register_cached_output_callback(
         self,
         output_ids: Optional[Tuple[str, ...]] = None,
@@ -171,30 +179,31 @@ class DynamicPlugin(Plugin, ABC):
 
                 raise PreventUpdate
             inputs["run"] = {"value": global_run_id}
-            runs = self.get_selected_runs(inputs)
-            for index, run in enumerate(runs):
-                self.apply_global_main_objective(
-                    inputs,
-                    run,
-                    global_objective_state,
-                    include_cache_signature=index == 0,
-                )
-            # The Optional[str] would need tobe changed to a str as return type annotation
-            # of the function _dict_as_key.
-            inputs_key = self._dict_as_key(inputs, remove_filters=True)
-            cleaned_inputs = self._clean_inputs(inputs)
+            runs = self.get_selected_runs(inputs, global_objective_state)
+            run_input_overrides = self._apply_global_main_objectives(
+                inputs, runs, global_objective_state
+            )
             self.check_runs_compatibility(runs)
 
             raw_outputs = {}
+            inputs_key = self._dict_as_key(inputs, remove_filters=True)
+            cleaned_inputs = self._clean_inputs(inputs)
             for run in runs:
-                run_outputs = rc.get(run, self.id, inputs_key) if self.use_cache else None
+                overrides = run_input_overrides.get(run.id)
+                run_inputs = {**inputs, **overrides} if overrides else inputs
+                run_key = (
+                    self._dict_as_key(run_inputs, remove_filters=True) if overrides else inputs_key
+                )
+                run_outputs = rc.get(run, self.id, run_key) if self.use_cache else None
                 if run_outputs is None:
                     self.logger.debug(f"Process {run.name}.")
-                    run_outputs = process_run(run, cleaned_inputs)
+                    run_outputs = process_run(
+                        run, self._clean_inputs(run_inputs) if overrides else cleaned_inputs
+                    )
 
                     # Cache it
                     if self.use_cache:
-                        rc.set(run, self.id, inputs_key, value=run_outputs)
+                        rc.set(run, self.id, run_key, value=run_outputs)
                 else:
                     self.logger.debug(f"Found outputs from {run.name} in cache.")
 

@@ -36,12 +36,13 @@
     visibility: hidden;
 }
 
+/* Importances polls the queue even when idle. Its Process button shows progress. */
 .dash-graph[data-lighthouse-empty] > .lighthouse-state,
-.dash-graph[data-dash-is-loading="true"] > .lighthouse-state {
+.dash-graph[data-dash-is-loading="true"]:not(#run_overview-graph-output, #importances-graph-output) > .lighthouse-state {
     visibility: visible;
 }
 
-.dash-graph[data-dash-is-loading="true"]:not([data-lighthouse-empty]) > .lighthouse-state {
+.dash-graph[data-dash-is-loading="true"]:not([data-lighthouse-empty], #importances-graph-output) > .lighthouse-state {
     transition-delay: 150ms;
 }
 
@@ -84,16 +85,16 @@
 }
 
 .lighthouse-loading-label,
-.dash-graph[data-dash-is-loading="true"] > .lighthouse-state .lighthouse-empty-label {
+.dash-graph[data-dash-is-loading="true"]:not(#importances-graph-output) > .lighthouse-state .lighthouse-empty-label {
     display: none;
 }
 
-.dash-graph[data-dash-is-loading="true"] > .lighthouse-state .lighthouse-loading-label {
+.dash-graph[data-dash-is-loading="true"]:not(#importances-graph-output) > .lighthouse-state .lighthouse-loading-label {
     display: inline;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-    .dash-graph[data-dash-is-loading="true"] > .lighthouse-state .lighthouse-beam {
+    .dash-graph[data-dash-is-loading="true"]:not(#importances-graph-output) > .lighthouse-state .lighthouse-beam {
         animation: lighthouse-sweep 4s ease-in-out infinite;
     }
 }

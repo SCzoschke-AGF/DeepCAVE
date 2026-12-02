@@ -650,7 +650,7 @@ class SearchSpaceCoverage(Plugin):
 
     @interactive
     def __call__(self, render_button: bool = False) -> List[Any]:
-        """Build three question-focused tabs, retaining every module's explicit controls."""
+        """Build three question-focused tabs."""
         univariate = html.Section(
             [
                 html.Div(
@@ -664,69 +664,6 @@ class SearchSpaceCoverage(Plugin):
                                 ),
                             ],
                             className="coverage-univariate-heading",
-                        ),
-                        html.Div(
-                            [
-                                html.Div(
-                                    [
-                                        dbc.Label("View", html_for=_id("univariate-mode")),
-                                        dbc.RadioItems(
-                                            id=_id("univariate-mode"),
-                                            value="distribution",
-                                            inline=True,
-                                            options=[
-                                                {"label": "Distribution", "value": "distribution"},
-                                                {"label": "ECDF", "value": "ecdf"},
-                                            ],
-                                        ),
-                                    ],
-                                ),
-                                html.Div(
-                                    [
-                                        dbc.Label("Group by", html_for=_id("univariate-group")),
-                                        dcc.Dropdown(
-                                            id=_id("univariate-group"),
-                                            value="type",
-                                            clearable=False,
-                                            options=[
-                                                {"label": "Type", "value": "type"},
-                                                {"label": "None", "value": "none"},
-                                            ],
-                                        ),
-                                    ],
-                                    className="coverage-univariate-select",
-                                ),
-                                html.Div(
-                                    [
-                                        dbc.Label("Sort by", html_for=_id("univariate-sort")),
-                                        dcc.Dropdown(
-                                            id=_id("univariate-sort"),
-                                            value="max_gap",
-                                            clearable=False,
-                                            options=[
-                                                {"label": "Largest gap", "value": "max_gap"},
-                                                {"label": "Coverage", "value": "coverage"},
-                                                {"label": "KS", "value": "ks"},
-                                                {"label": "Name", "value": "name"},
-                                            ],
-                                        ),
-                                    ],
-                                    className="coverage-univariate-select",
-                                ),
-                                html.Div(
-                                    dbc.Switch(
-                                        id=_id("univariate-problematic"),
-                                        value=False,
-                                        label="Only problematic",
-                                    ),
-                                    title="Coverage below 100%, KS distance above 0.1, or a "
-                                    "continuous sampling-space gap above 0.1. ECDF applies to "
-                                    "continuous and integer parameters; categories retain their "
-                                    "frequency distribution. Integer KS is descriptive, with no p-value.",
-                                    className="coverage-univariate-filter",
-                                ),
-                            ],
-                            className="coverage-univariate-controls",
                         ),
                     ],
                     className="coverage-univariate-header",
@@ -1392,29 +1329,13 @@ class SearchSpaceCoverage(Plugin):
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("univariate"), "children"),
-            Output(_id("univariate-mode"), "options"),
-            Output(_id("univariate-mode"), "value"),
             Input(_id("context"), "data"),
-            Input(_id("univariate-mode"), "value"),
-            Input(_id("univariate-group"), "value"),
-            Input(_id("univariate-sort"), "value"),
-            Input(_id("univariate-problematic"), "value"),
         )
-        def marginal(
-            context: Any, mode: str, group_by: str, sort_by: str, only_problematic: bool
-        ) -> Any:
+        def marginal(context: Any) -> Any:
             if not context:
                 raise PreventUpdate
             _, rows = _prepared(run_handler.get_run(context["run_id"]))
-            supports_ecdf = any(
-                row["cardinality"] is None or row["type"] == "integer" for row in rows
-            )
-            options = [
-                {"label": "Distribution", "value": "distribution"},
-                {"label": "ECDF", "value": "ecdf", "disabled": not supports_ecdf},
-            ]
-            mode = mode if supports_ecdf and mode in ("distribution", "ecdf") else "distribution"
-            return _univariate_rows(rows, mode, group_by, sort_by, only_problematic), options, mode
+            return _univariate_rows(rows, "distribution", "type", "max_gap", False)
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("cell-coloring"), "options"),
@@ -1697,7 +1618,7 @@ class SearchSpaceCoverage(Plugin):
             ):
                 status = "stale"
             message = {
-                "not_run": "Generate a plan to improve coverage of the selected run or group.",
+                "not_run": "",
                 "running": "Generating coverage plan…",
                 "completed": "",
                 "stale": "",

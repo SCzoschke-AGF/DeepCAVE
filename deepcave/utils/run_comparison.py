@@ -1,22 +1,205 @@
 """Compact run selection and shared presentation state for the comparison view."""
 
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from colorsys import hls_to_rgb
+from itertools import combinations
+from math import log10
+from numbers import Integral, Real
+from statistics import fmean
 
 import dash_bootstrap_components as dbc
 import numpy as np
 import plotly.graph_objects as go
+from ConfigSpace.hyperparameters import (
+    CategoricalHyperparameter,
+    Constant,
+    Hyperparameter,
+    IntegerHyperparameter,
+    NumericalHyperparameter,
+    OrdinalHyperparameter,
+)
 from dash import ALL, ctx, dcc, html, no_update
 from dash.dependencies import ClientsideFunction, Input, Output, State
 from dash.exceptions import PreventUpdate
+from plotly.subplots import make_subplots
 
+from deepcave.runs import AbstractRun
+from deepcave.utils.analysis_layout import style_analysis_panel
 from deepcave.utils.styled_plotty import get_color
 
 PANEL_ID = "cost-over-time-comparison"
 STATE_ID = f"{PANEL_ID}-state"
 RUN_COLORS = [str(get_color(index)) for index in [2, 1, 3, 0, *range(4, 36)]]
 DISTRIBUTION_MODE_ID = "cost-over-time-distribution-mode"
+SEARCH_SPACE_HEIGHT = 285
+
+
+def _search_space_values(hyperparameter: Hyperparameter) -> tuple:
+    if isinstance(hyperparameter, Constant):
+        return (hyperparameter.value,)
+    if isinstance(hyperparameter, CategoricalHyperparameter):
+        return tuple(hyperparameter.choices)
+    if isinstance(hyperparameter, OrdinalHyperparameter):
+        return tuple(hyperparameter.sequence)
+    bounds = (hyperparameter.lower, hyperparameter.upper)
+    return tuple((hyperparameter.meta or {}).get("optuna_bounds", bounds))
+
+
+def _search_space_difference(
+    ranges: List[tuple], scale: Optional[Callable[[Any], float]], integer: bool
+) -> float:
+    """Average the fraction of unshared support across comparable study pairs."""
+    # Linear integer intervals share a value even if they only touch at an endpoint.
+    endpoint = int(integer)
+    differences = []
+    for left, right in combinations(ranges, 2):
+        if not left and not right:
+            continue
+        if not left or not right:
+            differences.append(1.0)
+        elif scale is None:
+            left_choices = {repr(value) for value in left}
+            right_choices = {repr(value) for value in right}
+            overlap = len(left_choices & right_choices)
+            union = len(left_choices | right_choices)
+            differences.append(1 - overlap / union)
+        elif left == right:
+            differences.append(0.0)
+        else:
+            a_low, a_high = scale(left[0]), scale(left[-1])
+            b_low, b_high = scale(right[0]), scale(right[-1])
+            overlap = max(0, min(a_high, b_high) - max(a_low, b_low) + endpoint)
+            union = (a_high - a_low) + (b_high - b_low) + 2 * endpoint - overlap
+            differences.append(1 - overlap / union if union else float(a_low != b_low))
+    return fmean(differences) if differences else 0.0
+
+
+def search_space_figure(runs: List[AbstractRun], state: Dict[str, Any]) -> go.Figure:
+    """Compare the declared ranges and choices for the union of varied parameters."""
+    spaces = [run.configspace for run in runs]
+    names = [
+        name
+        for name in set().union(*spaces)
+        if any(name in space and len(_search_space_values(space[name])) > 1 for space in spaces)
+    ]
+    if not names:
+        figure = go.Figure()
+        style_analysis_panel(figure, height=SEARCH_SPACE_HEIGHT, bottom=30)
+        figure.update_xaxes(visible=False)
+        figure.update_yaxes(visible=False)
+        figure.add_annotation(
+            x=0.5,
+            y=0.5,
+            xref="paper",
+            yref="paper",
+            showarrow=False,
+            text="No varied parameters in the selected studies.",
+        )
+        return figure
+
+    panels = {}
+    differences = {}
+    for name in names:
+        parameters = [space[name] if name in space else None for space in spaces]
+        defined = [hp for hp in parameters if hp is not None]
+        numeric = all(
+            isinstance(hp, NumericalHyperparameter)
+            or (isinstance(hp, Constant) and isinstance(hp.value, Real))
+            for hp in defined
+        )
+        ranges = [_search_space_values(hp) if hp is not None else () for hp in parameters]
+        log = (
+            numeric
+            and all(hp.log for hp in defined if isinstance(hp, NumericalHyperparameter))
+            and all(value > 0 for values in ranges for value in values)
+        )
+        integer = (
+            numeric
+            and not log
+            and all(
+                isinstance(hp, IntegerHyperparameter)
+                or (isinstance(hp, Constant) and isinstance(hp.value, Integral))
+                for hp in defined
+            )
+        )
+        if not numeric:
+            ranges = [
+                (
+                    (f"{values[0]} – {values[-1]}",)
+                    if isinstance(hp, NumericalHyperparameter)
+                    else values
+                )
+                for hp, values in zip(parameters, ranges)
+            ]
+        scale = log10 if log else int if integer else float if numeric else None
+        differences[name] = _search_space_difference(ranges, scale, integer)
+        panels[name] = (ranges, scale, log, integer)
+
+    names.sort(key=lambda name: (-differences[name], name))
+    figure = make_subplots(
+        rows=1, cols=len(names), subplot_titles=names, horizontal_spacing=0.32 / len(names)
+    )
+    style_analysis_panel(figure, height=SEARCH_SPACE_HEIGHT, bottom=65, top=27)
+    figure.update_xaxes(
+        title_text="Runs",
+        showticklabels=False,
+        range=[0.35, len(runs) + 0.65],
+        showgrid=False,
+    )
+    for column, name in enumerate(names, 1):
+        ranges, scale, log, integer = panels[name]
+        if scale is not None:
+            lower = scale(min(value for values in ranges for value in values))
+            upper = scale(max(value for values in ranges for value in values))
+            pad = (upper - lower) * 0.05
+            figure.update_yaxes(
+                type="log" if log else "linear",
+                range=[lower - pad, upper + pad],
+                nticks=5,
+                dtick=1 if integer and upper - lower < 5 else None,
+                row=1,
+                col=column,
+            )
+        else:
+            choices = {repr(value): str(value) for values in ranges for value in values}
+            figure.update_yaxes(
+                type="category",
+                categoryorder="array",
+                categoryarray=list(choices),
+                tickvals=list(choices),
+                ticktext=list(choices.values()),
+                range=[-0.5, len(choices) - 0.5],
+                row=1,
+                col=column,
+            )
+        for study, (run, values) in enumerate(zip(runs, ranges), 1):
+            if not values:
+                continue
+            color = state["colors"][run.id]
+            figure.add_trace(
+                go.Scatter(
+                    x=[study] * len(values),
+                    y=values if scale is not None else [repr(value) for value in values],
+                    mode="lines" if scale is not None and len(values) > 1 else "markers",
+                    line=dict(color=color, width=12),
+                    marker=dict(color=color, size=9),
+                    opacity=0.85,
+                    name=f"{study} · {run.name}",
+                    legendgroup=run.id,
+                    visible=run.id not in state["hidden"],
+                    text=(
+                        " – ".join(map(str, values))
+                        if scale is not None
+                        else list(map(str, values))
+                    ),
+                    hovertemplate="%{fullData.name}<br>%{text}<extra></extra>",
+                ),
+                row=1,
+                col=column,
+            )
+    figure.update_yaxes(griddash="dot")
+    return figure
 
 
 def prepare_distribution(figure: go.Figure) -> None:

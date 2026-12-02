@@ -1,16 +1,16 @@
 """Single-run objective summary with trial duration and fANOVA main effects."""
 
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 import math
 
 import dash_bootstrap_components as dbc
 import plotly.graph_objects as go
-from dash import html
+from dash import ClientsideFunction, Input, Output, dcc, html
 from dash.development.base_component import Component
 from plotly.subplots import make_subplots
 
-from deepcave import config
+from deepcave import config, interactive
 from deepcave.plugins.cost_efficiency import importance_bar_figure, importance_figures
 from deepcave.plugins.objective.cost_over_time import CostOverTime, performance_cost_data
 from deepcave.plugins.objective.performance_cost import PerformanceCost
@@ -32,6 +32,9 @@ IMPORTANCE_OPTIONS = [
     {"label": "Cost Importance", "value": "cost"},
     {"label": "Cost vs. Objective Importance", "value": "comparison"},
 ]
+GRAPH_ID = "run_overview-graph-output"
+HIGHLIGHT_ID = "run_overview-highlight_mode-input"
+TOP_PERCENT_ID = "run_overview-top_percent-input"
 
 
 class RunOverview(CostOverTime):
@@ -43,6 +46,31 @@ class RunOverview(CostOverTime):
     activate_run_selection = True
     allow_additional_runs = False
     output_view_inputs = ()
+
+    @interactive
+    def register_callbacks(self) -> None:
+        """Update the performance graph locally when its highlighting changes."""
+        from deepcave import app
+
+        super().register_callbacks()
+        app.clientside_callback(
+            ClientsideFunction(namespace="runOverview", function_name="highlight"),
+            Output(GRAPH_ID, "figure"),
+            Input(self.get_internal_output_id("graph_base"), "data"),
+            Input(HIGHLIGHT_ID, "value"),
+            Input(TOP_PERCENT_ID, "value"),
+        )
+
+    def _process_raw_outputs(
+        self,
+        inputs: Dict[str, Any],
+        raw_outputs: Dict[str, Any],
+        selected_runs: Optional[List[AbstractRun]] = None,
+        view_inputs: Optional[Dict[str, Any]] = None,
+    ) -> Any:
+        return super()._process_raw_outputs(
+            inputs, raw_outputs, selected_runs, {**(view_inputs or {}), "browser_highlight": True}
+        )
 
     @staticmethod
     def check_run_compatibility(run: AbstractRun) -> bool:
@@ -72,40 +100,57 @@ class RunOverview(CostOverTime):
                     html.Div(
                         "Highlight",
                         className="multi-metrics-field__label mb-0",
-                        style={"flex": "0 0 100%"},
                     ),
-                    dbc.RadioItems(
-                        id=register("highlight_mode", "value", filter=True),
-                        options=[
-                            {"label": "None", "value": "none"},
-                            {"label": "Pareto front", "value": "pareto"},
-                            {"label": "Elite trials", "value": "top"},
-                        ],
+                    dcc.Tabs(
+                        id=HIGHLIGHT_ID,
                         value="pareto",
-                        className="multi-metrics-segmented",
-                        style={"flex": "0 0 50%"},
+                        persistence=True,
+                        persistence_type="local",
+                        mobile_breakpoint=0,
+                        className="importances-tab-list",
+                        content_style={"display": "none"},
+                        children=[
+                            dcc.Tab(
+                                label=label,
+                                value=value,
+                                className="importances-tab",
+                                selected_className="importances-tab-selected",
+                            )
+                            for label, value in (
+                                ("None", "none"),
+                                ("Pareto front", "pareto"),
+                                ("Elite trials", "top"),
+                            )
+                        ],
                     ),
-                    dbc.InputGroup(
+                    html.Div(
                         [
-                            dbc.InputGroupText("Elite trials (top N %)"),
-                            dbc.Input(
-                                id=register("top_percent", "value", filter=True),
-                                type="number",
-                                min=0.1,
-                                max=100,
-                                step=0.1,
-                                value=5,
+                            dbc.InputGroup(
+                                [
+                                    dbc.InputGroupText("Elite trials (top N %)"),
+                                    dbc.Input(
+                                        id=TOP_PERCENT_ID,
+                                        type="number",
+                                        min=0.1,
+                                        max=100,
+                                        step=0.1,
+                                        value=5,
+                                        persistence=True,
+                                        persistence_type="local",
+                                    ),
+                                ],
+                                size="sm",
+                                className="flex-nowrap",
+                                style={"flex": "0 0 17rem", "width": "17rem"},
+                            ),
+                            dbc.Switch(
+                                id=register("deactivate_tooltips", "value", filter=True),
+                                label="Hide tooltips",
+                                value=True,
+                                className="mb-0",
                             ),
                         ],
-                        size="sm",
-                        className="flex-nowrap",
-                        style={"flex": "0 0 17rem", "width": "17rem"},
-                    ),
-                    dbc.Switch(
-                        id=register("deactivate_tooltips", "value", filter=True),
-                        label="deactivate tool tips",
-                        value=False,
-                        className="mb-0 ms-2",
+                        className="w-100 d-flex flex-wrap align-items-center gap-2",
                     ),
                 ],
                 className=(
@@ -126,9 +171,7 @@ class RunOverview(CostOverTime):
         inputs = super().load_inputs()
         inputs.pop("elite_fraction")
         inputs.pop("show_pareto")
-        inputs["highlight_mode"] = {"value": "pareto"}
-        inputs["top_percent"] = {"value": 5}
-        inputs["deactivate_tooltips"] = {"value": False}
+        inputs["deactivate_tooltips"] = {"value": True}
         inputs["importance_view"] = {
             "value": "objective",
             "options": IMPORTANCE_OPTIONS,
@@ -148,37 +191,54 @@ class RunOverview(CostOverTime):
     @staticmethod
     def get_output_layout(register: Callable) -> Component:  # type: ignore[override]
         """Embed complete analysis figures so their native layout is preserved."""
+        importance_view = html.Div(
+            [
+                html.Div("Importance", className="multi-metrics-field__label"),
+                dbc.RadioItems(
+                    id="run_overview-importance_view-input",
+                    value="objective",
+                    options=IMPORTANCE_OPTIONS,
+                    className="multi-metrics-segmented",
+                ),
+            ],
+            className="multi-metrics-field mx-3 mb-3",
+        )
         return html.Div(
             [
                 analysis_card(
                     "Performance vs. Computational Cost",
-                    analysis_graph(register("graph", "figure"), 500, config.FIGURE_DOWNLOAD_SCALE),
+                    analysis_graph(GRAPH_ID, 500, config.FIGURE_DOWNLOAD_SCALE),
                 ),
                 analysis_card(
                     "fANOVA Feature Importance",
-                    html.Div(
+                    dbc.Row(
                         [
-                            analysis_graph(
-                                register("objective_importance", "figure"),
-                                500,
-                                config.FIGURE_DOWNLOAD_SCALE,
-                            ),
-                            html.Div(
+                            dbc.Col(
                                 [
-                                    html.Div("Importance", className="multi-metrics-field__label"),
-                                    dbc.RadioItems(
-                                        id="run_overview-importance_view-input",
-                                        value="objective",
-                                        options=IMPORTANCE_OPTIONS,
-                                        className="multi-metrics-segmented",
+                                    analysis_graph(
+                                        register("objective_importance", "figure"),
+                                        500,
+                                        config.FIGURE_DOWNLOAD_SCALE,
                                     ),
+                                    importance_view,
                                 ],
-                                className="multi-metrics-field mx-3 mb-3",
+                                md=8,
+                                xl=6,
                             ),
-                        ]
+                            dbc.Col(
+                                html.Aside(
+                                    id=register("importance_legend", "children"),
+                                    className="mx-3 mt-md-5",
+                                    style={"maxHeight": "420px", "overflowY": "auto"},
+                                ),
+                                md=4,
+                                xl=6,
+                            ),
+                        ],
+                        className="g-0",
                     ),
-                    modifier="w-50",
                 ),
+                dcc.Store(id=register("graph_base", "data")),
             ]
         )
 
@@ -207,9 +267,48 @@ class RunOverview(CostOverTime):
                 "Cost Importance" if target == "cost" else "Objective Importance",
                 importance["errors"].get(target),
             )
-        highlight_mode = inputs.get("highlight_mode", "pareto")
+        legend = []
+        if importance_figure.data:
+            (trace,) = importance_figure.data
+            legend = [
+                html.Div("Parameters", className="fw-semibold mb-2"),
+                html.Ul(
+                    [
+                        html.Li(
+                            [
+                                html.Span(
+                                    className="rounded-1 flex-shrink-0",
+                                    style={
+                                        "width": "0.75rem",
+                                        "height": "0.75rem",
+                                        "backgroundColor": color,
+                                    },
+                                    **{"aria-hidden": "true"},
+                                ),
+                                html.Span(name, style={"overflowWrap": "anywhere"}),
+                            ],
+                            className="d-flex align-items-center gap-2 mb-1",
+                        )
+                        for name, color in zip(trace.customdata, trace.marker.color)
+                    ],
+                    className="list-unstyled mb-0",
+                ),
+            ]
+        importance_outputs = {
+            "objective_importance": {"figure": importance_figure},
+            "importance_legend": {"children": legend},
+        }
+        browser_highlight = inputs.get("browser_highlight", False)
+        highlight_mode = "pareto" if browser_highlight else inputs.get("highlight_mode", "pareto")
+        deactivate_tooltips = inputs.get("deactivate_tooltips", True)
         performance = PerformanceCost.load_outputs(
-            run, {**inputs, "show_pareto": highlight_mode == "pareto"}, outputs["performance_cost"]
+            run,
+            {
+                **inputs,
+                "show_pareto": highlight_mode == "pareto",
+                "deactivate_tooltips": True,
+            },
+            outputs["performance_cost"],
         )
         rows = outputs["performance_cost"]["trials"]
         top_threshold = None
@@ -229,8 +328,7 @@ class RunOverview(CostOverTime):
                     x=[trials.x[index] for index in indices],
                     y=[trials.y[index] for index in indices],
                     customdata=[trials.customdata[index] for index in indices],
-                    hovertext=[trials.hovertext[index] for index in indices],
-                    hoverinfo="text",
+                    hoverinfo="none",
                     mode="markers",
                     marker={"color": get_color(0), "size": 9},
                     name=f"Top {percent:g}%",
@@ -256,7 +354,11 @@ class RunOverview(CostOverTime):
                 nbinsy=40,
                 name="Trials",
                 showlegend=False,
-                marker={"color": color},
+                marker={
+                    "color": color,
+                    "cornerradius": "25%",
+                    "line": {"color": "#4f46b8", "width": 1},
+                },
                 hovertemplate="Objective: %{y}<br>Trials: %{x}<extra></extra>",
             ),
             row=1,
@@ -345,11 +447,35 @@ class RunOverview(CostOverTime):
                     bgcolor="rgba(255,255,255,0.85)",
                     borderpad=2,
                 )
-        if inputs.get("deactivate_tooltips", False):
+        if deactivate_tooltips:
             figure.update_layout(hovermode=False)
             importance_figure.update_layout(hovermode=False)
         save_image(figure, "run_overview.pdf")
+        if browser_highlight:
+            elite_order = []
+            if rows:
+                elite_order = select_elite_indices(
+                    rows, fraction=1, maximize=objective.optimize == "upper"
+                )
+                figure.add_trace(
+                    go.Scatter(
+                        mode="markers",
+                        marker=performance.data[1].marker,
+                        hoverinfo="none",
+                        visible=False,
+                    ),
+                    row=1,
+                    col=1,
+                )
+            figure.update_layout(
+                meta={"elite_order": elite_order},
+                uirevision=f"{run.id}:{inputs['objective_id']}:{inputs['budget_id']}",
+            )
+            return {
+                "graph_base": {"data": figure},
+                **importance_outputs,
+            }
         return {
             "graph": {"figure": figure},
-            "objective_importance": {"figure": importance_figure},
+            **importance_outputs,
         }

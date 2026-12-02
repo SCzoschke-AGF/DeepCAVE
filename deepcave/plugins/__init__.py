@@ -399,7 +399,9 @@ class Plugin(Layout, ABC):
                         selected_run = None
 
                 if self.allow_additional_runs:
-                    additional_inputs = self.load_additional_run_inputs(selected_run)
+                    additional_inputs = self.load_additional_run_inputs(
+                        selected_run, global_objective_state
+                    )
                     if not run_changed:
                         current_ids = inputs.get("additional_runs", {}).get("value") or []
                         valid_ids = {
@@ -1017,7 +1019,9 @@ class Plugin(Layout, ABC):
             return False
         return True
 
-    def get_additional_run_candidates(self, active_run: AbstractRun) -> List[AbstractRun]:
+    def get_additional_run_candidates(
+        self, active_run: AbstractRun, objective_state: Any = None
+    ) -> List[AbstractRun]:
         """Return compatible loaded runs and groups except for the active run itself."""
         return [
             run
@@ -1026,12 +1030,14 @@ class Plugin(Layout, ABC):
         ]
 
     @interactive
-    def load_additional_run_inputs(self, active_run: Optional[AbstractRun]) -> Dict[str, Any]:
+    def load_additional_run_inputs(
+        self, active_run: Optional[AbstractRun], objective_state: Any = None
+    ) -> Dict[str, Any]:
         """Load and reset the options for the local additional-runs selector."""
         if active_run is None:
             return {"additional_runs": {"options": [], "value": []}}
 
-        candidates = self.get_additional_run_candidates(active_run)
+        candidates = self.get_additional_run_candidates(active_run, objective_state)
         runs = [run for run in candidates if not isinstance(run, Group)]
         groups = [run for run in candidates if isinstance(run, Group)]
         run_inputs = self.load_run_inputs(runs, groups, lambda _: True)["run"]
@@ -1104,7 +1110,9 @@ class Plugin(Layout, ABC):
         }
 
     @interactive
-    def get_selected_runs(self, inputs: Dict[str, Any]) -> List[AbstractRun]:
+    def get_selected_runs(
+        self, inputs: Dict[str, Any], objective_state: Any = None
+    ) -> List[AbstractRun]:
         """
         Parse selected runs from inputs.
 
@@ -1136,7 +1144,8 @@ class Plugin(Layout, ABC):
             selected_runs = [run_handler.get_run(run_id)]
             if self.allow_additional_runs:
                 valid_candidates = {
-                    run.id: run for run in self.get_additional_run_candidates(selected_runs[0])
+                    run.id: run
+                    for run in self.get_additional_run_candidates(selected_runs[0], objective_state)
                 }
                 for additional_run_id in inputs.get("additional_runs", {}).get("value") or []:
                     if additional_run_id in valid_candidates:
