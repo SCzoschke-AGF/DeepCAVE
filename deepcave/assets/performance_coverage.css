@@ -7,6 +7,7 @@
 .coverage-global-left,
 .coverage-global-right { min-width: 0; }
 .coverage-global-introduction {
+    min-height: calc(2lh + 1.7rem + 2px);
     margin: 0 0 .75rem;
     padding: .85rem 1rem;
     border: 1px solid #dfe1e5;

@@ -214,7 +214,7 @@ def combinatorial_view(
                                 "Random trials to next strength "
                                 f"({(forecast or {}).get('probability_threshold', 0.8):.0%})"
                             ),
-                            html.Span("Minimum plan trials"),
+                            html.Span("Minimum trials to next strength"),
                             html.Span("Observed configurations"),
                             html.Span("Possible configurations"),
                         ],

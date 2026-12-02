@@ -210,9 +210,10 @@ def planning_panel() -> Any:
             html.Div(
                 [
                     dbc.Button(
-                        "Compute Plan",
+                        "Run analysis",
                         id=_id("planning-run"),
                         n_clicks=0,
+                        color="primary",
                         size="sm",
                         className="coverage-planning-run",
                     ),

@@ -25,6 +25,9 @@ from deepcave.plugins.hyperparameter import coverage_views as views
 from deepcave.plugins.hyperparameter import search_space_coverage as suite
 from deepcave.runs.status import Status
 from deepcave.utils.run_caches import RunCaches
+from deepcave.utils.sampling import MISSING_METHOD, filtered_run, method_token
+
+from tests.test_evaluators.test_sensitivity import make_run  # noqa: F401
 
 
 def visible_text(component):
@@ -259,7 +262,7 @@ def test_strength_profile_explains_next_strength_and_ranks_missing_groups(callba
         "Achieved strength",
         "Coverage at next strength",
         "Random trials to next strength (80%)",
-        "Minimum plan trials",
+        "Minimum trials to next strength",
         "Observed configurations",
         "Possible configurations",
     ]
@@ -623,7 +626,7 @@ def test_cancel_stops_only_the_selected_job_and_preserves_previous_results(tmp_p
 
 
 def test_region_table_keeps_parameters_inactive_in_the_first_region():
-    table = suite._table(
+    table = views._table(
         [{"parent": "off", "distance": 1}, {"parent": "on", "child": 0.25, "distance": 0.5}]
     )
     assert "child" in [column["id"] for column in table.columns]
@@ -900,26 +903,16 @@ def test_coverage_age_updates_do_not_replace_results_or_collapse_details(
     assert not queue.calls
 
 
-def test_ranking_selection_uses_row_identity_after_sorting(callbacks, run):
-    registered, _, event = callbacks
-    event.triggered_id = suite._id("pair-ranking")
-    rows = [{"id": "x × y", "x": "x", "y": "y"}, {"id": "y × x", "x": "y", "y": "x"}]
-    selectors = next(c for c in registered if c.__name__ == "selectors")
-    outputs = selectors({"run_id": run.id}, {"row": 0, "row_id": "y × x"}, None, rows, "x", "y")
-    assert outputs[1] == "y" and outputs[3] == "x"
-    assert outputs[4] is None
-
-
 def test_matrix_selection_updates_pair_but_ignores_diagonal_and_missing_metrics(callbacks, run):
     registered, queue, event = callbacks
     event.triggered_id = suite._id("pair-matrix")
     selectors = next(c for c in registered if c.__name__ == "selectors")
     context = {"run_id": run.id}
-    changed = selectors(context, None, {"points": [{"x": "y", "y": "x", "z": 0.5}]}, [], "x", "y")
+    changed = selectors(context, {"points": [{"x": "y", "y": "x", "z": 0.5}]}, "x", "y")
     assert changed[1] == "y" and changed[3] == "x"
-    assert changed[5] is None
+    assert changed[4] is None
     for point in ({"x": "x", "y": "x", "z": 1}, {"x": "y", "y": "x", "z": None}):
-        same = selectors(context, None, {"points": [point]}, [], "x", "y")
+        same = selectors(context, {"points": [point]}, "x", "y")
         assert same[1] == "x" and same[3] == "y"
     assert not queue.calls
 
@@ -951,7 +944,9 @@ def test_univariate_shows_continuous_distributions_without_queuing(callbacks, ru
     content = callback({"run_id": run.id})
     group = content.children[0]
     assert isinstance(group, html.Section)
-    assert group.children[0].children == "Continuous (2)"
+    title, legend = group.children[0].children
+    assert title.children == "Continuous (2)"
+    assert [item.children for item in legend.children] == ["Observed", "Expected", "Largest gap"]
     for row in group.children[1].children:
         graph = row.children[1]
         assert graph.figure.data[0].type == "bar"
@@ -1009,7 +1004,7 @@ def test_univariate_mixed_types_keep_groups_visible_and_discrete_distributions(r
     run.get_config = lambda index: configs[index]
     rows = compute_univariate_coverage(prepare_coverage(run))
     content = views._univariate_rows(rows, "ecdf", "type", "name", False)
-    assert [group.children[0].children for group in content.children] == [
+    assert [group.children[0].children[0].children for group in content.children] == [
         "Continuous (1)",
         "Integer (1)",
         "Categorical (1)",
@@ -1022,7 +1017,7 @@ def test_univariate_mixed_types_keep_groups_visible_and_discrete_distributions(r
         assert not any(isinstance(child, (html.Details, html.Summary)) for child in row.children)
     for group in content.children[1:]:
         row = group.children[1].children[0]
-        integer = group.children[0].children.startswith("Integer")
+        integer = group.children[0].children[0].children.startswith("Integer")
         assert row.children[1].figure.data[0].type == ("scatter" if integer else "bar")
         metrics = row.children[2].children
         assert metrics[-1].children[1].children == ("0" if integer else "—")
@@ -1032,7 +1027,11 @@ def test_univariate_mixed_types_keep_groups_visible_and_discrete_distributions(r
         assert metrics[0].children[1].children == "2 / 2"
     continuous = content.children[0].children[1].children[0].children[1]
     metrics = content.children[0].children[1].children[0].children[2].children
-    assert [metric.children[0].children for metric in metrics] == ["Bins", "Largest gap", "KS"]
+    assert [metric.children[0].children for metric in metrics] == [
+        "Max. Full Coverage Resolution",
+        "Largest gap",
+        "KS",
+    ]
     assert continuous.figure.layout.xaxis.range == (0, 1)
     assert continuous.figure.layout.xaxis.ticktext is None
     distribution = views._univariate_preview(
@@ -1041,7 +1040,33 @@ def test_univariate_mixed_types_keep_groups_visible_and_discrete_distributions(r
     assert distribution.figure.layout.xaxis.ticktext[0] == "0.001"
     assert distribution.figure.layout.xaxis.ticktext[-1] == "0.1"
     filtered = views._univariate_rows(rows, "distribution", "type", "name", True)
-    assert [group.children[0].children for group in filtered.children] == ["Continuous (1)"]
+    assert [group.children[0].children[0].children for group in filtered.children] == [
+        "Continuous (1)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "values, label, width",
+    [
+        ([], "0 bins", None),
+        ([0.5, 0.5], "1 bin", "Width: 100.00%"),
+        ([0, 0.26, 0.74, 1, 1], "4 bins", "Width: 25.00%"),
+        ((np.arange(24) + 0.5) / 24, "24 bins", "Width: 4.17%"),
+    ],
+)
+def test_full_coverage_resolution_keeps_twenty_histogram_bins(values, label, width):
+    space = ConfigurationSpace(space={"x": (0.0, 1.0)})
+    rows = compute_univariate_coverage(
+        normalize_configurations(space, [{"x": value} for value in values])
+    )
+    content = views._univariate_rows(rows, "distribution", "type", "max_gap", False)
+    row = content.children[0].children[1].children[0]
+    assert len(row.children[1].figure.data[0].y) == 20
+    metric, gap, _ = row.children[2].children
+    assert metric.children[0].children == "Max. Full Coverage Resolution"
+    assert metric.children[1].children == label
+    assert getattr(metric.children[2], "children", None) == width
+    assert gap.children[1].children == f"{rows[0]['max_gap']:.2%}"
 
 
 @pytest.mark.parametrize("mode", ["distribution", "ecdf"])
@@ -1505,7 +1530,7 @@ def test_every_pairwise_metric_includes_continuous_integer_and_categorical_axes(
     entry = {"run_id": run.id, "version": suite.VERSION, "result": compute_pairwise_coverage(data)}
     callback = next(callback for callback in registered if callback.__name__ == "matrix")
     for metric in views.PAIR_METRICS:
-        figure, rows, _ = callback({"run_id": run.id}, entry, metric)
+        figure = callback({"run_id": run.id}, entry, metric)
         assert set(figure.data[0].x) == {"rate", "depth", "kind"}
         assert all(
             value >= 0
@@ -1513,7 +1538,6 @@ def test_every_pairwise_metric_includes_continuous_integer_and_categorical_axes(
             for j, value in enumerate(row)
             if i != j
         )
-        assert len(rows) == 3
     assert not queue.calls
 
 
@@ -1549,42 +1573,26 @@ def test_scatter_shades_the_actual_empty_coverage_cells(run):
 
 
 @pytest.mark.parametrize("cell_coloring", ["none", "density", "performance"])
-def test_highlight_empty_cells_toggle_changes_only_shading_without_starting_jobs(
-    callbacks, run, cell_coloring
-):
+def test_scatter_highlights_empty_cells_by_default(callbacks, run, cell_coloring):
     registered, queue, _ = callbacks
     run.get_objectives = lambda: [SimpleNamespace(name="Loss", optimize="lower")]
     run.get_objective_id = lambda _: 0
     for trial, cost in zip(run.history, (0.5, 0.2)):
         trial.costs = [cost]
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
-    enabled = (
-        callback({"run_id": run.id}, "x", "y", None, True, cell_coloring=cell_coloring)
-        .children[1]
-        .children[0]
-        .figure
-    )
-    disabled = (
-        callback({"run_id": run.id}, "x", "y", None, False, cell_coloring=cell_coloring)
+    figure = (
+        callback({"run_id": run.id}, "x", "y", None, cell_coloring=cell_coloring)
         .children[1]
         .children[0]
         .figure
     )
     if cell_coloring == "none":
-        assert any(shape.type == "rect" for shape in enabled.layout.shapes)
-        assert all(shape.type == "line" for shape in disabled.layout.shapes)
-        assert [s for s in enabled.layout.shapes if s.type == "line"] == list(
-            disabled.layout.shapes
-        )
+        assert any(shape.type == "rect" for shape in figure.layout.shapes)
     else:
-        for on, off in zip(enabled.layout.shapes, disabled.layout.shapes):
-            assert on.path == off.path
-            if on.fillcolor == views.CELL_DENSITY_LEVELS[0][2]:
-                assert off.fillcolor == "#f4f5f7"
-            else:
-                assert on == off
-    assert enabled.data == disabled.data
-    assert enabled.layout.height == disabled.layout.height
+        assert any(
+            shape.fillcolor == views.CELL_DENSITY_LEVELS[0][2] for shape in figure.layout.shapes
+        )
+    assert list(figure.data[-1].x) == [0.25, 0.75]
     assert not queue.calls
 
 
@@ -1634,13 +1642,12 @@ def test_elite_markers_show_only_elites_without_starting_jobs(callbacks, run, ce
     for trial, cost in zip(run.history, (0.5, 0.2)):
         trial.costs = [cost]
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
-    disabled = callback({"run_id": run.id}, "x", "y", None, True, cell_coloring=cell_coloring)
+    disabled = callback({"run_id": run.id}, "x", "y", None, cell_coloring=cell_coloring)
     enabled = callback(
         {"run_id": run.id},
         "x",
         "y",
         None,
-        True,
         cell_coloring=cell_coloring,
         trial_markers="elites",
     )
@@ -1685,13 +1692,13 @@ def test_cell_performance_aggregates_trials_and_preserves_scatter(
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
     x, y = ("y", "x") if reverse else ("x", "y")
     base = (
-        callback({"run_id": run.id}, x, y, None, True, cell_coloring="none")
+        callback({"run_id": run.id}, x, y, None, cell_coloring="none")
         .children[1]
         .children[0]
         .figure
     )
     enabled = (
-        callback({"run_id": run.id}, x, y, None, True, cell_coloring="performance")
+        callback({"run_id": run.id}, x, y, None, cell_coloring="performance")
         .children[1]
         .children[0]
         .figure
@@ -1723,7 +1730,6 @@ def test_cell_performance_aggregates_trials_and_preserves_scatter(
             x,
             y,
             None,
-            True,
             cell_coloring="performance",
             trial_markers="elites",
         )
@@ -1733,13 +1739,6 @@ def test_cell_performance_aggregates_trials_and_preserves_scatter(
     )
     assert [trace.type for trace in elite.data] == ["scatter", "scattergl"]
     assert elite.data[1].marker.symbol == "diamond"
-    unshaded = (
-        callback({"run_id": run.id}, x, y, None, False, cell_coloring="performance")
-        .children[1]
-        .children[0]
-        .figure
-    )
-    assert [s for s in unshaded.layout.shapes if s.fillcolor.startswith("rgb")] == fills
     assert not queue.calls
 
 
@@ -1809,6 +1808,7 @@ def test_scatter_layers_are_independent_and_cannot_both_be_disabled(run, colorin
         assert not trials
     metrics, legend = panel.children[1].children[1].children
     assert all(label in visible_text(metrics) for label in views.PAIR_METRICS.values())
+    assert "Occupancy" not in visible_text(metrics)
     if coloring == "none":
         assert visible_text(legend) == ""
         assert all(shape.type != "path" for shape in figure.layout.shapes)
@@ -1948,7 +1948,7 @@ def test_density_layer_shows_legend_and_current_coverage(callbacks, run):
     ]
     entry = {"run_id": run.id, "version": suite.VERSION, "result": {"bins": 2, "pairs": []}}
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
-    arguments = ({"run_id": run.id}, "x", "y", entry, True)
+    arguments = ({"run_id": run.id}, "x", "y", entry)
     original = callback(*arguments, cell_coloring="none")
     cells = callback(*arguments, trial_markers="none")
     figure = cells.children[1].children[0].figure
@@ -1961,7 +1961,7 @@ def test_density_layer_shows_legend_and_current_coverage(callbacks, run):
     assert len(figure.data) == 1
     assert "Trials per cell" in figure.data[0].hovertemplate
     legend = visible_text(cells.children[1].children[1])
-    for label in ["0 · Empty", "1 · Sparse", "2–3 · Moderate", "4+ · Dense", "75.00%", "25.00%"]:
+    for label in ["0 · Empty", "1 · Sparse", "2–3 · Moderate", "4+ · Dense", "25.00%"]:
         assert label in legend
     base = original.children[1].children[0].figure
     assert figure.layout.xaxis == base.layout.xaxis
@@ -1969,13 +1969,6 @@ def test_density_layer_shows_legend_and_current_coverage(callbacks, run):
     assert figure.layout.height == base.layout.height
     restored = callback(*arguments, cell_coloring="none").children[1].children[0].figure
     assert restored.to_plotly_json() == base.to_plotly_json()
-    unshaded = (
-        callback({"run_id": run.id}, "x", "y", entry, False, trial_markers="none")
-        .children[1]
-        .children[0]
-        .figure
-    )
-    assert unshaded.layout.shapes[2].fillcolor == "#f4f5f7"
     assert not queue.calls
 
 
@@ -2062,7 +2055,7 @@ def test_cell_performance_explains_missing_objective(callbacks, run):
     run.get_objectives = lambda: [SimpleNamespace(name="Time")]
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
     figure = (
-        callback({"run_id": run.id}, "x", "y", None, True, cell_coloring="performance")
+        callback({"run_id": run.id}, "x", "y", None, cell_coloring="performance")
         .children[1]
         .children[0]
         .figure
@@ -2152,7 +2145,7 @@ def test_pairwise_figures_have_identical_vertical_domains_and_fixed_padding(run,
     graph, sidebar = plot_row.children
     metrics = sidebar.children[0]
     assert isinstance(metrics, html.Aside)
-    assert len(metrics.children) == 4
+    assert len(metrics.children) == 3
     assert graph.className == "coverage-pair-plot-row"
     assert graph.style["height"] == f"{matrix.layout.height}px"
     for layout in (matrix.layout, graph.figure.layout):
@@ -2334,10 +2327,33 @@ def test_overview_handles_parameters_without_observations(run):
     assert all(row["observed_range"] == "—" for row in table.data)
 
 
-def test_sampler_metadata_is_displayed_without_guessing(run):
-    assert views._sampler(run) == "Not recorded"
-    run.meta = {"optuna_sampler": "RandomSampler"}
-    assert views._sampler(run) == "Random"
+def test_header_displays_mapped_samplers_from_the_filtered_run(callbacks, make_run):  # noqa: F811
+    registered, _, _ = callbacks
+    run = make_run(
+        [
+            {"attrs": {"strategy": "RandomSampler"}},
+            {"attrs": {"strategy": "TPE"}},
+            {},
+        ],
+        context={"strategy": "Study method"},
+    )
+    run.meta["optuna_sampler"] = "Default sampler"
+    automatic = next(callback for callback in registered if callback.__name__ == "automatic")
+
+    def summary(attribute, methods):
+        deepcave.run_handler.get_run = lambda _: filtered_run(run, attribute, methods)
+        state = {"attribute": attribute, "methods": methods}
+        return automatic(run.id, 0, 0, state, None)[1]
+
+    assert summary(None, []) == "3 trials · 3 parameters"
+    assert summary("study:strategy", []) == "3 trials · 3 parameters · Sampler: Study method"
+    assert summary("trial:strategy", []) == "3 trials · 3 parameters · Samplers: RandomSampler, TPE"
+    assert (
+        summary("trial:strategy", [method_token("TPE"), method_token("Other study method")])
+        == "1 trials · 3 parameters · Sampler: TPE"
+    )
+    assert summary("trial:strategy", [MISSING_METHOD]) == "1 trials · 3 parameters"
+    assert summary("trial:strategy", []) == "3 trials · 3 parameters · Samplers: RandomSampler, TPE"
 
 
 def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypatch, tmp_path, run):
@@ -2373,6 +2389,12 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
 
     visit(layout)
     assert len(ids) == len(set(ids))
+    assert (
+        "Distribution of observed trials across the search space for each parameter." not in labels
+    )
+    assert "Show detailed table" not in labels
+    assert suite._id("pair-ranking") not in ids
+    assert suite._id("pairwise-note") not in ids
     visible_analyses = set(suite.UI_ANALYSES) - {"radius", "growth", "growth_baseline"}
     assert sum(label == "Run analysis" for label in labels) == len(visible_analyses) - 1
     assert not any("update-button" in name for name in ids)
@@ -2468,9 +2490,11 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         c for c in components if getattr(c, "id", None) == suite._id("pair-metric")
     )
     assert isinstance(metric_control, suite.dbc.RadioItems)
-    assert metric_control.value == "occupancy"
+    assert metric_control.value == "empty_cell_rate"
     assert metric_control.options == [
-        {"label": label, "value": key} for key, label in views.PAIR_METRICS.items()
+        {"label": "Empty cells / area", "value": "empty_cell_rate"},
+        {"label": "MMD distance", "value": "mmd"},
+        {"label": "Coverage radius", "value": "max_radius"},
     ]
     selectors, scatter_slot = scatter_column.children
     assert selectors.className == "coverage-pair-selectors"
@@ -2479,10 +2503,11 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         suite._id("y"),
     ]
     assert scatter_slot.children[0].id == suite._id("scatter")
-    highlight_footer = scatter_slot.children[1]
-    assert highlight_footer.className == "coverage-pair-scatter-footer"
-    cell_control = highlight_footer.children[0].children[1]
-    marker_control = highlight_footer.children[1].children[1]
+    scatter_footer = scatter_slot.children[1]
+    assert scatter_footer.className == "coverage-pair-scatter-footer"
+    cell_group, marker_group = scatter_footer.children
+    cell_control = cell_group.children[1]
+    marker_control = marker_group.children[1]
     assert isinstance(cell_control, suite.dbc.RadioItems)
     assert isinstance(marker_control, suite.dbc.RadioItems)
     assert cell_control.id == suite._id("cell-coloring")
@@ -2499,16 +2524,11 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         {"label": "All", "value": "all"},
         {"label": "Elites", "value": "elites"},
     ]
-    toggle = highlight_footer.children[2]
-    assert isinstance(toggle, suite.dbc.Switch)
-    assert toggle.id == suite._id("highlight-empty-cells")
-    assert toggle.label == "Highlight empty cells"
-    assert toggle.value is True
-    assert toggle.className == "coverage-pair-highlight"
     old_controls = {
         suite._id(name)
         for name in (
             "pair-view",
+            "highlight-empty-cells",
             "highlight-elite-trials",
             "show-cell-performance",
             "cell-performance-controls",
@@ -2586,6 +2606,7 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
         [
             dcc.Dropdown(id="global-run-selector", value=run.id),
             dcc.Store(id="general-cache-cleared-trigger", data=0),
+            dcc.Store(id="global-sampling-filter-state"),
             *suite.SearchSpaceCoverage.__call__.__wrapped__(plugin),
         ]
     )
@@ -2596,12 +2617,18 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
         key, registered = next(
             (key, registered)
             for key, registered in app.callback_map.items()
-            if isinstance(registered["output"], list)
-            and registered["output"][0].component_id == first_output
+            if (
+                registered["output"][0]
+                if isinstance(registered["output"], list)
+                else registered["output"]
+            ).component_id
+            == first_output
         )
-        outputs = [
-            {"id": o.component_id, "property": o.component_property} for o in registered["output"]
-        ]
+        output = registered["output"]
+        if isinstance(output, list):
+            outputs = [{"id": o.component_id, "property": o.component_property} for o in output]
+        else:
+            outputs = {"id": output.component_id, "property": output.component_property}
         inputs = [
             {**i, "value": values.get((i["id"], i["property"]))} for i in registered["inputs"]
         ]
@@ -2630,6 +2657,7 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
     )
     context = automatic[suite._id("context")]["data"]
     assert context["trials"] == 2
+    assert automatic[suite._id("header-summary")]["children"] == "2 trials · 2 parameters"
     assert not queue.calls
     controls = {
         (suite._id("context"), "data"): context,
@@ -2653,7 +2681,7 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
     assert completed[suite._id("pairwise-run")]["disabled"] is False
     assert len(queue.calls) == 1
     controls[(suite._id("pairwise-data"), "data")] = completed[suite._id("pairwise-data")]["data"]
-    controls[(suite._id("pair-metric"), "value")] = "occupancy"
+    controls[(suite._id("pair-metric"), "value")] = "empty_cell_rate"
     matrix = post(suite._id("pair-matrix"), controls, suite._id("pairwise-data") + ".data")
     assert matrix[suite._id("pair-matrix")]["figure"]["data"][0]["type"] == "heatmap"
 
@@ -2867,7 +2895,7 @@ def test_planning_only_starts_on_explicit_button_and_persists_result(callbacks, 
         output = _planner_call(callback, run, clicks=1)
         assert output[0]["status"] == "not_run"
         assert output[1] == ""
-        assert output[2] == "Compute Plan"
+        assert output[2] == "Run analysis"
     assert queue.calls == []
     event.triggered_id = suite._id("planning-run")
     started = _planner_call(callback, run, clicks=1)
@@ -2882,7 +2910,7 @@ def test_planning_only_starts_on_explicit_button_and_persists_result(callbacks, 
     assert completed[0]["status"] == "completed"
     assert completed[0]["result"]["target_complete"]
     assert completed[1] == ""
-    assert completed[2] == "Compute Plan"
+    assert completed[2] == "Run analysis"
     restored = suite.CoverageJobs(tmp_path, queue).read(run.id, "planning")
     assert restored["result"] == completed[0]["result"]
     assert prepare_coverage(run).count == 2
@@ -2907,7 +2935,7 @@ def test_planning_settings_and_new_trials_mark_saved_plan_stale(callbacks, run):
     current = _planner_call(callback, run, previous=stale[6])
     assert current[0]["status"] == "completed"
     assert current[1] == ""
-    assert current[2] == "Compute Plan"
+    assert current[2] == "Run analysis"
     run.history.append(SimpleNamespace(config_id=0, status=Status.SUCCESS, seed=1, budget=1))
     run.latest_change = 2
     event.triggered_id = suite._id("context")

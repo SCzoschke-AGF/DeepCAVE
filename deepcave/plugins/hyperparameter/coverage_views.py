@@ -12,6 +12,8 @@ from dash.dash_table.Format import Format, Scheme
 from plotly.colors import sample_colorscale, unlabel_rgb
 
 from deepcave.evaluators.coverage import DEFAULT_BINS, CoverageData, _pair_grid
+from deepcave.runs.group import Group
+from deepcave.utils.sampling import mapped_method
 
 PREFIX = "search_space_coverage"
 DISCREPANCY_METRICS = {
@@ -28,8 +30,7 @@ GROWTH_METRICS = {
     "marginal_max_gap": "Marginal max gap",
 }
 PAIR_METRICS = {
-    "occupancy": "Occupancy",
-    "empty_cell_rate": "Empty cells",
+    "empty_cell_rate": "Empty cells / area",
     "mmd": "MMD distance",
     "max_radius": "Coverage radius",
 }
@@ -94,7 +95,7 @@ def _pair_legend() -> Any:
         className="coverage-pair-concern-legend",
         title=(
             "Darker cells need more attention. Fixed scales across runs: "
-            "1 − occupancy; empty-cell fraction; sqrt(radius); sqrt(MMD / sqrt(2)). "
+            "Empty-cell fraction; sqrt(radius); sqrt(MMD / sqrt(2)). "
             "Colors are descriptive, not statistical significance thresholds."
         ),
     )
@@ -184,10 +185,20 @@ def _graph(figure: go.Figure, x: str, y: str) -> Any:
     )
 
 
-def _sampler(run: Any) -> str:
-    meta = getattr(run, "meta", {}) or {}
-    sampler = meta.get("optuna_sampler") or meta.get("sampler") or meta.get("sampler_name")
-    return str(sampler).removesuffix("Sampler") if sampler else "Not recorded"
+def _sampling_methods(run: Any, attribute: Optional[str]) -> List[str]:
+    """List mapped sampler values from the active trial histories."""
+    if not attribute:
+        return []
+    methods = set()
+    for source in run.runs if isinstance(run, Group) else [run]:
+        if source.prefix != "Optuna":
+            continue
+        study_attrs = source.meta.get("optuna_user_attrs", {})
+        for trial in source.history:
+            method = mapped_method(attribute, study_attrs, trial.additional.get("user_attrs", {}))
+            if method is not None:
+                methods.add(str(method))
+    return sorted(methods)
 
 
 def _definition_range(lower: Any, upper: Any) -> str:
@@ -605,6 +616,22 @@ def _univariate_preview(row: Dict, mode: str) -> Any:
     )
 
 
+def _full_coverage_resolution(row: Dict) -> int:
+    """Find the highest equal-width resolution with an observation in every bin."""
+    coordinates = np.unique(row["trial_coordinates"])
+    if not len(coordinates):
+        return 0
+    # A gap wider than two bins necessarily contains an empty bin.
+    upper = min(len(coordinates), int(np.ceil(2 / row["max_gap"])))
+    # Coverage can return at a higher resolution because the bin edges move.
+    for bins in range(upper, 1, -1):
+        edges = np.linspace(0, 1, bins + 1)[1:-1]
+        splits = np.searchsorted(coordinates, edges)
+        if np.all(np.diff(splits, prepend=0, append=len(coordinates))):
+            return bins
+    return 1
+
+
 def _univariate_rows(
     rows: List[Dict], mode: str, group_by: str, sort_by: str, only_problematic: bool
 ) -> Any:
@@ -637,6 +664,22 @@ def _univariate_rows(
         if group_by == "type"
         else [("All parameters", rows)]
     )
+    legend = html.Div(
+        [
+            html.Span("Observed", className="coverage-legend-observed"),
+            html.Span("Expected", className="coverage-legend-expected"),
+            html.Span(
+                "Largest gap",
+                className="coverage-legend-gap",
+                title=(
+                    "Largest interval without observed trials in transformed "
+                    "search space, including edge gaps. Orange rug ticks mark "
+                    "observed boundaries; labels identify search-space edges."
+                ),
+            ),
+        ],
+        className="coverage-univariate-legend",
+    )
     sections = []
     for title, members in groups:
         if not members:
@@ -644,15 +687,17 @@ def _univariate_rows(
         items = []
         for row in members:
             discrete = row["cardinality"] is not None
+            if discrete:
+                resolution_metric = _metric("Values", f"{row['unique']} / {row['cardinality']}")
+            else:
+                bins = _full_coverage_resolution(row)
+                resolution_metric = _metric(
+                    "Max. Full Coverage Resolution",
+                    f"{bins:,} {'bin' if bins == 1 else 'bins'}",
+                    f"Width: {_number(1 / bins, True)}" if bins else None,
+                )
             metrics = [
-                _metric(
-                    "Values" if discrete else "Bins",
-                    (
-                        f"{row['unique']} / {row['cardinality']}"
-                        if discrete
-                        else f"{row['occupied_bins']} / {row['bins']}"
-                    ),
-                ),
+                resolution_metric,
                 *(
                     [_metric("Largest gap", _number(row["max_gap"], True))]
                     if row["type"] != "integer"
@@ -678,7 +723,10 @@ def _univariate_rows(
         sections.append(
             html.Section(
                 [
-                    html.H4(f"{title} ({len(members)})"),
+                    html.Div(
+                        [html.H4(f"{title} ({len(members)})"), legend if not sections else None],
+                        className="coverage-univariate-group-heading",
+                    ),
                     html.Div(items, className="coverage-univariate-list"),
                 ],
                 className="coverage-univariate-group",
@@ -1333,7 +1381,6 @@ def _scatter(
     pair = next((p for p in (result or {}).get("pairs", []) if {p["x"], p["y"]} == {x, y}), None)
     if pair is None:
         pair = {
-            "occupancy": np.count_nonzero(grid) / grid.size,
             "empty_cell_rate": np.count_nonzero(grid == 0) / grid.size,
         }
     metrics = html.Aside(
@@ -1341,7 +1388,7 @@ def _scatter(
             _metric(
                 PAIR_METRICS[key],
                 (
-                    _number(pair.get(key), key in ("occupancy", "empty_cell_rate"))
+                    _number(pair[key], key == "empty_cell_rate")
                     if pair.get(key) is not None
                     else "No joint observations" if not len(indices) else "No reference samples"
                 ),

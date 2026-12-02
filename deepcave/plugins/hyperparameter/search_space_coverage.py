@@ -73,9 +73,8 @@ from deepcave.plugins.hyperparameter.coverage_views import (
     _pair_panel,
     _radius_details,
     _region_detail,
-    _sampler,
+    _sampling_methods,
     _scatter,
-    _table,
     _univariate_rows,
 )
 from deepcave.plugins.hyperparameter.performance_coverage_views import (
@@ -656,33 +655,11 @@ class SearchSpaceCoverage(Plugin):
                 html.Div(
                     [
                         html.Div(
-                            [
-                                html.H3("Univariate Coverage"),
-                                html.P(
-                                    "Distribution of observed trials across the search space "
-                                    "for each parameter."
-                                ),
-                            ],
+                            html.H3("Univariate Coverage"),
                             className="coverage-univariate-heading",
                         ),
                     ],
                     className="coverage-univariate-header",
-                ),
-                html.Div(
-                    [
-                        html.Span("Observed", className="coverage-legend-observed"),
-                        html.Span("Expected", className="coverage-legend-expected"),
-                        html.Span(
-                            "Largest gap",
-                            className="coverage-legend-gap",
-                            title=(
-                                "Largest interval without observed trials in transformed "
-                                "search space, including edge gaps. Orange rug ticks mark "
-                                "observed boundaries; labels identify search-space edges."
-                            ),
-                        ),
-                    ],
-                    className="coverage-univariate-legend",
                 ),
                 html.Div(id=_id("univariate")),
             ],
@@ -721,7 +698,7 @@ class SearchSpaceCoverage(Plugin):
                                                 ),
                                                 dbc.RadioItems(
                                                     id=_id("pair-metric"),
-                                                    value="occupancy",
+                                                    value="empty_cell_rate",
                                                     className=(
                                                         "multi-metrics-segmented "
                                                         "coverage-pair-metric-buttons"
@@ -743,7 +720,7 @@ class SearchSpaceCoverage(Plugin):
                                         id=_id("pair-matrix"),
                                         responsive=True,
                                         style={"height": f"{PAIR_PLOT_HEIGHT}px"},
-                                        figure=_pair_matrix(None, "occupancy", []),
+                                        figure=_pair_matrix(None, "empty_cell_rate", []),
                                         className="coverage-pair-plot-row",
                                         config={"displaylogo": False},
                                     ),
@@ -814,12 +791,6 @@ class SearchSpaceCoverage(Plugin):
                                                     ],
                                                     className="coverage-pair-trial-control",
                                                 ),
-                                                dbc.Switch(
-                                                    id=_id("highlight-empty-cells"),
-                                                    label="Highlight empty cells",
-                                                    value=True,
-                                                    className="coverage-pair-highlight",
-                                                ),
                                             ],
                                             className="coverage-pair-scatter-footer",
                                         ),
@@ -837,13 +808,8 @@ class SearchSpaceCoverage(Plugin):
                         html.Div([html.Dt(PAIR_METRICS[key]), html.Dd(description)])
                         for key, description in (
                             (
-                                "occupancy",
-                                "Share of grid cells with at least one trial. "
-                                "Higher means broader grid coverage.",
-                            ),
-                            (
                                 "empty_cell_rate",
-                                "Share of grid cells without trials (100% − occupancy). "
+                                "Share of grid cells without trials. "
                                 "Lower means fewer empty cells.",
                             ),
                             (
@@ -865,27 +831,6 @@ class SearchSpaceCoverage(Plugin):
                     ],
                     className="coverage-pair-glossary",
                     **{"aria-label": "Metric glossary"},
-                ),
-                html.Details(
-                    [
-                        html.Summary("Show detailed table"),
-                        html.Div(id=_id("pairwise-note")),
-                        _table(
-                            [],
-                            [
-                                "x",
-                                "y",
-                                "active_trials",
-                                "occupancy",
-                                "empty_cell_rate",
-                                "max_radius",
-                                "mmd",
-                            ],
-                            id=_id("pair-ranking"),
-                            cell_selectable=True,
-                        ),
-                    ],
-                    className="coverage-details",
                 ),
             ],
         )
@@ -1264,51 +1209,47 @@ class SearchSpaceCoverage(Plugin):
             Input("global-run-selector", "value"),
             Input(_id("tick"), "n_intervals"),
             Input("general-cache-cleared-trigger", "data"),
+            Input("global-sampling-filter-state", "data"),
             State(_id("context"), "data"),
         )
-        def automatic(run_id: str, _: Any, revision: int, previous: Any) -> Any:
+        def automatic(
+            run_id: str, _: Any, revision: int, sampling_state: Any, previous: Any
+        ) -> Any:
             if not run_id:
                 return None, "Select a run to inspect its search-space coverage."
             if ctx.triggered_id == "general-cache-cleared-trigger":
                 clear_coverage_cache()
             run = run_handler.get_run(run_id)
             data, _ = _prepared(run)
-            sampler = _sampler(run)
+            methods = _sampling_methods(run, (sampling_state or {}).get("attribute"))
             context = {
                 "run_id": run_id,
                 "fingerprint": data.fingerprint,
                 "trials": data.count,
                 "revision": revision,
-                "sampler": sampler,
+                "sampling_methods": methods,
             }
             if previous == context:
                 raise PreventUpdate
-            return (
-                context,
-                f"{data.count:,} trials · {len(data.axes)} parameters · "
-                + (f"{sampler} sampler" if sampler != "Not recorded" else "Sampler not recorded"),
-            )
+            summary = f"{data.count:,} trials · {len(data.axes)} parameters"
+            if methods:
+                label = "Sampler" if len(methods) == 1 else "Samplers"
+                summary += f" · {label}: {', '.join(methods)}"
+            return context, summary
 
         @app.callback(  # type: ignore[untyped-decorator]
             [Output(_id(name), prop) for name in ("x", "y") for prop in ("options", "value")]
-            + [Output(_id("pair-ranking"), "active_cell"), Output(_id("pair-matrix"), "clickData")],
+            + [Output(_id("pair-matrix"), "clickData")],
             Input(_id("context"), "data"),
-            Input(_id("pair-ranking"), "active_cell"),
             Input(_id("pair-matrix"), "clickData"),
-            State(_id("pair-ranking"), "data"),
             *[State(_id(name), "value") for name in ("x", "y")],
         )
-        def selectors(context: Any, active_cell: Any, click: Any, rows: Any, x: str, y: str) -> Any:
+        def selectors(context: Any, click: Any, x: str, y: str) -> Any:
             if not context:
-                return [[], None, [], None, None, None]
+                return [[], None, [], None, None]
             data, _ = _prepared(run_handler.get_run(context["run_id"]))
             names = [a.name for a in data.axes]
             options = [{"label": name, "value": name} for name in names]
-            if ctx.triggered_id == _id("pair-ranking") and active_cell:
-                row_id = active_cell.get("row_id")
-                selected = next((row for row in rows or [] if row.get("id") == row_id), None)
-                if selected:
-                    x, y = selected["x"], selected["y"]
             if ctx.triggered_id == _id("pair-matrix") and click and click.get("points"):
                 point = click["points"][0]
                 if (
@@ -1323,7 +1264,6 @@ class SearchSpaceCoverage(Plugin):
                 x if x in names else names[0],
                 options,
                 y if y in names else names[min(1, len(names) - 1)],
-                None,
                 None,
             ]
 
@@ -1374,7 +1314,6 @@ class SearchSpaceCoverage(Plugin):
             Input(_id("x"), "value"),
             Input(_id("y"), "value"),
             Input(_id("pairwise-data"), "data"),
-            Input(_id("highlight-empty-cells"), "value"),
             Input(_id("elite-proportion"), "value"),
             Input(_id("cell-coloring"), "value"),
             Input(_id("trial-markers"), "value"),
@@ -1384,7 +1323,6 @@ class SearchSpaceCoverage(Plugin):
             x: str,
             y: str,
             entry: Any,
-            highlight_empty: bool,
             elite_proportion: float = 0.1,
             cell_coloring: str = "density",
             trial_markers: str = "all",
@@ -1407,11 +1345,10 @@ class SearchSpaceCoverage(Plugin):
                 x,
                 y,
                 _pair_result(entry, context),
-                highlight_empty,
-                elite_indices,
-                elite_label,
-                objective_values,
-                objective_label,
+                elite_indices=elite_indices,
+                elite_label=elite_label,
+                objective_values=objective_values,
+                objective_label=objective_label,
                 objective_optimize=objective_optimize,
                 cell_coloring=cell_coloring,
                 trial_markers=trial_markers,
@@ -1431,8 +1368,6 @@ class SearchSpaceCoverage(Plugin):
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("pair-matrix"), "figure"),
-            Output(_id("pair-ranking"), "data"),
-            Output(_id("pairwise-note"), "children"),
             Input(_id("context"), "data"),
             Input(_id("pairwise-data"), "data"),
             Input(_id("pair-metric"), "value"),
@@ -1443,9 +1378,8 @@ class SearchSpaceCoverage(Plugin):
             data, _ = _prepared(run_handler.get_run(context["run_id"]))
             result = _pair_result(raw, context)
             names = [a.name for a in data.axes if a.kind != "constant"]
-            metric = metric if metric in PAIR_METRICS else "occupancy"
-            rows = [{**r, "id": f"{r['x']} × {r['y']}"} for r in result["pairs"]] if result else []
-            return _pair_matrix(result, metric, names), rows, result["note"] if result else ""
+            metric = metric if metric in PAIR_METRICS else "empty_cell_rate"
+            return _pair_matrix(result, metric, names)
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("global-detail"), "data"),
@@ -1648,7 +1582,7 @@ class SearchSpaceCoverage(Plugin):
                 (
                     "Generating…"
                     if status == "running"
-                    else "Update Plan" if status == "stale" else "Compute Plan"
+                    else "Update Plan" if status == "stale" else "Run analysis"
                 ),
                 status == "running" or bool(error),
                 {} if status == "running" else {"display": "none"},

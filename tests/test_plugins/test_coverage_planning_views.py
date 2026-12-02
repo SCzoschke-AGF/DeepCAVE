@@ -47,7 +47,7 @@ def test_target_settings_collapse_keeps_strategy_and_actions_outside():
     assert "Parameter resolution" in text(settings) and "Target strength" in text(settings)
     assert not any(isinstance(c, dcc.RadioItems) for c in components(settings))
     assert any(isinstance(c, dcc.RadioItems) for c in components(strategy))
-    assert "Compute Plan" in text(actions)
+    assert "Run analysis" in text(actions)
     assert "Actions" not in text(controls) and "⚙" not in text(controls)
     assert not any(isinstance(c, html.Details) for c in components([strategy, actions]))
 
