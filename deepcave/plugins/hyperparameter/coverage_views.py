@@ -10,12 +10,16 @@ from dash import dash_table, dcc, html
 from dash.dash_table import FormatTemplate
 from dash.dash_table.Format import Format, Scheme
 from plotly.colors import sample_colorscale, unlabel_rgb
+from scipy.stats import kstest
 
 from deepcave.evaluators.coverage import DEFAULT_BINS, CoverageData, _pair_grid
 from deepcave.runs.group import Group
 from deepcave.utils.sampling import mapped_method
 
 PREFIX = "search_space_coverage"
+CONTINUOUS_OCCUPIED = "#508982"
+CONTINUOUS_UNOCCUPIED = "#c77969"
+CONTINUOUS_REFERENCE = "#ae741e"
 DISCREPANCY_METRICS = {
     "mixed_mmd": "Full search space",
     "centered": "Centered",
@@ -30,7 +34,7 @@ GROWTH_METRICS = {
     "marginal_max_gap": "Marginal max gap",
 }
 PAIR_METRICS = {
-    "empty_cell_rate": "Empty cells / area",
+    "empty_cell_rate": "Empty cells",
     "mmd": "MMD distance",
     "max_radius": "Coverage radius",
 }
@@ -328,14 +332,6 @@ def _overview(data: CoverageData, marginals: List[Dict], sampler: str) -> Any:
     )
 
 
-def _univariate_problematic(row: Dict) -> bool:
-    return (
-        row["coverage"] < 1
-        or (row["ks"] is not None and row["ks"] > 0.1)
-        or (row["cardinality"] is None and row["max_gap"] > 0.1)
-    )
-
-
 def _ecdf_figure(row: Dict) -> go.Figure:
     integer = row["type"] == "integer"
     observed_x, observed_y = row["ecdf_x"], row["ecdf_y"]
@@ -606,133 +602,528 @@ def univariate_preview_figure(
     return figure
 
 
-def _univariate_preview(row: Dict, mode: str) -> Any:
-    return dcc.Graph(
-        figure=univariate_preview_figure(row, mode),
-        responsive=True,
-        style={"height": "180px"},
-        config={"displayModeBar": False, "scrollZoom": False},
-        className="coverage-univariate-preview",
-    )
-
-
-def _full_coverage_resolution(row: Dict) -> int:
+def _full_coverage_resolution(coordinates: List[float], max_gap: float) -> int:
     """Find the highest equal-width resolution with an observation in every bin."""
-    coordinates = np.unique(row["trial_coordinates"])
-    if not len(coordinates):
+    unique = np.unique(coordinates)
+    if not len(unique):
         return 0
     # A gap wider than two bins necessarily contains an empty bin.
-    upper = min(len(coordinates), int(np.ceil(2 / row["max_gap"])))
+    upper = min(len(unique), int(np.ceil(2 / max_gap)))
     # Coverage can return at a higher resolution because the bin edges move.
     for bins in range(upper, 1, -1):
         edges = np.linspace(0, 1, bins + 1)[1:-1]
-        splits = np.searchsorted(coordinates, edges)
-        if np.all(np.diff(splits, prepend=0, append=len(coordinates))):
+        splits = np.searchsorted(unique, edges)
+        if np.all(np.diff(splits, prepend=0, append=len(unique))):
             return bins
     return 1
 
 
-def _univariate_rows(
-    rows: List[Dict], mode: str, group_by: str, sort_by: str, only_problematic: bool
+def _univariate_overview(
+    data: CoverageData, marginals: List[Dict], full_resolutions: Dict[str, int]
 ) -> Any:
-    rows = [row for row in rows if not only_problematic or _univariate_problematic(row)]
-    if sort_by == "name":
-        rows = sorted(rows, key=lambda row: row["name"])
-    else:
-        rows = sorted(
-            rows,
-            key=lambda row: (
-                (
-                    row["coverage"]
-                    if sort_by == "coverage"
-                    else -(
-                        0
-                        if sort_by == "max_gap" and row["type"] == "integer"
-                        else (row.get(sort_by) or 0)
-                    )
-                ),
-                row["name"],
-            ),
-        )
-    if not rows:
-        return html.P("No parameters match the selected filter.", className="coverage-empty")
-    groups = (
-        [
-            (kind.title(), [row for row in rows if row["type"] == kind])
-            for kind in ("continuous", "integer", "categorical", "ordinal", "constant")
-        ]
-        if group_by == "type"
-        else [("All parameters", rows)]
-    )
-    legend = html.Div(
-        [
-            html.Span("Observed", className="coverage-legend-observed"),
-            html.Span("Expected", className="coverage-legend-expected"),
+    """Place the discrete overview below the continuous overview when both exist."""
+    continuous = _continuous_univariate_overview(data, marginals, full_resolutions)
+    discrete = [row for row in marginals if row["cardinality"] is not None]
+    legend = []
+    if continuous is not None:
+        legend = [
             html.Span(
-                "Largest gap",
-                className="coverage-legend-gap",
-                title=(
-                    "Largest interval without observed trials in transformed "
-                    "search space, including edge gaps. Orange rug ticks mark "
-                    "observed boundaries; labels identify search-space edges."
-                ),
+                [
+                    html.Span(
+                        style={"width": "12px", "height": "12px", "backgroundColor": color},
+                        **{"aria-hidden": "true"},
+                    ),
+                    label,
+                ],
+                className="d-inline-flex align-items-center gap-2",
+            )
+            for label, color in [
+                ("Occupied", CONTINUOUS_OCCUPIED),
+                ("Unoccupied", CONTINUOUS_UNOCCUPIED),
+            ]
+        ]
+        if any(row["active_trials"] for row in marginals if row["cardinality"] is None):
+            legend.append(
+                html.Span(
+                    [
+                        html.Span(
+                            style={
+                                "width": "28px",
+                                "borderTop": f"2px dashed {CONTINUOUS_REFERENCE}",
+                            },
+                            **{"aria-hidden": "true"},
+                        ),
+                        "Reference (theoretical max full coverage bin resolution at equidistant spacing)",
+                    ],
+                    className="d-inline-flex align-items-center gap-2",
+                )
+            )
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.H3("Overview", className="mb-0"),
+                    html.Div(legend, className="d-flex flex-wrap align-items-center gap-3 mt-2")
+                    if legend
+                    else None,
+                ],
+            ),
+            html.Div(
+                [
+                    graph
+                    for graph in (continuous, _discrete_univariate_overview(discrete))
+                    if graph is not None
+                ],
+                className="overflow-auto",
             ),
         ],
-        className="coverage-univariate-legend",
+        className="coverage-overview-plot",
     )
-    sections = []
-    for title, members in groups:
-        if not members:
+
+
+def _continuous_univariate_overview(
+    data: CoverageData, marginals: List[Dict], full_resolutions: Dict[str, int]
+) -> Any:
+    """Draw occupancy and three metrics on the same continuous-parameter rows."""
+    figure = go.Figure()
+    rows = []
+    for column, (axis, marginal) in enumerate(zip(data.axes, marginals)):
+        if marginal["type"] != "continuous" or marginal["cardinality"] is not None:
             continue
-        items = []
-        for row in members:
-            discrete = row["cardinality"] is not None
-            if discrete:
-                resolution_metric = _metric("Values", f"{row['unique']} / {row['cardinality']}")
-            else:
-                bins = _full_coverage_resolution(row)
-                resolution_metric = _metric(
-                    "Max. Full Coverage Resolution",
-                    f"{bins:,} {'bin' if bins == 1 else 'bins'}",
-                    f"Width: {_number(1 / bins, True)}" if bins else None,
-                )
-            metrics = [
-                resolution_metric,
-                *(
-                    [_metric("Largest gap", _number(row["max_gap"], True))]
-                    if row["type"] != "integer"
-                    else []
-                ),
-                _metric("KS", _number(row["ks"]) if row["ks"] is not None else "—"),
-            ]
-            items.append(
-                html.Div(
-                    [
-                        html.Div(
-                            [
-                                html.Strong(row["name"]),
-                            ],
-                            className="coverage-univariate-name",
-                        ),
-                        _univariate_preview(row, mode),
-                        html.Div(metrics, className="coverage-univariate-metrics"),
-                    ],
-                    className="coverage-univariate-row",
-                )
+        coordinates = np.asarray(marginal["trial_coordinates"])
+        gap, ks = marginal["max_gap"], marginal["ks"]
+        resolution = full_resolutions[axis.name]
+        if len(coordinates) and marginal["distribution"] not in ("UniformFloat", "LogUniformFloat"):
+            # The detail view uses the sampling CDF. The overview uses the bounds of the space.
+            valid = np.isfinite(data.points[:, column])
+            values = np.asarray(
+                [config[axis.name] for config, keep in zip(data.values, valid) if keep]
             )
-        sections.append(
-            html.Section(
-                [
-                    html.Div(
-                        [html.H4(f"{title} ({len(members)})"), legend if not sections else None],
-                        className="coverage-univariate-group-heading",
-                    ),
-                    html.Div(items, className="coverage-univariate-list"),
-                ],
-                className="coverage-univariate-group",
+            coordinates = np.sort(axis.hp.to_vector(values))
+            gap = float(np.max(np.diff(np.r_[0, coordinates, 1])))
+            ks = float(kstest(coordinates, "uniform").statistic)
+            resolution = _full_coverage_resolution(coordinates.tolist(), gap)
+        rows.append((axis, coordinates, resolution, gap, ks))
+
+    if not rows:
+        return None
+
+    rows.sort(key=lambda row: (row[4] if row[4] is not None else np.inf, row[0].name))
+    occupied, unoccupied, reference = CONTINUOUS_OCCUPIED, CONTINUOUS_UNOCCUPIED, CONTINUOUS_REFERENCE
+    row_height = 37
+    title_height = 54
+    footer_height = 56
+    label_width = max(128, max(len(row[0].name) for row in rows) * 7 + 12)
+    min_width = label_width + 690
+    label_fraction = label_width / min_width
+    domains = [(0, 0.425), (0.50, 0.646), (0.664, 0.81), (0.848, 0.994)]
+    domains = [tuple(label_fraction + x * (1 - label_fraction) for x in d) for d in domains]
+
+    counts = [len(row[1]) for row in rows]
+    for i, (axis, coordinates, _, _, _) in enumerate(rows):
+        if i % 2 == 0:
+            figure.add_shape(
+                type="rect",
+                xref="paper",
+                x0=0,
+                x1=1,
+                y0=i - 0.49,
+                y1=i + 0.49,
+                fillcolor="rgba(127,127,127,0.065)",
+                line_width=0,
+                layer="below",
             )
+        figure.add_annotation(
+            x=0,
+            xref="paper",
+            xshift=5,
+            y=i,
+            xanchor="left",
+            showarrow=False,
+            text=escape(axis.name),
+            font_size=12,
         )
-    return html.Div(sections)
+        count = counts[i]
+        if not count:
+            figure.add_annotation(x=0.5, y=i, text="No valid trials", showarrow=False)
+            continue
+        edges = np.linspace(0, 1, count + 1)
+        frequencies, _ = np.histogram(coordinates, bins=edges)
+        native_edges = axis.hp.to_value(edges)
+        intervals = []
+        for j, frequency in enumerate(frequencies):
+            closing = "]" if j == count - 1 else ")"
+            intervals.append(
+                [
+                    f"[{native_edges[j]:.6g}, {native_edges[j + 1]:.6g}{closing}",
+                    f"[{edges[j]:.6g}, {edges[j + 1]:.6g}{closing}",
+                    int(frequency),
+                ]
+            )
+        figure.add_heatmap(
+            x=edges,
+            y=[i - 0.265, i + 0.265],
+            z=[(frequencies > 0).astype(int)],
+            colorscale=[[0, unoccupied], [1, occupied]],
+            zmin=0,
+            zmax=1,
+            showscale=False,
+            showlegend=False,
+            customdata=[intervals],
+            meta=escape(axis.name),
+            hovertemplate=(
+                "<b>%{meta}</b><br>Original parameter interval: %{customdata[0]}"
+                "<br>Normalized interval: %{customdata[1]}<br>Trial count: %{customdata[2]}"
+                "<extra></extra>"
+            ),
+        )
+        figure.add_annotation(
+            x=1,
+            xshift=5,
+            xanchor="left",
+            y=i,
+            showarrow=False,
+            font_size=10,
+            text=f"{np.count_nonzero(frequencies) / count:.1%}",
+            hovertext=f"Coverage at reference resolution · {count:,} bins",
+        )
+
+    same_count = len(set(counts)) == 1 and counts[0] > 0
+    plot_top = -0.7 if same_count else -0.5
+    titles = [
+        "Occupancy compared to Reference",
+        "Full Coverage<br>Bin Width",
+        "Largest Gap",
+        "KS-D",
+    ]
+    for title, domain in zip(titles, domains):
+        figure.add_annotation(
+            x=sum(domain) / 2,
+            xref="paper",
+            y=1,
+            yref="paper",
+            yshift=30,
+            xanchor="center",
+            yanchor="middle",
+            text=f"<b>{title}</b>",
+            showarrow=False,
+            font_size=13,
+        )
+
+    figure.add_annotation(
+        x=domains[0][1],
+        xref="paper",
+        xshift=20,
+        y=1,
+        yref="paper",
+        yshift=30,
+        xanchor="center",
+        yanchor="middle",
+        text="<b>Occupancy<br>(1-TVD)</b>",
+        showarrow=False,
+        font_size=13,
+    )
+
+    axis_style = dict(fixedrange=True, showgrid=False, zeroline=False, showline=False, ticks="")
+    figure.update_layout(
+        template="plotly_white",
+        height=title_height + row_height * len(rows) + footer_height,
+        margin=dict(l=8, r=8, t=title_height, b=footer_height, autoexpand=False),
+        font=dict(size=11),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(
+            **axis_style,
+            domain=domains[0],
+            range=[0, 1],
+            tickvals=[0, 0.25, 0.5, 0.75, 1],
+            tickformat=".2f",
+            tickfont_size=10,
+            title=dict(text="Normalized search space", font_size=11, standoff=8),
+        ),
+        yaxis=dict(**axis_style, range=[len(rows) - 0.5, plot_top], showticklabels=False),
+        showlegend=False,
+        hovermode="closest",
+    )
+
+    for column, values in enumerate(
+        (
+            [1 / row[2] if row[2] else None for row in rows],
+            [row[3] if len(row[1]) else None for row in rows],
+            [row[4] for row in rows],
+        ),
+        start=2,
+    ):
+        xref = f"x{column}"
+        refs = {
+            i: (0.5 if column == 4 or (column == 3 and n == 1) else 1) / n
+            for i, n in enumerate(counts)
+            if n
+        }
+        number_format = ".3f" if column == 4 else ".1%"
+        observed = {i: value for i, value in enumerate(values) if value is not None}
+        active = list(observed)
+        reference_labels = {
+            i: f"{refs[i]:.4g}" if column == 4 else f"{refs[i] * 100:.4g}%" for i in active
+        }
+        figure.add_bar(
+            x=list(observed.values()),
+            y=active,
+            xaxis=xref,
+            orientation="h",
+            width=0.53,
+            marker_color=occupied,
+            marker_line_width=0,
+            text=[format(v, number_format) for v in observed.values()],
+            textposition="outside",
+            textfont_size=11,
+            constraintext="none",
+            showlegend=False,
+            customdata=[[reference_labels[i], observed[i] / refs[i]] for i in active],
+            hovertemplate=(
+                f"Empirical: %{{x:{number_format}}}<br>Equidistant reference: %{{customdata[0]}}"
+                "<br>Ratio: %{customdata[1]:.2f}×<extra></extra>"
+            ),
+        )
+        for i, value in enumerate(values):
+            if value is None:
+                figure.add_annotation(
+                    xref=xref, x=0, y=i, xanchor="left", text="—", showarrow=False
+                )
+        for i in active[:1] if same_count else active:
+            line_top = plot_top if same_count else i - 0.46
+            figure.add_shape(
+                type="line",
+                xref=xref,
+                x0=refs[i],
+                x1=refs[i],
+                y0=line_top,
+                y1=len(rows) - 0.5 if same_count else i + 0.38,
+                line=dict(color=reference, width=1.5, dash="3px,3px"),
+            )
+            figure.add_annotation(
+                xref=xref,
+                x=refs[i],
+                y=line_top,
+                xshift=4,
+                xanchor="left",
+                yanchor="middle",
+                text=f'<b><span style="color: {reference}">{reference_labels[i]}</span></b>',
+                font=dict(size=10, color=reference),
+                showarrow=False,
+            )
+        upper = max((max(observed[i], refs[i]) for i in active), default=1)
+        figure.update_layout(
+            **{
+                f"xaxis{column}": dict(
+                    **axis_style,
+                    domain=domains[column - 1],
+                    anchor="y",
+                    range=[0, upper * 1.55],
+                    showticklabels=bool(active),
+                    nticks=3,
+                    tickformat=".3~f" if column == 4 else ".3~%",
+                    tickfont_size=10,
+                )
+            }
+        )
+
+    return dcc.Graph(
+        figure=figure,
+        responsive=True,
+        config={"displayModeBar": False, "scrollZoom": False},
+        style={"minWidth": min_width},
+    )
+
+
+def _discrete_univariate_overview(rows: List[Dict]) -> Any:
+    """Compare discrete occupancy and empirical frequencies against uniform levels."""
+    if not rows:
+        return None
+
+    occupied, unoccupied, reference = "#487973", "#a86455", "#ae741e"
+    label_width = max(128, max(len(row["name"]) for row in rows) * 7 + 12)
+    min_width = label_width + 720
+    label_fraction = label_width / min_width
+    domains = [(0, 0.48), (0.57, 0.74), (0.82, 1)]
+    domains = [
+        tuple(label_fraction + x * (1 - label_fraction) for x in domain) for domain in domains
+    ]
+    figure = go.Figure()
+    minimum_support, distances = [], []
+    for i, row in enumerate(rows):
+        size = row["cardinality"]
+        counts = np.asarray(row["frequencies"])
+        name = escape(row["name"])
+        if i % 2 == 0:
+            figure.add_shape(
+                type="rect",
+                xref="paper",
+                x0=0,
+                x1=1,
+                y0=i - 0.49,
+                y1=i + 0.49,
+                fillcolor="rgba(127,127,127,0.065)",
+                line_width=0,
+                layer="below",
+            )
+        figure.add_annotation(
+            xref="paper",
+            x=0,
+            xshift=5,
+            xanchor="left",
+            y=i,
+            text=name,
+            showarrow=False,
+        )
+        if row["frequency_table_complete"]:
+            labels = [escape(label) for label in row["labels"]]
+            figure.add_heatmap(
+                x=np.linspace(0, 1, size + 1),
+                y=[i - 0.24, i + 0.24],
+                z=[(counts > 0).astype(int)],
+                xgap=2 if size <= 80 else 0,
+                colorscale=[[0, unoccupied], [1, occupied]],
+                zmin=0,
+                zmax=1,
+                showscale=False,
+                showlegend=False,
+                text=[labels],
+                texttemplate=(
+                    "%{text}" if size * (max(map(len, row["labels"])) * 6 + 6) <= 338 else ""
+                ),
+                textfont=dict(color="white", size=10),
+                customdata=[counts],
+                meta=name,
+                hovertemplate=(
+                    "<b>%{meta}</b><br>Value: %{text}<br>Trial count: %{customdata}<extra></extra>"
+                ),
+            )
+        else:
+            figure.add_annotation(
+                x=0.5,
+                y=i,
+                text=f"{row['unique']:,} of {size:,} values visited",
+                showarrow=False,
+            )
+        figure.add_annotation(
+            x=1,
+            xshift=5,
+            xanchor="left",
+            y=i,
+            text=f"{row['coverage'] * 100:.3g}%",
+            showarrow=False,
+        )
+        if row["active_trials"]:
+            probabilities = counts / row["active_trials"]
+            minimum_support.append(
+                0.0 if row["unseen_count"] else float(probabilities.min() * size)
+            )
+            omitted = size - len(counts)
+            distances.append(float((np.abs(probabilities - 1 / size).sum() + omitted / size) / 2))
+        else:
+            minimum_support.append(None)
+            distances.append(None)
+
+    titles = (
+        "Occupancy across<br>admissible values",
+        "Min. Level Support<br>relative to uniform",
+        "Total Variation<br>Distance",
+    )
+    for column, (title, domain) in enumerate(zip(titles, domains)):
+        left_aligned = column == 1
+        figure.add_annotation(
+            xref="paper",
+            x=domain[0] if left_aligned else sum(domain) / 2,
+            xanchor="left" if left_aligned else "center",
+            align="left" if left_aligned else "center",
+            borderpad=0,
+            yref="paper",
+            y=1,
+            yshift=29,
+            text=f"<b>{title}</b>",
+            showarrow=False,
+            font_size=13,
+        )
+    for column, (values, target, number_format) in enumerate(
+        [(minimum_support, 1, ".0%"), (distances, 0, ".1%")], start=2
+    ):
+        xref = f"x{column}"
+        figure.add_bar(
+            x=values,
+            y=list(range(len(rows))),
+            xaxis=xref,
+            orientation="h",
+            width=0.48,
+            marker_color=occupied,
+            showlegend=False,
+            hovertemplate=f"%{{x:{number_format}}}<extra></extra>",
+        )
+        for i, value in enumerate(values):
+            figure.add_annotation(
+                xref=xref,
+                x=value or 0,
+                xshift=5,
+                xanchor="left",
+                y=i,
+                showarrow=False,
+                text=format(value, number_format) if value is not None else "—",
+                font_size=10,
+            )
+        figure.add_shape(
+            type="line",
+            xref=xref,
+            x0=target,
+            x1=target,
+            y0=-0.67,
+            y1=len(rows) - 0.5,
+            line=dict(color=reference, width=1.5, dash="3px,3px"),
+        )
+        figure.add_annotation(
+            xref=xref,
+            x=target,
+            y=-0.67,
+            yanchor="bottom",
+            showarrow=False,
+            text=f"{target:.0%}",
+            font_size=10,
+        )
+
+    largest_distance = max((value for value in distances if value is not None), default=0)
+    axis_style = dict(fixedrange=True, showgrid=False, zeroline=False, showline=False, ticks="")
+    figure.update_layout(
+        template="plotly_white",
+        height=84 + 38 * len(rows),
+        margin=dict(l=8, r=8, t=52, b=32, autoexpand=False),
+        font=dict(size=11),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(**axis_style, domain=domains[0], range=[0, 1], showticklabels=False),
+        xaxis2=dict(
+            **axis_style,
+            domain=domains[1],
+            range=[0, 1.35],
+            tickvals=[0, 0.5, 1],
+            tickformat=".0%",
+            tickfont_size=10,
+        ),
+        xaxis3=dict(
+            **axis_style,
+            domain=domains[2],
+            range=[0, max(0.30, largest_distance) * 1.4],
+            nticks=4,
+            tickformat=".0%",
+            tickfont_size=10,
+        ),
+        yaxis=dict(**axis_style, range=[len(rows) - 0.5, -0.72], showticklabels=False),
+        showlegend=False,
+    )
+    return dcc.Graph(
+        figure=figure,
+        responsive=True,
+        config={"displayModeBar": False, "scrollZoom": False},
+        style={"minWidth": min_width},
+    )
 
 
 def _univariate(row: Dict, mode: str = "distribution") -> Any:
@@ -1031,7 +1422,7 @@ def _cell_performance(
     costs: List[Any],
     statistic: str,
     optimize: str,
-) -> np.ndarray:
+) -> tuple:
     """Aggregate finite objectives using exactly the coverage grid's cell assignment."""
     cells = []
     for column, count in zip(columns, shape):
@@ -1047,10 +1438,10 @@ def _cell_performance(
         if value is not None and np.isfinite(value):
             grouped.setdefault(cell, []).append(float(value))
     aggregate = np.median if statistic == "median" else np.min if optimize == "lower" else np.max
-    values = np.full(shape, np.nan)
-    for cell, observations in grouped.items():
-        values[cell] = aggregate(observations)
-    return values
+    valid_cells = sorted(grouped)
+    return np.asarray(valid_cells, dtype=int).reshape(-1, 2), np.asarray(
+        [aggregate(grouped[cell]) for cell in valid_cells], dtype=float
+    )
 
 
 def _cell_coordinates(
@@ -1117,7 +1508,9 @@ def _cell_tiles(
 
 
 def _cell_legend(
-    coloring: str, highlight_empty: bool, performance_trace: Optional[go.Scatter] = None
+    coloring: str,
+    highlight_empty: bool,
+    performance_trace: Optional[go.Scatter] = None,
 ) -> Any:
     """Keep the cell legend in a reserved slot, separate from the coverage metrics."""
     if coloring == "none":
@@ -1128,6 +1521,7 @@ def _cell_legend(
         levels = [CELL_DENSITY_LEVELS[0]]
         if performance_trace is not None:
             marker = performance_trace.marker
+            low, high = marker.cmin, marker.cmax
             gradient = ", ".join(
                 f"{color} {position * 100:g}%" for position, color in marker.colorscale
             )
@@ -1137,14 +1531,10 @@ def _cell_legend(
                     className="coverage-cell-performance-scale",
                     style={"background": f"linear-gradient(to right, {gradient})"},
                     role="img",
-                    **{
-                        "aria-label": (
-                            f"{performance_trace.name}: {marker.cmin:.4g} to {marker.cmax:.4g}"
-                        )
-                    },
+                    **{"aria-label": (f"{performance_trace.name}: {low:.4g} to {high:.4g}")},
                 ),
                 html.Div(
-                    [html.Span(f"{marker.cmin:.4g}"), html.Span(f"{marker.cmax:.4g}")],
+                    [html.Span(f"{low:.4g}"), html.Span(f"{high:.4g}")],
                     className="coverage-cell-performance-limits",
                 ),
             ]
@@ -1178,23 +1568,8 @@ def _cell_legend(
     )
 
 
-def _performance_cells(
-    data: CoverageData,
-    columns: List[int],
-    values: np.ndarray,
-    edges: List[np.ndarray],
-    label: str,
-    optimize: str,
-) -> tuple:
-    """Color exact cell bounds and provide objective values on hover and a color scale."""
-    cells = np.argwhere(np.isfinite(values))
-    costs = values[tuple(cells.T)]
-    low, high = float(costs.min()), float(costs.max())
-    if low == high:
-        low, high = low - 0.5, high + 0.5
-    scale = "Viridis_r" if optimize == "lower" else "Viridis"
-    colors = sample_colorscale(scale, ((costs - low) / (high - low)).tolist())
-    shapes = [
+def _cell_rectangles(cells: np.ndarray, edges: List[np.ndarray], colors: List[str]) -> List[Dict]:
+    return [
         dict(
             type="rect",
             xref="x",
@@ -1209,6 +1584,24 @@ def _performance_cells(
         )
         for (i, j), color in zip(cells, colors)
     ]
+
+
+def _performance_cells(
+    data: CoverageData,
+    columns: List[int],
+    cells: np.ndarray,
+    costs: np.ndarray,
+    edges: List[np.ndarray],
+    label: str,
+    optimize: str,
+) -> tuple:
+    """Color exact cell bounds and provide objective values on hover and a color scale."""
+    low, high = float(costs.min()), float(costs.max())
+    if low == high:
+        low, high = low - 0.5, high + 0.5
+    scale = "Viridis_r" if optimize == "lower" else "Viridis"
+    colors = sample_colorscale(scale, ((costs - low) / (high - low)).tolist())
+    shapes = _cell_rectangles(cells, edges, colors)
     coordinates = _cell_coordinates(data, columns, cells, edges)
     trace = go.Scatter(
         x=coordinates[0],
@@ -1231,6 +1624,12 @@ def _performance_cells(
     return trace, shapes
 
 
+def _pair_supports_ideal_binning(data: CoverageData, x: str, y: str) -> bool:
+    """Offer ideal binning for distinct axes with continuous support."""
+    continuous = {axis.name for axis in data.axes if axis.size is None}
+    return x != y and x in continuous and y in continuous
+
+
 def _scatter(
     data: CoverageData,
     x: str,
@@ -1245,6 +1644,7 @@ def _scatter(
     objective_optimize: str = "lower",
     cell_coloring: str = "density",
     trial_markers: str = "all",
+    ideal_binning: bool = False,
 ) -> Any:
     names = [axis.name for axis in data.axes]
     if x not in names or y not in names:
@@ -1254,10 +1654,29 @@ def _scatter(
             _pair_graph(_pair_figure(_empty_figure("Select two parameters."))),
         )
     i, j = names.index(x), names.index(y)
-    grid, active = _pair_grid(data, [i, j], (result or {}).get("bins", DEFAULT_BINS))
-    indices = np.flatnonzero(active)
-    x_values, x_edges, x_options = _scatter_axis(data, i, indices, grid.shape[0])
-    y_values, y_edges, y_options = _scatter_axis(data, j, indices, grid.shape[1])
+    columns = [i, j]
+    indices = (
+        np.flatnonzero(np.isfinite(data.points[:, columns]).all(axis=1))
+        if ideal_binning and _pair_supports_ideal_binning(data, x, y)
+        else np.array([], dtype=int)
+    )
+    grid = None
+    if len(indices):
+        trial_count = len(indices)
+        shape = (trial_count, trial_count)
+        points = data.points[np.ix_(indices, columns)]
+        trial_cells = np.minimum(trial_count - 1, (points * trial_count).astype(int))
+        # Empty cells share the plot background. Store only the cells hit by trials.
+        occupied_cells, counts = np.unique(trial_cells, axis=0, return_counts=True)
+        empty_rate = (trial_count**2 - len(occupied_cells)) / trial_count**2
+    else:
+        grid, active = _pair_grid(data, columns, (result or {}).get("bins", DEFAULT_BINS))
+        indices = np.flatnonzero(active)
+        shape = grid.shape
+        empty_rate = np.count_nonzero(grid == 0) / grid.size
+    x_values, x_edges, x_options = _scatter_axis(data, i, indices, shape[0])
+    y_values, y_edges, y_options = _scatter_axis(data, j, indices, shape[1])
+    edges = [x_edges, y_edges]
     cell_coloring = (
         cell_coloring if cell_coloring in ("none", "density", "performance") else "density"
     )
@@ -1272,20 +1691,26 @@ def _scatter(
         if not objective_values:
             note = objective_label or "No optimization objective"
         else:
-            values = _cell_performance(
+            cells, values = _cell_performance(
                 data,
-                [i, j],
+                columns,
                 indices,
-                grid.shape,
+                shape,
                 objective_values,
                 performance_statistic,
                 objective_optimize,
             )
             statistic_label = "Median" if performance_statistic == "median" else "Best Trial"
             label = f"{objective_label or 'Objective'} · {statistic_label}"
-            if np.isfinite(values).any():
+            if len(values):
                 performance_trace, performance_shapes = _performance_cells(
-                    data, [i, j], values, [x_edges, y_edges], label, objective_optimize
+                    data,
+                    columns,
+                    cells,
+                    values,
+                    edges,
+                    label,
+                    objective_optimize,
                 )
                 figure.add_trace(performance_trace)
             else:
@@ -1304,14 +1729,16 @@ def _scatter(
                 font=dict(size=11, color="#475569"),
             )
     if cell_coloring == "density":
-        coordinates = _cell_coordinates(data, [i, j], np.argwhere(grid >= 0), [x_edges, y_edges])
+        density_cells = occupied_cells if grid is None else np.argwhere(grid >= 0)
+        density_counts = counts if grid is None else grid.ravel()
+        coordinates = _cell_coordinates(data, columns, density_cells, edges)
         figure.add_trace(
             go.Scatter(
                 x=coordinates[0],
                 y=coordinates[1],
                 mode="markers",
-                marker=dict(size=20, opacity=0),
-                customdata=grid.ravel(),
+                marker=dict(size=4 if grid is None else 20, opacity=0),
+                customdata=density_counts,
                 hovertemplate="Trials per cell: %{customdata}<extra></extra>",
                 showlegend=False,
             )
@@ -1351,19 +1778,34 @@ def _scatter(
             )
         )
     _pair_figure(figure, x, y)
-    figure.update_layout(plot_bgcolor="#ffffff", paper_bgcolor="#ffffff")
-    figure.update_layout(
-        shapes=(
-            _cell_tiles(
-                grid,
-                [x_edges, y_edges],
-                highlight_empty,
-                performance_shapes if cell_coloring == "performance" else None,
+    background = "#ffffff"
+    if grid is None:
+        if cell_coloring == "none":
+            background = "#f2f1fa" if highlight_empty else "#ffffff"
+            shapes = _cell_rectangles(occupied_cells, edges, ["#ffffff"] * len(occupied_cells))
+        else:
+            background = CELL_DENSITY_LEVELS[0][2] if highlight_empty else "#f4f5f7"
+            colors = (
+                [CELL_DENSITY_LEVELS[level][2] for level in np.searchsorted([0, 1, 3], counts)]
+                if cell_coloring == "density"
+                else ["#e7ecf0"] * len(occupied_cells)
             )
-            if cell_coloring != "none"
-            else _scatter_cell_shapes(grid, x_edges, y_edges, highlight_empty)
+            shapes = _cell_rectangles(occupied_cells, edges, colors) + performance_shapes
+        figure.update_layout(shapes=shapes)
+    else:
+        figure.update_layout(
+            shapes=(
+                _cell_tiles(
+                    grid,
+                    edges,
+                    highlight_empty,
+                    performance_shapes if cell_coloring == "performance" else None,
+                )
+                if cell_coloring != "none"
+                else _scatter_cell_shapes(grid, x_edges, y_edges, highlight_empty)
+            )
         )
-    )
+    figure.update_layout(plot_bgcolor=background, paper_bgcolor="#ffffff")
     figure.update_xaxes(**x_options)
     figure.update_yaxes(**y_options)
     for update_axis in (figure.update_xaxes, figure.update_yaxes):
@@ -1379,18 +1821,28 @@ def _scatter(
             title_font=dict(color="#334155"),
         )
     pair = next((p for p in (result or {}).get("pairs", []) if {p["x"], p["y"]} == {x, y}), None)
-    if pair is None:
+    if pair is None or grid is None:
         pair = {
-            "empty_cell_rate": np.count_nonzero(grid == 0) / grid.size,
+            **(pair or {}),
+            "empty_cell_rate": empty_rate,
         }
     metrics = html.Aside(
         [
             _metric(
                 PAIR_METRICS[key],
                 (
-                    _number(pair[key], key == "empty_cell_rate")
-                    if pair.get(key) is not None
-                    else "No joint observations" if not len(indices) else "No reference samples"
+                    f"{empty_rate:.4%}"
+                    if grid is None and key == "empty_cell_rate"
+                    else (
+                        _number(pair[key], key == "empty_cell_rate")
+                        if pair.get(key) is not None
+                        else "No joint observations" if not len(indices) else "No reference samples"
+                    )
+                ),
+                (
+                    f"{shape[0]:,} × {shape[1]:,} bins"
+                    if grid is None and key == "empty_cell_rate"
+                    else None
                 ),
             )
             for key in PAIR_METRICS

@@ -8,6 +8,7 @@ from ConfigSpace import (
     CategoricalHyperparameter,
     ConfigurationSpace,
     EqualsCondition,
+    NormalFloatHyperparameter,
     UniformFloatHyperparameter,
     UniformIntegerHyperparameter,
 )
@@ -941,29 +942,125 @@ def test_region_drilldown_uses_sorted_row_identity_and_shows_inactive_values(cal
 def test_univariate_shows_continuous_distributions_without_queuing(callbacks, run):
     registered, queue, _ = callbacks
     callback = next(c for c in registered if c.__name__ == "marginal")
-    content = callback({"run_id": run.id})
-    group = content.children[0]
-    assert isinstance(group, html.Section)
-    title, legend = group.children[0].children
-    assert title.children == "Continuous (2)"
-    assert [item.children for item in legend.children] == ["Observed", "Expected", "Largest gap"]
-    for row in group.children[1].children:
-        graph = row.children[1]
-        assert graph.figure.data[0].type == "bar"
+    overview = callback({"run_id": run.id})
+    header, plots = overview.children
+    title, legend = header.children
+    assert title.children == "Overview"
+    assert [item.children[1] for item in legend.children] == [
+        "Occupied",
+        "Unoccupied",
+        "Reference (theoretical max full coverage bin resolution at equidistant spacing)",
+    ]
+    (continuous,) = plots.children
+    figure = continuous.figure
+    assert [trace.type for trace in figure.data] == [
+        "heatmap",
+        "heatmap",
+        "bar",
+        "bar",
+        "bar",
+    ]
+    assert [tuple(trace.x) for trace in figure.data[-3:]] == [(0.5, 0.5), (0.5, 0.5), (0.25, 0.25)]
+    references = [shape for shape in figure.layout.shapes if shape.type == "line"]
+    assert [shape.x0 for shape in references] == [0.5, 0.5, 0.25]
+    assert all((shape.y1, shape.y0) == figure.layout.yaxis.range for shape in references)
+    assert not figure.layout.showlegend
     assert not queue.calls
 
 
 def test_univariate_shows_categorical_distributions_without_queuing(callbacks, run):
     registered, queue, _ = callbacks
     run.configspace = ConfigurationSpace()
-    run.configspace.add(CategoricalHyperparameter("model", ["a", "b"]))
+    run.configspace.add(CategoricalHyperparameter("model", ["a", "b", "c"], weights=[2, 2, 1]))
     run.get_config = lambda index: {"model": "a" if index == 0 else "b"}
     callback = next(c for c in registered if c.__name__ == "marginal")
-    content = callback({"run_id": run.id})
-    assert (
-        content.children[0].children[1].children[0].children[1].figure.data[0].type
-        == "bar"
+    overview = callback({"run_id": run.id})
+    (discrete,) = overview.children[1].children
+    heatmap, support, distance = discrete.figure.data
+    assert not discrete.figure.layout.showlegend
+    assert tuple(heatmap.text[0]) == ("a", "b", "c")
+    assert tuple(heatmap.z[0]) == (1, 1, 0)
+    assert tuple(heatmap.customdata[0]) == (1, 1, 0)
+    assert any(label.text == "66.7%" for label in discrete.figure.layout.annotations)
+    assert tuple(support.x) == (0,)
+    assert tuple(distance.x) == pytest.approx((1 / 3,))
+    assert any(
+        label.xref == "x3" and label.text == "33.3%" for label in discrete.figure.layout.annotations
     )
+    assert not queue.calls
+
+
+def test_univariate_overview_aligns_reference_bins_and_handles_missing_trials(callbacks, run):
+    registered, queue, _ = callbacks
+    model = CategoricalHyperparameter("model", ["a", "b", "c"])
+    rate = UniformFloatHyperparameter("rate", 0.001, 1.0, log=True)
+    single = NormalFloatHyperparameter("single", mu=2, sigma=1, lower=0, upper=10)
+    unused = UniformFloatHyperparameter("unused", 0, 1)
+    stepped = UniformFloatHyperparameter("stepped", 0, 1, meta={"step": 0.5})
+    large = UniformIntegerHyperparameter("large", 1, 10_000)
+    unused_level = UniformIntegerHyperparameter("unused_level", 1, 2)
+    run.configspace = ConfigurationSpace()
+    run.configspace.add(
+        [
+            model,
+            rate,
+            single,
+            unused,
+            stepped,
+            large,
+            unused_level,
+            EqualsCondition(single, model, "b"),
+            EqualsCondition(unused, model, "c"),
+            EqualsCondition(unused_level, model, "c"),
+        ]
+    )
+    configs = [
+        {"model": "a", "rate": 0.001, "stepped": 0, "large": 1},
+        {"model": "a", "rate": 0.001, "stepped": 0.5, "large": 1},
+        {"model": "b", "rate": 1.0, "single": 2.0, "stepped": 1, "large": 10_000},
+    ]
+    run.history.append(SimpleNamespace(config_id=2, budget=1, seed=0, status=Status.SUCCESS))
+    run.get_config = configs.__getitem__
+    callback = next(c for c in registered if c.__name__ == "marginal")
+    overview = callback({"run_id": run.id})
+    continuous, discrete = overview.children[1].children
+    figure = continuous.figure
+    assert any(
+        label.text == "2 of 10,000 values visited" for label in discrete.figure.layout.annotations
+    )
+    support, distance = discrete.figure.data[-2:]
+    assert tuple(support.x) == (0, 0, 1, None)
+    assert tuple(distance.x[:3]) == pytest.approx((0.9998, 1 / 3, 0))
+    assert distance.x[-1] is None
+    heatmaps = [trace for trace in figure.data if trace.type == "heatmap"]
+    assert [trace.meta for trace in heatmaps] == ["rate", "single"]
+    assert heatmaps[0].customdata[0] == [
+        ["[0.001, 0.01)", "[0, 0.333333)", 2],
+        ["[0.01, 0.1)", "[0.333333, 0.666667)", 0],
+        ["[0.1, 1]", "[0.666667, 1]", 1],
+    ]
+    assert any(label.text == "66.7%" for label in figure.layout.annotations)
+    assert any(label.text == "No valid trials" for label in figure.layout.annotations)
+    assert {
+        label.text for label in figure.layout.annotations if label.xref == "paper" and label.x == 0
+    } == {"rate", "single", "unused"}
+    bars = figure.data[-3:]
+    assert [tuple(trace.x) for trace in bars] == [(0.5, 1), (1, 0.8), (2 / 3, 0.8)]
+    references = [shape for shape in figure.layout.shapes if shape.type == "line"]
+    assert [shape.x0 for shape in references] == [1 / 3, 1, 1 / 3, 0.5, 1 / 6, 0.5]
+    assert all(shape.y1 - shape.y0 == pytest.approx(0.84) for shape in references)
+    reference_labels = [label for label in figure.layout.annotations if label.xshift == 4]
+    assert [label.text for label in reference_labels] == [
+        f'<b><span style="color: {shape.line.color}">{value}</span></b>'
+        for shape, value in zip(references, ["33.33%", "100%", "33.33%", "50%", "0.1667", "0.5"])
+    ]
+    assert [label.font.color for label in reference_labels] == [
+        shape.line.color for shape in references
+    ]
+    assert [(label.xref, label.x, label.y) for label in reference_labels] == [
+        (shape.xref, shape.x0, shape.y0) for shape in references
+    ]
+    assert bars[1].customdata[1][1] == pytest.approx(1.6)
     assert not queue.calls
 
 
@@ -971,102 +1068,33 @@ def test_univariate_integer_ecdf_uses_discrete_probability_masses(run):
     run.configspace = ConfigurationSpace()
     run.configspace.add(UniformIntegerHyperparameter("depth", 13, 17))
     run.get_config = lambda index: {"depth": 13 if index == 0 else 17}
-    rows = compute_univariate_coverage(prepare_coverage(run))
-    content = views._univariate_rows(rows, "ecdf", "type", "max_gap", False)
-    row = content.children[0].children[1].children[0]
-    preview = row.children[1]
-    assert preview.figure.layout.xaxis.type == "linear"
-    observed, expected = preview.figure.data
+    (row,) = compute_univariate_coverage(prepare_coverage(run))
+    figure = views.univariate_preview_figure(row, "ecdf")
+    assert figure.layout.xaxis.type == "linear"
+    observed, expected = figure.data
     assert observed.line.shape == expected.line.shape == "hv"
     assert list(expected.x) == [13, 13, 14, 15, 16, 17]
     assert list(expected.y) == pytest.approx([0, 0.2, 0.4, 0.6, 0.8, 1])
     assert list(observed.y) == pytest.approx([0, 0.5, 0.5, 0.5, 0.5, 1])
-    summary_metrics = row.children[2].children
-    assert [metric.children[0].children for metric in summary_metrics] == ["Values", "KS"]
-    assert summary_metrics[1].children[1].children == "0.3"
-    assert isinstance(row, html.Div)
-    assert len(row.children) == 3
-
-
-def test_univariate_mixed_types_keep_groups_visible_and_discrete_distributions(run):
-    run.configspace = ConfigurationSpace()
-    run.configspace.add(
-        [
-            UniformFloatHyperparameter("rate", 0.001, 0.1, log=True),
-            UniformIntegerHyperparameter("depth", 1, 2),
-            CategoricalHyperparameter("model", ["a", "b"]),
-        ]
-    )
-    configs = [
-        {"rate": 0.001, "depth": 1, "model": "a"},
-        {"rate": 0.1, "depth": 2, "model": "b"},
-    ]
-    run.get_config = lambda index: configs[index]
-    rows = compute_univariate_coverage(prepare_coverage(run))
-    content = views._univariate_rows(rows, "ecdf", "type", "name", False)
-    assert [group.children[0].children[0].children for group in content.children] == [
-        "Continuous (1)",
-        "Integer (1)",
-        "Categorical (1)",
-    ]
-    assert all(isinstance(group, html.Section) for group in content.children)
-    for group in content.children:
-        row = group.children[1].children[0]
-        assert isinstance(row, html.Div)
-        assert len(row.children) == 3
-        assert not any(isinstance(child, (html.Details, html.Summary)) for child in row.children)
-    for group in content.children[1:]:
-        row = group.children[1].children[0]
-        integer = group.children[0].children[0].children.startswith("Integer")
-        assert row.children[1].figure.data[0].type == ("scatter" if integer else "bar")
-        metrics = row.children[2].children
-        assert metrics[-1].children[1].children == ("0" if integer else "—")
-        assert [metric.children[0].children for metric in metrics] == (
-            ["Values", "KS"] if integer else ["Values", "Largest gap", "KS"]
-        )
-        assert metrics[0].children[1].children == "2 / 2"
-    continuous = content.children[0].children[1].children[0].children[1]
-    metrics = content.children[0].children[1].children[0].children[2].children
-    assert [metric.children[0].children for metric in metrics] == [
-        "Max. Full Coverage Resolution",
-        "Largest gap",
-        "KS",
-    ]
-    assert continuous.figure.layout.xaxis.range == (0, 1)
-    assert continuous.figure.layout.xaxis.ticktext is None
-    distribution = views._univariate_preview(
-        next(row for row in rows if row["name"] == "rate"), "distribution"
-    )
-    assert distribution.figure.layout.xaxis.ticktext[0] == "0.001"
-    assert distribution.figure.layout.xaxis.ticktext[-1] == "0.1"
-    filtered = views._univariate_rows(rows, "distribution", "type", "name", True)
-    assert [group.children[0].children[0].children for group in filtered.children] == [
-        "Continuous (1)"
-    ]
+    assert row["ks"] == pytest.approx(0.3)
 
 
 @pytest.mark.parametrize(
-    "values, label, width",
+    "values, resolution",
     [
-        ([], "0 bins", None),
-        ([0.5, 0.5], "1 bin", "Width: 100.00%"),
-        ([0, 0.26, 0.74, 1, 1], "4 bins", "Width: 25.00%"),
-        ((np.arange(24) + 0.5) / 24, "24 bins", "Width: 4.17%"),
+        ([], 0),
+        ([0.5, 0.5], 1),
+        ([0, 0.26, 0.74, 1, 1], 4),
+        ((np.arange(24) + 0.5) / 24, 24),
     ],
 )
-def test_full_coverage_resolution_keeps_twenty_histogram_bins(values, label, width):
+def test_full_coverage_resolution_keeps_twenty_histogram_bins(values, resolution):
     space = ConfigurationSpace(space={"x": (0.0, 1.0)})
-    rows = compute_univariate_coverage(
+    (row,) = compute_univariate_coverage(
         normalize_configurations(space, [{"x": value} for value in values])
     )
-    content = views._univariate_rows(rows, "distribution", "type", "max_gap", False)
-    row = content.children[0].children[1].children[0]
-    assert len(row.children[1].figure.data[0].y) == 20
-    metric, gap, _ = row.children[2].children
-    assert metric.children[0].children == "Max. Full Coverage Resolution"
-    assert metric.children[1].children == label
-    assert getattr(metric.children[2], "children", None) == width
-    assert gap.children[1].children == f"{rows[0]['max_gap']:.2%}"
+    assert len(views.univariate_preview_figure(row, "distribution").data[0].y) == 20
+    assert views._full_coverage_resolution(row["trial_coordinates"], row["max_gap"]) == resolution
 
 
 @pytest.mark.parametrize("mode", ["distribution", "ecdf"])
@@ -1077,12 +1105,11 @@ def test_gap_plot_marks_trials_and_preserves_empty_bins(mode, detail):
     (row,) = compute_univariate_coverage(
         normalize_configurations(space, [{"x": value} for value in values]), bins=10
     )
-    graph = (
-        views._univariate(row, mode).children[0].children[1].children
+    figure = (
+        views._univariate(row, mode).children[0].children[1].children.figure
         if detail
-        else views._univariate_preview(row, mode)
+        else views.univariate_preview_figure(row, mode)
     )
-    figure = graph.figure
     rug = next(trace for trace in figure.data if trace.name == "Observed trials")
     assert list(rug.x) == values
     assert list(rug.marker.color) == ["#a39bc4", "#f4511e", "#f4511e", "#f4511e", "#a39bc4"]
@@ -1115,7 +1142,7 @@ def test_gap_inside_occupied_bin_keeps_bar_and_highlights_exact_trials():
     (row,) = compute_univariate_coverage(
         normalize_configurations(space, [{"x": value} for value in values]), bins=20
     )
-    figure = views._univariate_preview(row, "distribution").figure
+    figure = views.univariate_preview_figure(row, "distribution")
     gap = row["largest_gap"]
     assert [gap["lower"], gap["upper"]] == pytest.approx([0.411, 0.449])
     assert int(gap["lower"] * 20) == int(gap["upper"] * 20) == 8
@@ -1130,7 +1157,7 @@ def test_edge_gap_identifies_search_space_boundary_without_fabricating_trial(val
     (row,) = compute_univariate_coverage(
         normalize_configurations(space, [{"x": value} for value in values])
     )
-    figure = views._univariate_preview(row, "distribution").figure
+    figure = views.univariate_preview_figure(row, "distribution")
     rug = figure.data[2]
     assert edge not in rug.x
     assert list(rug.marker.color).count("#f4511e") == 1
@@ -1143,24 +1170,9 @@ def test_edge_gap_identifies_search_space_boundary_without_fabricating_trial(val
 def test_unobserved_parameter_has_no_gap_bracket_or_invented_rug_ticks():
     space = ConfigurationSpace(space={"x": (0.0, 1.0)})
     (row,) = compute_univariate_coverage(normalize_configurations(space, []))
-    figure = views._univariate_preview(row, "distribution").figure
+    figure = views.univariate_preview_figure(row, "distribution")
     assert not figure.layout.shapes and not figure.layout.annotations
     assert list(figure.data[2].x) == []
-
-
-def test_univariate_sorting_filtering_and_empty_results(run):
-    rows = compute_univariate_coverage(prepare_coverage(run))
-    rows[0].update(max_gap=0.02, coverage=1.0, ks=0.01)
-    rows[1].update(max_gap=0.2, coverage=0.5, ks=0.2)
-    for sort_by in ("max_gap", "coverage", "ks"):
-        content = views._univariate_rows(rows, "distribution", "none", sort_by, False)
-        items = content.children[0].children[1].children
-        assert [item.children[0].children[0].children for item in items] == ["y", "x"]
-    filtered = views._univariate_rows(rows, "distribution", "none", "name", True)
-    assert len(filtered.children[0].children[1].children) == 1
-    empty = views._univariate_rows(rows[:1], "distribution", "type", "name", True)
-    assert isinstance(empty, html.P)
-    assert empty.children == "No parameters match the selected filter."
 
 
 def test_global_details_and_settings_are_view_only(callbacks, run):
@@ -1972,6 +1984,67 @@ def test_density_layer_shows_legend_and_current_coverage(callbacks, run):
     assert not queue.calls
 
 
+def test_ideal_binning_uses_joint_trials_for_continuous_pairs(callbacks, run):
+    registered, queue, _ = callbacks
+    scatter = next(callback for callback in registered if callback.__name__ == "scatter")
+    disabled = next(
+        callback for callback in registered if callback.__name__ == "ideal_binning_disabled"
+    )
+    run.configspace = ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)})
+    model = CategoricalHyperparameter("model", ["continuous", "inactive"])
+    run.configspace.add(model)
+    run.configspace.add(EqualsCondition(run.configspace["y"], model, "continuous"))
+    configs = [{"x": 0.25, "y": 0.25, "model": "continuous"}, {"x": 0.25, "model": "inactive"}]
+    run.get_config = configs.__getitem__
+    run.history = [
+        SimpleNamespace(config_id=0, status=Status.SUCCESS, budget=1, seed=i) for i in range(1000)
+    ] + [SimpleNamespace(config_id=1, status=Status.SUCCESS, budget=1, seed=0)]
+    context = {"run_id": run.id}
+    pairs = [{"x": "x", "y": "y", "empty_cell_rate": 0.75, "mmd": 0.1, "max_radius": 0.2}]
+    entry = {"run_id": run.id, "version": suite.VERSION, "result": {"bins": 2, "pairs": pairs}}
+
+    assert not disabled(context, "x", "y")
+    assert disabled(context, "x", "model")
+    assert disabled(context, "x", "x")
+
+    base = scatter(context, "x", "y", entry)
+    refined = scatter(context, "x", "y", entry, ideal_binning=True)
+    graph, sidebar = refined.children[1].children
+    density, trials = graph.figure.data
+    assert density.type == "scatter" and trials.type == "scattergl"
+    np.testing.assert_array_equal(density.customdata, [1000])
+    (cell,) = graph.figure.layout.shapes
+    assert (cell.x0, cell.x1, cell.y0, cell.y1) == pytest.approx((0.25, 0.251, 0.25, 0.251))
+    assert graph.figure.layout.plot_bgcolor == views.CELL_DENSITY_LEVELS[0][2]
+    assert "75.00%" in visible_text(base)
+    assert "99.9999%" in visible_text(sidebar)
+    assert "1,000 × 1,000 bins" in visible_text(sidebar)
+    assert "0.1" in visible_text(sidebar) and "0.2" in visible_text(sidebar)
+
+    mixed = scatter(context, "x", "model", entry, ideal_binning=True)
+    mixed_default = scatter(context, "x", "model", entry)
+    assert (
+        mixed.children[1].children[0].figure.to_plotly_json()
+        == mixed_default.children[1].children[0].figure.to_plotly_json()
+    )
+    performance = views._scatter(
+        prepare_coverage(run),
+        "x",
+        "y",
+        objective_values=[0.6] * 999 + [0.2, 0.1],
+        objective_label="Loss",
+        cell_coloring="performance",
+        ideal_binning=True,
+    )
+    graph, sidebar = performance.children[1].children
+    cells, _ = graph.figure.data
+    assert cells.type == "scatter"
+    np.testing.assert_array_equal(cells.customdata, [0.2])
+    assert len(graph.figure.layout.shapes) == 2
+    assert "Loss · Best Trial" in visible_text(sidebar)
+    assert not queue.calls
+
+
 @pytest.mark.parametrize("statistic", ["median", "best"])
 @pytest.mark.parametrize("optimize", ["lower", "upper"])
 def test_performance_layer_supports_aggregation_and_missing_objectives(statistic, optimize):
@@ -2005,7 +2078,7 @@ def test_performance_layer_supports_aggregation_and_missing_objectives(statistic
     )
     assert [shape.fillcolor for shape in figure.layout.shapes[1:]] == colors
     legend = visible_text(tiles.children[1].children[1])
-    assert "Cell performance" in legend and "100.00%" in legend
+    assert "Cell performance" in legend and "Empty cells 0.00%" in legend
     assert "No objective" not in legend
     assert "Score · " in legend
     assert "coverage-cell-performance-scale" in str(tiles)
@@ -2395,6 +2468,9 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     assert "Show detailed table" not in labels
     assert suite._id("pair-ranking") not in ids
     assert suite._id("pairwise-note") not in ids
+    assert tab_ids["univariate"] == {suite._id("univariate-overview")}
+    assert "Overview" in labels
+    assert "Univariate Coverage" not in labels
     visible_analyses = set(suite.UI_ANALYSES) - {"radius", "growth", "growth_baseline"}
     assert sum(label == "Run analysis" for label in labels) == len(visible_analyses) - 1
     assert not any("update-button" in name for name in ids)
@@ -2405,7 +2481,6 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         "Global",
     ]
     assert tabs.active_tab == "univariate"
-    assert tab_ids["univariate"] == {suite._id("univariate")}
     assert suite._id("overview") not in ids
     assert suite._id("definition") not in ids
     assert suite._id("combinatorial-run") not in ids
@@ -2492,16 +2567,18 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     assert isinstance(metric_control, suite.dbc.RadioItems)
     assert metric_control.value == "empty_cell_rate"
     assert metric_control.options == [
-        {"label": "Empty cells / area", "value": "empty_cell_rate"},
+        {"label": "Empty cells", "value": "empty_cell_rate"},
         {"label": "MMD distance", "value": "mmd"},
         {"label": "Coverage radius", "value": "max_radius"},
     ]
     selectors, scatter_slot = scatter_column.children
     assert selectors.className == "coverage-pair-selectors"
-    assert [field.children[1].id for field in selectors.children] == [
+    assert [field.children[1].id for field in selectors.children[:2]] == [
         suite._id("x"),
         suite._id("y"),
     ]
+    assert selectors.children[2].id == suite._id("ideal-binning")
+    assert selectors.children[2].value is False
     assert scatter_slot.children[0].id == suite._id("scatter")
     scatter_footer = scatter_slot.children[1]
     assert scatter_footer.className == "coverage-pair-scatter-footer"
@@ -2556,7 +2633,7 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     assert all(suite._id(f"{analysis}-cancel") in ids for analysis in visible_analyses)
     assert "Coverage status" not in labels
     assert suite._id("coverage-status") not in ids
-    assert len(app.callback_map) == 32
+    assert len(app.callback_map) == 33
     assert {callback["callback"].__name__ for callback in app.callback_map.values()} == {
         "automatic",
         "planning_resolution",
@@ -2571,6 +2648,7 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         "performance_detail",
         "selectors",
         "marginal",
+        "ideal_binning_disabled",
         "scatter",
         "scatter_options",
         "update",
@@ -2611,7 +2689,9 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
         ]
     )
     client = app.server.test_client()
-    assert client.get("/_dash-layout").status_code == 200
+    layout = client.get("/_dash-layout")
+    assert layout.status_code == 200
+    assert "Univariate Coverage" not in layout.get_data(as_text=True)
 
     def post(first_output, values, changed):
         key, registered = next(
@@ -2667,6 +2747,11 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
         (suite._id("seed"), "value"): 0,
         ("global-run-selector", "value"): run.id,
     }
+    overview_id = suite._id("univariate-overview")
+    marginal = post(overview_id, controls, suite._id("context") + ".data")
+    assert marginal[overview_id]["children"]["props"]["className"] == "coverage-overview-plot"
+    assert set(marginal) == {overview_id}
+    assert not queue.calls
     selectors = post(suite._id("x"), controls, suite._id("context") + ".data")
     assert selectors[suite._id("x")]["value"] == "x"
     controls[(suite._id("pairwise-run"), "n_clicks")] = 1

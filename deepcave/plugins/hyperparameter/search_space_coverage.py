@@ -65,17 +65,19 @@ from deepcave.plugins.hyperparameter.coverage_views import (
     _card,
     _compatible_growth,
     _empty_figure,
+    _full_coverage_resolution,
     _growth_figure,
     _id,
     _module_summary,
     _pair_legend,
     _pair_matrix,
     _pair_panel,
+    _pair_supports_ideal_binning,
     _radius_details,
     _region_detail,
     _sampling_methods,
     _scatter,
-    _univariate_rows,
+    _univariate_overview,
 )
 from deepcave.plugins.hyperparameter.performance_coverage_views import (
     performance_panel,
@@ -650,21 +652,6 @@ class SearchSpaceCoverage(Plugin):
     @interactive
     def __call__(self, render_button: bool = False) -> List[Any]:
         """Build three question-focused tabs."""
-        univariate = html.Section(
-            [
-                html.Div(
-                    [
-                        html.Div(
-                            html.H3("Univariate Coverage"),
-                            className="coverage-univariate-heading",
-                        ),
-                    ],
-                    className="coverage-univariate-header",
-                ),
-                html.Div(id=_id("univariate")),
-            ],
-            className="coverage-card coverage-univariate",
-        )
         pairwise = _card(
             "Pairwise Coverage",
             [
@@ -732,13 +719,23 @@ class SearchSpaceCoverage(Plugin):
                             [
                                 html.Div(
                                     [
-                                        html.Div(
-                                            [
-                                                dbc.Label(name.upper()),
-                                                dcc.Dropdown(id=_id(name), clearable=False),
-                                            ]
-                                        )
-                                        for name in ("x", "y")
+                                        *[
+                                            html.Div(
+                                                [
+                                                    dbc.Label(name.upper()),
+                                                    dcc.Dropdown(id=_id(name), clearable=False),
+                                                ]
+                                            )
+                                            for name in ("x", "y")
+                                        ],
+                                        dbc.Switch(
+                                            id=_id("ideal-binning"),
+                                            label="Ideal binning",
+                                            value=False,
+                                            disabled=True,
+                                            className="mb-0",
+                                            style={"gridColumn": "1 / -1"},
+                                        ),
                                     ],
                                     className="coverage-pair-selectors",
                                 ),
@@ -990,7 +987,14 @@ class SearchSpaceCoverage(Plugin):
                     settings,
                     dbc.Tabs(
                         [
-                            dbc.Tab(univariate, label="Univariate", tab_id="univariate"),
+                            dbc.Tab(
+                                html.Section(
+                                    html.Div(html.H3("Overview"), id=_id("univariate-overview")),
+                                    className="coverage-card coverage-overview",
+                                ),
+                                label="Univariate",
+                                tab_id="univariate",
+                            ),
                             dbc.Tab(pairwise, label="Pairwise", tab_id="pairwise"),
                             dbc.Tab(global_view, label="Global", tab_id="global"),
                         ],
@@ -1268,14 +1272,19 @@ class SearchSpaceCoverage(Plugin):
             ]
 
         @app.callback(  # type: ignore[untyped-decorator]
-            Output(_id("univariate"), "children"),
+            Output(_id("univariate-overview"), "children"),
             Input(_id("context"), "data"),
         )
         def marginal(context: Any) -> Any:
             if not context:
                 raise PreventUpdate
-            _, rows = _prepared(run_handler.get_run(context["run_id"]))
-            return _univariate_rows(rows, "distribution", "type", "max_gap", False)
+            data, rows = _prepared(run_handler.get_run(context["run_id"]))
+            resolutions = {
+                row["name"]: _full_coverage_resolution(row["trial_coordinates"], row["max_gap"])
+                for row in rows
+                if row["cardinality"] is None
+            }
+            return _univariate_overview(data, rows, resolutions)
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("cell-coloring"), "options"),
@@ -1309,6 +1318,18 @@ class SearchSpaceCoverage(Plugin):
             )
 
         @app.callback(  # type: ignore[untyped-decorator]
+            Output(_id("ideal-binning"), "disabled"),
+            Input(_id("context"), "data"),
+            Input(_id("x"), "value"),
+            Input(_id("y"), "value"),
+        )
+        def ideal_binning_disabled(context: Any, x: str, y: str) -> bool:
+            if not context:
+                return True
+            data, _ = _prepared(run_handler.get_run(context["run_id"]))
+            return not _pair_supports_ideal_binning(data, x, y)
+
+        @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("scatter"), "children"),
             Input(_id("context"), "data"),
             Input(_id("x"), "value"),
@@ -1317,6 +1338,7 @@ class SearchSpaceCoverage(Plugin):
             Input(_id("elite-proportion"), "value"),
             Input(_id("cell-coloring"), "value"),
             Input(_id("trial-markers"), "value"),
+            Input(_id("ideal-binning"), "value"),
         )
         def scatter(
             context: Any,
@@ -1326,6 +1348,7 @@ class SearchSpaceCoverage(Plugin):
             elite_proportion: float = 0.1,
             cell_coloring: str = "density",
             trial_markers: str = "all",
+            ideal_binning: bool = False,
         ) -> Any:
             if not context:
                 return []
@@ -1352,6 +1375,7 @@ class SearchSpaceCoverage(Plugin):
                 objective_optimize=objective_optimize,
                 cell_coloring=cell_coloring,
                 trial_markers=trial_markers,
+                ideal_binning=ideal_binning,
             )
 
         for analysis in UI_ANALYSES:
