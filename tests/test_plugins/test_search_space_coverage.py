@@ -939,31 +939,83 @@ def test_region_drilldown_uses_sorted_row_identity_and_shows_inactive_values(cal
     assert not queue.calls
 
 
+@pytest.mark.parametrize(
+    "coordinates, max_distance",
+    [
+        ([0.5], 0.5),
+        ([0.0], 1.0),
+        ([0.25, 0.25, 0.25], 0.75),
+        ([0.0, 0.25, 0.75, 1.0], 0.25),
+        ([0.1, 0.5, 0.6], 0.4),
+        ([0.125, 0.375, 0.625, 0.875], 0.125),
+    ],
+)
+def test_univariate_nearest_trial_coverage_is_geometrically_consistent(coordinates, max_distance):
+    radii, covered, _ = views._nearest_trial_coverage(np.asarray(coordinates))
+    assert radii[0] == covered[0] == 0
+    assert covered[-2] < covered[-1] == 1
+    assert radii[-1] == pytest.approx(max_distance)
+    slopes = np.diff(covered) / np.diff(radii)
+    assert np.all(slopes >= 0)
+    assert np.all(np.diff(slopes) <= 1e-10)
+
+    ideal_radius = 0.5 / len(coordinates)
+    comparison_radii = np.r_[radii, ideal_radius]
+    empirical = np.interp(comparison_radii, radii, covered)
+    ideal = np.minimum(comparison_radii / ideal_radius, 1)
+    assert np.all(empirical <= ideal + 1e-12)
+
+
 def test_univariate_shows_continuous_distributions_without_queuing(callbacks, run):
     registered, queue, _ = callbacks
     callback = next(c for c in registered if c.__name__ == "marginal")
     overview = callback({"run_id": run.id})
-    header, plots = overview.children
-    title, legend = header.children
-    assert title.children == "Overview"
-    assert [item.children[1] for item in legend.children] == [
-        "Occupied",
-        "Unoccupied",
-        "Reference (theoretical max full coverage bin resolution at equidistant spacing)",
-    ]
+    plots, legend = overview.children
+    assert "Empty / missing support" in visible_text(legend)
+    assert "Occupied / stronger support (higher count)" in visible_text(legend)
+    assert "Reference (ideal uniform equidistant distribution)" in visible_text(legend)
     (continuous,) = plots.children
-    figure = continuous.figure
+    heading, graph = continuous.children
+    assert heading.children[1] == "Continuous parameters"
+    figure = graph.figure
+    assert graph.style["height"] == figure.layout.height
     assert [trace.type for trace in figure.data] == [
-        "heatmap",
-        "heatmap",
-        "bar",
-        "bar",
-        "bar",
+        "heatmap", "scatter", "scatter", "scatter"
+    ] * 2 + ["bar", "bar", "bar"]
+    assert tuple(figure.data[1].x) == tuple(figure.data[2].x) == (0, 1)
+    assert tuple(figure.data[1].y) == tuple(figure.data[2].y) == (0, 1)
+    assert figure.data[2].line.dash == "dash"
+    assert figure.layout.xaxis2.title.text == "Radius relative to Ref."
+    assert 1 in figure.layout.xaxis2.tickvals
+    assert tuple(figure.layout.xaxis2.ticktext) == ("0", "1.0×")
+    assert figure.layout.xaxis.domain[1] < figure.layout.xaxis2.domain[0]
+    assert figure.layout.yaxis2.domain[0] > figure.layout.yaxis3.domain[1]
+    assert [tuple(trace.x) for trace in figure.data[-3:]] == [
+        (0.25, 0.25),
+        (0.125, 0.125),
+        (0.25, 0.25),
     ]
-    assert [tuple(trace.x) for trace in figure.data[-3:]] == [(0.5, 0.5), (0.5, 0.5), (0.25, 0.25)]
-    references = [shape for shape in figure.layout.shapes if shape.type == "line"]
-    assert [shape.x0 for shape in references] == [0.5, 0.5, 0.25]
-    assert all((shape.y1, shape.y0) == figure.layout.yaxis.range for shape in references)
+    headers = [label.text for label in figure.layout.annotations if label.hovertext]
+    assert [label.split("</b>")[0][3:] for label in headers[-3:]] == [
+        "Max. Covering Radius",
+        "Average Distance",
+        "KS Distance",
+    ]
+    max_start, average_start, ks_start = (
+        figure.layout[f"xaxis{i}"].domain[0] for i in (3, 4, 5)
+    )
+    assert average_start - max_start == pytest.approx(ks_start - average_start)
+    references = [shape for shape in figure.layout.shapes if shape.xref in {"x3", "x4", "x5"}]
+    assert [shape.x0 for shape in references] == [0.25, 0.125, 0.25]
+    labels = [label for label in figure.layout.annotations if label.xref == "x2"]
+    assert [(label.yref, label.text, label.xanchor) for label in labels] == [
+        ("y2", "100.0%", "right"),
+        ("y3", "100.0%", "right"),
+    ]
+    assert figure.layout.xaxis2.showticklabels
+    assert all(not figure.layout[f"xaxis{i}"].showticklabels for i in (3, 4, 5))
+    assert tuple(figure.data[-1].text) == tuple(figure.data[-1].customdata) == ("25%", "25%")
+    assert all(shape.y1 == 1.5 and shape.y0 < -0.5 for shape in references)
     assert not figure.layout.showlegend
     assert not queue.calls
 
@@ -975,17 +1027,22 @@ def test_univariate_shows_categorical_distributions_without_queuing(callbacks, r
     run.get_config = lambda index: {"model": "a" if index == 0 else "b"}
     callback = next(c for c in registered if c.__name__ == "marginal")
     overview = callback({"run_id": run.id})
-    (discrete,) = overview.children[1].children
-    heatmap, support, distance = discrete.figure.data
-    assert not discrete.figure.layout.showlegend
+    (discrete,) = overview.children[0].children
+    heading, graph = discrete.children
+    assert heading.children[1] == "Discrete parameters"
+    heatmap, support, distance = graph.figure.data
+    assert not graph.figure.layout.showlegend
     assert tuple(heatmap.text[0]) == ("a", "b", "c")
     assert tuple(heatmap.z[0]) == (1, 1, 0)
     assert tuple(heatmap.customdata[0]) == (1, 1, 0)
-    assert any(label.text == "66.7%" for label in discrete.figure.layout.annotations)
     assert tuple(support.x) == (0,)
     assert tuple(distance.x) == pytest.approx((1 / 3,))
+    assert not graph.figure.layout.xaxis2.showticklabels
+    assert not graph.figure.layout.xaxis3.showticklabels
+    assert all(shape.xref != "x3" for shape in graph.figure.layout.shapes)
+    assert "Reference" not in distance.hovertemplate
     assert any(
-        label.xref == "x3" and label.text == "33.3%" for label in discrete.figure.layout.annotations
+        label.xref == "x3" and label.text == "33.333%" for label in graph.figure.layout.annotations
     )
     assert not queue.calls
 
@@ -1023,12 +1080,13 @@ def test_univariate_overview_aligns_reference_bins_and_handles_missing_trials(ca
     run.get_config = configs.__getitem__
     callback = next(c for c in registered if c.__name__ == "marginal")
     overview = callback({"run_id": run.id})
-    continuous, discrete = overview.children[1].children
-    figure = continuous.figure
+    continuous, discrete = overview.children[0].children
+    figure = continuous.children[1].figure
+    discrete_figure = discrete.children[1].figure
     assert any(
-        label.text == "2 of 10,000 values visited" for label in discrete.figure.layout.annotations
+        label.text == "2 of 10,000 values visited" for label in discrete_figure.layout.annotations
     )
-    support, distance = discrete.figure.data[-2:]
+    support, distance = discrete_figure.data[-2:]
     assert tuple(support.x) == (0, 0, 1, None)
     assert tuple(distance.x[:3]) == pytest.approx((0.9998, 1 / 3, 0))
     assert distance.x[-1] is None
@@ -1039,28 +1097,40 @@ def test_univariate_overview_aligns_reference_bins_and_handles_missing_trials(ca
         ["[0.01, 0.1)", "[0.333333, 0.666667)", 0],
         ["[0.1, 1]", "[0.666667, 1]", 1],
     ]
-    assert any(label.text == "66.7%" for label in figure.layout.annotations)
+    assert 0 < heatmaps[0].z[0][2] < heatmaps[0].z[0][0]
     assert any(label.text == "No valid trials" for label in figure.layout.annotations)
     assert {
-        label.text for label in figure.layout.annotations if label.xref == "paper" and label.x == 0
+        label.text
+        for label in figure.layout.annotations
+        if label.xref == "paper" and label.yref != "paper"
     } == {"rate", "single", "unused"}
     bars = figure.data[-3:]
-    assert [tuple(trace.x) for trace in bars] == [(0.5, 1), (1, 0.8), (2 / 3, 0.8)]
-    references = [shape for shape in figure.layout.shapes if shape.type == "line"]
-    assert [shape.x0 for shape in references] == [1 / 3, 1, 1 / 3, 0.5, 1 / 6, 0.5]
-    assert all(shape.y1 - shape.y0 == pytest.approx(0.84) for shape in references)
+    assert tuple(bars[0].x) == (0.5, 0.8, None)
+    assert tuple(bars[1].x[:2]) == pytest.approx((0.25, 0.34))
+    assert bars[1].x[-1] is None
+    assert tuple(bars[2].x) == (2 / 3, 0.8, None)
+    references = [shape for shape in figure.layout.shapes if shape.xref in {"x3", "x4", "x5"}]
+    assert [shape.x0 for shape in references] == [1 / 6, 0.5, 1 / 12, 0.25, 1 / 6, 0.5]
+    assert tuple(figure.layout.xaxis2.range) == (0, 3)
+    assert tuple(figure.layout.xaxis2.ticktext) == ("0", "1", "3.0×")
+    observed, ideal, rate_marker, single_observed, single_ideal, single_marker = (
+        trace for trace in figure.data if trace.type == "scatter"
+    )
+    assert all(trace.xaxis == "x2" for trace in (observed, ideal, single_observed, single_ideal))
+    assert tuple(observed.x) == (0, 3)
+    assert tuple(observed.y) == (0, 1)
+    assert tuple(single_observed.x) == pytest.approx((0, 0.4, 1.6, 3))
+    assert tuple(single_observed.y) == pytest.approx((0, 0.4, 1, 1))
+    assert tuple(ideal.x) == tuple(single_ideal.x) == (0, 1, 3)
+    assert tuple(ideal.y) == tuple(single_ideal.y) == (0, 1, 1)
+    assert tuple(rate_marker.x) == tuple(single_marker.x) == (1,)
+    assert (rate_marker.y[0], single_marker.y[0]) == pytest.approx((1 / 3, 0.7))
+    assert [shape.yref for shape in figure.layout.shapes if shape.xref == "x2"] == ["y2", "y3"]
+    assert all(shape.y1 - shape.y0 == pytest.approx(0.88) for shape in references)
     reference_labels = [label for label in figure.layout.annotations if label.xshift == 4]
-    assert [label.text for label in reference_labels] == [
-        f'<b><span style="color: {shape.line.color}">{value}</span></b>'
-        for shape, value in zip(references, ["33.33%", "100%", "33.33%", "50%", "0.1667", "0.5"])
-    ]
-    assert [label.font.color for label in reference_labels] == [
-        shape.line.color for shape in references
-    ]
     assert [(label.xref, label.x, label.y) for label in reference_labels] == [
         (shape.xref, shape.x0, shape.y0) for shape in references
     ]
-    assert bars[1].customdata[1][1] == pytest.approx(1.6)
     assert not queue.calls
 
 
@@ -1080,21 +1150,20 @@ def test_univariate_integer_ecdf_uses_discrete_probability_masses(run):
 
 
 @pytest.mark.parametrize(
-    "values, resolution",
+    "values",
     [
-        ([], 0),
-        ([0.5, 0.5], 1),
-        ([0, 0.26, 0.74, 1, 1], 4),
-        ((np.arange(24) + 0.5) / 24, 24),
+        [],
+        [0.5, 0.5],
+        [0, 0.26, 0.74, 1, 1],
+        (np.arange(24) + 0.5) / 24,
     ],
 )
-def test_full_coverage_resolution_keeps_twenty_histogram_bins(values, resolution):
+def test_univariate_preview_keeps_twenty_histogram_bins(values):
     space = ConfigurationSpace(space={"x": (0.0, 1.0)})
     (row,) = compute_univariate_coverage(
         normalize_configurations(space, [{"x": value} for value in values])
     )
     assert len(views.univariate_preview_figure(row, "distribution").data[0].y) == 20
-    assert views._full_coverage_resolution(row["trial_coordinates"], row["max_gap"]) == resolution
 
 
 @pytest.mark.parametrize("mode", ["distribution", "ecdf"])
@@ -2469,7 +2538,6 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     assert suite._id("pair-ranking") not in ids
     assert suite._id("pairwise-note") not in ids
     assert tab_ids["univariate"] == {suite._id("univariate-overview")}
-    assert "Overview" in labels
     assert "Univariate Coverage" not in labels
     visible_analyses = set(suite.UI_ANALYSES) - {"radius", "growth", "growth_baseline"}
     assert sum(label == "Run analysis" for label in labels) == len(visible_analyses) - 1

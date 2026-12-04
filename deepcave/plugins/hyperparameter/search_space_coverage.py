@@ -65,7 +65,6 @@ from deepcave.plugins.hyperparameter.coverage_views import (
     _card,
     _compatible_growth,
     _empty_figure,
-    _full_coverage_resolution,
     _growth_figure,
     _id,
     _module_summary,
@@ -989,7 +988,7 @@ class SearchSpaceCoverage(Plugin):
                         [
                             dbc.Tab(
                                 html.Section(
-                                    html.Div(html.H3("Overview"), id=_id("univariate-overview")),
+                                    html.Div(id=_id("univariate-overview")),
                                     className="coverage-card coverage-overview",
                                 ),
                                 label="Univariate",
@@ -1279,12 +1278,7 @@ class SearchSpaceCoverage(Plugin):
             if not context:
                 raise PreventUpdate
             data, rows = _prepared(run_handler.get_run(context["run_id"]))
-            resolutions = {
-                row["name"]: _full_coverage_resolution(row["trial_coordinates"], row["max_gap"])
-                for row in rows
-                if row["cardinality"] is None
-            }
-            return _univariate_overview(data, rows, resolutions)
+            return _univariate_overview(data, rows)
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("cell-coloring"), "options"),
