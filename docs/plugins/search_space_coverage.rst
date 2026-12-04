@@ -20,13 +20,13 @@ Five internal tabs keep each question in its own view:
 * **Univariate** shows distribution plots and KPIs for all parameters, grouped
   by type and sorted by largest gap within each group.
   Frequency tables and interpretation notes live in collapsed parameter details.
-* **Pairwise** displays a clickable coverage matrix with occupancy, empty-cell,
-  MMD distance, and maximum coverage-radius choices for continuous, integer, ordinal,
+* **Pairwise** displays a clickable coverage matrix with Coverage at Ref. Radius,
+  MMD distance, and Max. Covering Radius for continuous, integer, ordinal,
   categorical, and mixed pairs. A cell selects the scatter and pair KPIs.
   Manual parameter selection works before computing the matrix. The ranking table
   is available under **Show detailed table**.
-  X and Y selectors span the plot panel. A fixed sidebar shows the pair KPIs at
-  the top and reserves space for the cell-color legend below, keeping axes and metrics stationary.
+  X and Y selectors span the plot panel. The cell-color legend sits below the plot.
+  Pair metrics are shown in the Pairwise Coverage Summary.
   All matrix colors express **Coverage concern**: light cream means low concern,
   and dark rust/bordeaux means high concern. Cell labels retain the original
   metric. Heatmap tooltips are disabled; cells remain clickable.
@@ -263,8 +263,8 @@ Visible modules have their own **Run analysis** / **Recompute** button and run
 through the existing DeepCAVE worker queue. Legacy Sampling distribution and
 Random comparisons remain available through the Python API, outside the dashboard:
 
-* Pairwise Coverage: nominal grid occupancy, empty-cell fraction, MMD distance,
-  and maximum nearest-trial coverage radius for every parameter type. Reference count
+* Pairwise Coverage: nominal grid occupancy, coverage at the reference radius, MMD distance,
+  and maximum covering radius for every parameter type. Reference count
   and seed in Analysis settings control the legal reference configurations.
   Select a matrix or ranking-table cell to update the parameter-pair scatter.
 * Sampling distribution: mixed-space MMD and centered, L2-star, and wrap-around
@@ -388,26 +388,102 @@ MMD uses reproducible subsets of at most 1,024 observations and 512 references;
 it is independent of histogram binning. Scores depend on kernel scale and sample
 counts and are not interchangeable with the former centered discrepancy.
 
-Pairwise coverage radius is the maximum normalized RMS distance
-from a joint-active reference configuration to its nearest joint-active trial.
-It uses the same coordinates, categorical mismatches contribute one, and all
-observations and references are considered. Both scores are descriptive and lower
-is better; no p-value is computed. If there are no joint observations or no
-joint-active reference samples, the reason is recorded explicitly. Expected
-reference frequencies describe the defined sampling distribution, including
-steps, weights, conditions, and forbidden combinations. Changing metric
-definitions invalidates old cached results; Recompute supplies the new scores.
+Pairwise geometric coverage evaluates the distance from the legal pair
+projection to the nearest trial with both parameters active. A categorical
+mismatch contributes one to the squared distance. The coverage curve shows the
+fraction of the projection within each radius. The maximum covering radius
+covers the entire projection, and the average distance is the integral of the
+uncovered fraction over radius.
+
+Two discrete axes use every legal combination. Numerical and ordinal pairs
+query one KD-tree in blocks, while categorical pairs use the exact mismatch
+metric. Mixed pairs integrate the nearest-trial distance along the legal
+continuous intervals at every discrete value. Continuous rectangular domains
+use clipped Voronoi cells. The block size controls the working set, and all
+discrete ranks participate regardless of axis cardinality.
+
+The pairwise summary compares the observed trials with a deterministic
+space-filling arrangement of the same number of valid joint-active trials.
+It uses the same legal support, metric and geometry for both curves and shows
+the observed coverage at the reference covering radius. A continuous rectangle
+uses the existing grid of midpoints. A mixed pair spreads points across legal
+levels and uses equally spaced points within the selected intervals. Ordered
+discrete ranks (numerical or ordinal), including pairs with one categorical
+axis, use farthest-point selection. Two categorical axes prioritize distinct
+rows and columns before filling free legal combinations. The arrangements
+have no optimality guarantee. For fully discrete pairs, covering all legal
+combinations gives a reference radius and mean distance of zero regardless of
+repetitions. Continuous pairs with a legal projection beyond a single rectangle
+can have geometric results without a reference arrangement.
+
+A forbidden relation involving a continuous parameter makes pairwise geometry
+unavailable, even when that parameter is outside the selected pair. This includes
+relations within forbidden conjunctions. The interface displays **Unsupported search
+space geometry** and identifies the relation in the tooltip. Coverage Curve,
+Max. Covering Radius and Average Distance have no numeric results in these cases.
+Occupancy and MMD are calculated independently when available. Recompute
+refreshes cached pairwise geometry results.
 
 Matrix colors use a separate attention score on a fixed 0–1 scale, never the
-minimum and maximum of the visible matrix. Occupancy uses ``1 - occupancy``;
-empty cells use their raw fraction, giving identical colors for these complementary
-metrics. Radius uses ``sqrt(radius)`` and MMD uses ``sqrt(MMD / sqrt(2))``.
+minimum and maximum of the visible matrix. Coverage at the reference radius uses
+``1 - coverage``. Radius uses ``sqrt(radius)`` and MMD uses ``sqrt(MMD / sqrt(2))``.
 These fixed transforms use the mathematical bounds of normalized RMS distance
 (0–1) and MMD with a nonnegative, unit-bounded kernel (0–sqrt(2)). The square root
 makes smaller distance differences easier to see. The scale remains stable across
 runs with comparable metric settings; it does not imply calibrated statistical
 thresholds, and MMD still depends on kernel and sample counts. Unavailable pairs
 and self-pairs remain uncolored.
+
+Example-run timings
+^^^^^^^^^^^^^^^^^^^
+
+The benchmark evaluated all 52 example runs under ``logs/`` and all 5,573
+distinct pairs of nonconstant axes within those runs. Of those, 4,899 pairs
+produced a curve and 674 had no joint observations. All available curves in
+this benchmark used exact geometry. One sequential pass took 42.67 seconds
+of pair calculation time on an Intel Core i9-14900K with Python 3.10 and one
+BLAS thread.
+
+Each timing calls ``pair_geometry(..., curve=True)`` after run loading and
+coordinate preparation. It includes the coverage curve, distances and the
+balanced reference where applicable. MMD, plotting and data loading are
+outside the measured scope. BOHB and RayTune trials were read from the
+versioned logs directly because their optional converters' dependencies were
+unavailable. The RayTune records use the checkpoint's completed trial status.
+
+.. csv-table:: Measured coverage calculations by example family
+   :header: "Family", "Runs", "Pairs checked", "Curves", "Total (s)", "Slowest pair (ms)"
+   :widths: 20, 10, 15, 15, 15, 25
+
+   AMLTK, 7, 22, 22, 0.06, 12
+   BOHB, 4, 168, 168, 8.57, 329
+   DataFrame, 3, 13, 13, 0.04, 10
+   DeepCAVE, 9, 117, 117, 3.99, 242
+   LLM, 1, 6, 6, 0.69, 121
+   NAS, 1, 561, 561, 4.81, 27
+   Optuna, 6, 75, 75, 0.36, 7
+   RayTune, 3, 3, 3, 0.01, 3
+   SMAC3v1, 9, 4464, 3790, 22.63, 99
+   SMAC3v2, 9, 144, 144, 1.52, 162
+
+.. csv-table:: Slowest pairs by geometry and a previously reduced discrete pair
+   :header: "Example under logs/", "Pair", "Geometry", "Time (ms)"
+   :widths: 33, 40, 17, 10
+
+   BOHB/run_3, dropout × num_channels, Mixed, 329
+   BOHB/run_3, num_channels × weight_decay, Mixed, 328
+   BOHB/run_3, learning_rate × num_channels, Mixed, 327
+   BOHB/run_3, l2_decay × num_channels, Mixed, 323
+   BOHB/run_3, dropout × learning_rate, Continuous, 274
+   SMAC3v2/multi-objective/run_1, n_neurons × batch_size, Discrete, 162
+   SMAC3v2/multi-fidelity/run_1, n_neurons × batch_size, Discrete, 161
+   SMAC3v2/mlp/run_4, n_neurons × batch_size, Discrete, 159
+   BOHB/run_3, batch_size × num_channels, Discrete, 46
+
+The BOHB mixed pairs each use 481 continuous lines. The SMAC3v2 discrete
+pairs each enumerate 67,479 combinations, and the BOHB discrete pair
+enumerates 54,353. The largest sum of pair times for a single run was 4.81
+seconds for ``NAS/nb301_cifar10/run_1`` across 561 pairs.
 
 Caching and status
 ------------------

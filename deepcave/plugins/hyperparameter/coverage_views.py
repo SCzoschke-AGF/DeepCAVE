@@ -13,12 +13,17 @@ from plotly.colors import sample_colorscale, unlabel_rgb
 from scipy.stats import kstest
 
 from deepcave.evaluators.coverage import DEFAULT_BINS, CoverageData, _pair_grid
+from deepcave.evaluators.pairwise_geometry import pair_geometry
 from deepcave.runs.group import Group
 from deepcave.utils.sampling import mapped_method
 
 PREFIX = "search_space_coverage"
 OCCUPANCY_EMPTY = "#e8bbbf"
 OCCUPANCY_COLORS = ("#d5ebe5", "#a9d1c5", "#68ab98", "#2f7563")
+OCCUPANCY_SCALE = [
+    [0, OCCUPANCY_EMPTY],
+    *zip(np.linspace(0.2, 1, len(OCCUPANCY_COLORS)).tolist(), OCCUPANCY_COLORS),
+]
 UNIVARIATE_BAR = "#5b897d"
 UNIVARIATE_REFERENCE = "#b87512"
 DISCREPANCY_METRICS = {
@@ -35,10 +40,11 @@ GROWTH_METRICS = {
     "marginal_max_gap": "Marginal max gap",
 }
 PAIR_METRICS = {
-    "empty_cell_rate": "Empty cells",
+    "coverage_at_reference_radius": "Coverage at Ref. Radius",
     "mmd": "MMD distance",
-    "max_radius": "Coverage radius",
+    "max_radius": "Max. Covering Radius",
 }
+UNSUPPORTED_GEOMETRY = "Unsupported search space geometry"
 PAIR_PLOT_HEIGHT = 510
 CELL_DENSITY_LEVELS = [
     (0, "0 · Empty", "#e7d3b2"),
@@ -48,7 +54,7 @@ CELL_DENSITY_LEVELS = [
 ]
 PAIR_METRIC_SCALES = {
     "occupancy": {"higher_is_better": True, "upper": 1.0, "power": 1.0},
-    "empty_cell_rate": {"higher_is_better": False, "upper": 1.0, "power": 1.0},
+    "coverage_at_reference_radius": {"higher_is_better": True, "upper": 1.0, "power": 1.0},
     "mmd": {"higher_is_better": False, "upper": np.sqrt(2.0), "power": 0.5},
     "max_radius": {"higher_is_better": False, "upper": 1.0, "power": 0.5},
 }
@@ -64,7 +70,7 @@ PAIR_CONCERN_COLORS = [
 def _pair_severity(values: np.ndarray, metric: str) -> np.ndarray:
     """Map fixed mathematical metric domains to concern, independently of the run.
 
-    Occupancy and empty cells are complementary. RMS radius is bounded by one;
+    Coverage and occupancy are fractions. RMS radius is bounded by one;
     MMD with the nonnegative, unit-bounded pair kernel is bounded by sqrt(2).
     A fixed square root makes smaller distances visible without fitted thresholds.
     """
@@ -100,7 +106,7 @@ def _pair_legend() -> Any:
         className="coverage-pair-concern-legend",
         title=(
             "Darker cells need more attention. Fixed scales across runs: "
-            "Empty-cell fraction; sqrt(radius); sqrt(MMD / sqrt(2)). "
+            "One minus coverage at the reference radius; sqrt(radius); sqrt(MMD / sqrt(2)). "
             "Colors are descriptive, not statistical significance thresholds."
         ),
     )
@@ -118,7 +124,9 @@ def _number(value: Any, percent: bool = False) -> str:
     return f"{value:.4g}" if isinstance(value, (float, np.floating)) else str(value)
 
 
-def _metric(label: str, value: Any, hint: Optional[str] = None) -> Any:
+def _metric(
+    label: str, value: Any, hint: Optional[str] = None, tooltip: Optional[str] = None
+) -> Any:
     return html.Div(
         [
             html.Span(label, className="coverage-metric-label"),
@@ -126,6 +134,7 @@ def _metric(label: str, value: Any, hint: Optional[str] = None) -> Any:
             html.Small(hint) if hint else None,
         ],
         className="coverage-metric" + (" coverage-metric-gap" if label == "Largest gap" else ""),
+        title=tooltip,
     )
 
 
@@ -149,7 +158,7 @@ def _table(rows: List[Dict], columns: Optional[List[str]] = None, **kwargs: Any)
                     in (
                         "range_fraction",
                         "occupancy",
-                        "empty_cell_rate",
+                        "coverage_at_reference_radius",
                         "relative_deviation",
                     )
                     else (
@@ -703,16 +712,17 @@ def _univariate_figure(
                 line_width=0,
                 layer="below",
             )
-        figure.add_annotation(
-            x=0,
-            xref="paper",
-            xshift=5,
-            xanchor="left",
-            y=i,
-            text=escape(name),
-            showarrow=False,
-            font_size=13,
-        )
+        if label_fraction:
+            figure.add_annotation(
+                x=0,
+                xref="paper",
+                xshift=5,
+                xanchor="left",
+                y=i,
+                text=escape(name),
+                showarrow=False,
+                font_size=13,
+            )
 
     figure.update_layout(
         template="plotly_white",
@@ -767,32 +777,33 @@ def _univariate_figure(
             showarrow=False,
             font_size=12,
         )
-    figure.add_annotation(
-        x=0,
-        xref="paper",
-        xshift=5,
-        xanchor="left",
-        y=1,
-        yref="paper",
-        yshift=23,
-        text="<b>Parameter</b>",
-        showarrow=False,
-        font_size=12,
-    )
+    if label_fraction:
+        figure.add_annotation(
+            x=0,
+            xref="paper",
+            xshift=5,
+            xanchor="left",
+            y=1,
+            yref="paper",
+            yshift=23,
+            text="<b>Parameter</b>",
+            showarrow=False,
+            font_size=12,
+        )
     return figure
 
 
-def _univariate_occupancy(figure: go.Figure, index: int, counts: np.ndarray, **kwargs: Any) -> None:
+def _occupancy_strength(counts: np.ndarray) -> np.ndarray:
     strongest = max(1, counts.max())
-    strength = np.where(counts > 0, 0.2 + 0.8 * counts / strongest, 0)
+    return np.where(counts > 0, 0.2 + 0.8 * counts / strongest, 0)
+
+
+def _univariate_occupancy(figure: go.Figure, index: int, counts: np.ndarray, **kwargs: Any) -> None:
     figure.add_heatmap(
         y=[index - 0.22, index + 0.22],
-        z=[strength],
+        z=[_occupancy_strength(counts)],
         xgap=2 if len(counts) <= 80 else 0,
-        colorscale=[
-            [0, OCCUPANCY_EMPTY],
-            *zip(np.linspace(0.2, 1, len(OCCUPANCY_COLORS)).tolist(), OCCUPANCY_COLORS),
-        ],
+        colorscale=OCCUPANCY_SCALE,
         zmin=0,
         zmax=1,
         showscale=False,
@@ -805,18 +816,21 @@ def _univariate_metric(
     column: int,
     values: List[Optional[float]],
     references: Optional[List[Optional[float]]] = None,
+    percent: bool = True,
 ) -> None:
     """Draw a shared scale, using row-specific markers when benchmarks differ."""
     xref = f"x{column}"
     references = references or []
 
-    def format_percent(value: Optional[float]) -> str:
+    def format_value(value: Optional[float]) -> str:
         if value is None:
             return "—"
+        if not percent:
+            return _number(value)
         return f"{100 * value:.3f}".rstrip("0").rstrip(".") + "%"
 
-    labels = [format_percent(value) for value in values]
-    reference_labels = [format_percent(value) for value in references]
+    labels = [format_value(value) for value in values]
+    reference_labels = [format_value(value) for value in references]
     reference_hover = "<br>Reference: %{customdata}" if references else ""
     figure.add_bar(
         x=values,
@@ -1321,6 +1335,182 @@ def _pair_graph(figure: go.Figure) -> Any:
     )
 
 
+def _pair_summary(data: CoverageData, x: str, y: str, result: Optional[Dict]) -> Any:
+    names = [axis.name for axis in data.axes]
+    if x == y or x not in names or y not in names:
+        return []
+    columns = [names.index(x), names.index(y)]
+    if any(data.axes[column].kind == "constant" for column in columns):
+        return []
+    active = np.isfinite(data.points[:, columns]).all(axis=1)
+    geometry = pair_geometry(data, columns, active)
+    reference = geometry.get("reference")
+    pair = next((p for p in (result or {}).get("pairs", []) if {p["x"], p["y"]} == {x, y}), {})
+    detail = escape(geometry["detail"])
+    unsupported = geometry.get("unsupported", False)
+    reference_hint = ""
+    if reference:
+        reference_hint = (
+            "<br>Amber marks a deterministic space-filling benchmark with the same number "
+            "of valid joint-active trials. Optimality is not guaranteed."
+        )
+    elif geometry["max_radius"] is not None:
+        reference_hint = "<br>A continuous reference requires a single legal rectangle."
+    figure = _univariate_figure(
+        [""],
+        [
+            (
+                "Coverage Curve",
+                (0, 0.37),
+                "Share of legal support within the radius of a "
+                "nearest observed trial. Distance is the root mean square of numerical or "
+                "ordinal coordinate differences and categorical mismatches.<br>"
+                + detail
+                + reference_hint,
+            ),
+            (
+                "Max. Covering Radius",
+                (0.42, 0.59),
+                "Smallest common radius covering the legal "
+                "pair projection.<br>" + detail + reference_hint,
+            ),
+            (
+                "Average Distance",
+                (0.63, 0.79),
+                "Mean distance to the nearest trial, equal to "
+                "the area above the coverage curve.<br>" + detail + reference_hint,
+            ),
+            (
+                "MMD Distance",
+                (0.83, 1),
+                "Maximum mean discrepancy from the configured " "synthetic reference distribution.",
+            ),
+        ],
+        0,
+        70,
+    )
+    figure.update_layout(
+        yaxis2=dict(visible=False, fixedrange=True, domain=[0.08, 0.58], anchor="x", range=[0, 1]),
+    )
+    if geometry["max_radius"] is not None:
+        radii, values = geometry["radii"], geometry["covered"]
+        limit = max(float(radii[-1]), 0.01)
+        extend_curve = radii[-1] < limit
+        if extend_curve:
+            radii = np.r_[radii, limit]
+            values = np.r_[values, 1.0]
+        figure.layout.xaxis.update(
+            range=[0, limit],
+            showticklabels=True,
+            tickmode="array",
+            tickvals=[0, limit],
+            tickformat=".3~g",
+            anchor="y2",
+        )
+        figure.add_scatter(
+            x=radii,
+            y=values,
+            xaxis="x",
+            yaxis="y2",
+            mode="lines",
+            line=dict(
+                color=OCCUPANCY_COLORS[-1],
+                width=1.5,
+                shape="hv" if geometry["step_curve"] else "linear",
+            ),
+            fill="tozeroy",
+            fillcolor="rgba(94, 171, 152, 0.14)",
+            hovertemplate="Radius: %{x:.4g}<br>Covered search space: %{y:.1%}<extra></extra>",
+        )
+    else:
+        figure.add_annotation(
+            x=0.5,
+            xref="x",
+            y=0,
+            text=UNSUPPORTED_GEOMETRY if unsupported else detail,
+            hovertext=detail if unsupported else None,
+            showarrow=False,
+        )
+    if reference:
+        radius, covered = reference["radius"], reference["coverage"]
+        figure.add_scatter(
+            x=radii,
+            y=np.r_[reference["covered"], 1.0] if extend_curve else reference["covered"],
+            xaxis="x",
+            yaxis="y2",
+            mode="lines",
+            line=dict(
+                color=UNIVARIATE_REFERENCE,
+                width=1,
+                dash="dash",
+                shape="hv" if reference["step_curve"] else "linear",
+            ),
+            hovertemplate="Radius: %{x:.4g}<br>Covered search space: %{y:.1%}"
+            "<extra>Balanced reference</extra>",
+        )
+        figure.add_shape(
+            type="line",
+            xref="x",
+            yref="y2",
+            x0=radius,
+            x1=radius,
+            y0=0,
+            y1=1,
+            line=dict(color=UNIVARIATE_REFERENCE, width=1, dash="dot"),
+        )
+        figure.add_scatter(
+            x=[radius],
+            y=[covered],
+            xaxis="x",
+            yaxis="y2",
+            mode="markers",
+            marker=dict(size=7, color=UNIVARIATE_BAR, line=dict(color="white", width=1)),
+            cliponaxis=False,
+            hovertemplate="Coverage at Ref. Radius: %{y:.1%}<extra></extra>",
+        )
+        on_right = radius < limit / 2
+        figure.add_annotation(
+            xref="x",
+            yref="y2",
+            x=radius,
+            y=max(0.24, covered - 0.21),
+            xanchor="left" if on_right else "right",
+            xshift=8 if on_right else -8,
+            text=f"{covered:.1%}",
+            showarrow=False,
+            bgcolor="rgba(94, 171, 152, 0.14)",
+            borderpad=2,
+            font_size=11,
+        )
+    for column, key, benchmark in (
+        (2, "max_radius", "radius"),
+        (3, "mean", "mean"),
+        (4, "mmd", None),
+    ):
+        value = pair.get(key) if key == "mmd" else geometry.get(key)
+        _univariate_metric(
+            figure,
+            column,
+            [value],
+            [reference[benchmark]] if reference and benchmark else None,
+            percent=False,
+        )
+    title = f"Pairwise Coverage Summary · {x} × {y}"
+    return html.Section(
+        [
+            html.H4(title, title=title, className="coverage-pair-panel-header"),
+            dcc.Graph(
+                figure=figure,
+                responsive=True,
+                style={"height": figure.layout.height, "minWidth": 700},
+                className="coverage-overview-plot",
+                config={"displayModeBar": False},
+            ),
+        ],
+        className="coverage-pair-panel coverage-pair-summary",
+    )
+
+
 def _pair_matrix(result: Optional[Dict], metric: str, names: List[str]) -> go.Figure:
     if result is None:
         return _pair_figure(
@@ -1332,11 +1522,18 @@ def _pair_matrix(result: Optional[Dict], metric: str, names: List[str]) -> go.Fi
         )
     values = np.full((len(names), len(names)), np.nan)
     lookup = {name: i for i, name in enumerate(names)}
+    unsupported = []
     for row in result["pairs"]:
-        if row["x"] in lookup and row["y"] in lookup and row.get(metric) is not None:
-            i, j = lookup[row["x"]], lookup[row["y"]]
+        x, y = row["x"], row["y"]
+        if x not in lookup or y not in lookup:
+            continue
+        if metric in ("max_radius", "coverage_at_reference_radius") and row.get("radius_unsupported"):
+            reason = escape(row["radius_detail"])
+            unsupported.extend(((x, y, reason), (y, x, reason)))
+        if row.get(metric) is not None:
+            i, j = lookup[x], lookup[y]
             values[i, j] = values[j, i] = row[metric]
-    percent = metric in ("occupancy", "empty_cell_rate")
+    percent = metric in ("occupancy", "coverage_at_reference_radius")
     severity = _pair_severity(values, metric)
     figure = go.Figure(
         go.Heatmap(
@@ -1352,12 +1549,25 @@ def _pair_matrix(result: Optional[Dict], metric: str, names: List[str]) -> go.Fi
             hoverinfo="none",
         )
     )
+    if unsupported:
+        x, y, reasons = zip(*unsupported)
+        figure.add_scatter(
+            x=x,
+            y=y,
+            text=reasons,
+            mode="markers",
+            marker=dict(symbol="x", color="#64748b", size=8),
+            showlegend=False,
+            hovertemplate=f"%{{x}} × %{{y}}<br>{UNSUPPORTED_GEOMETRY}<br>%{{text}}<extra></extra>",
+        )
     if len(names) <= 12:
         for i, j in np.argwhere(np.isfinite(values)):
+            value = values[i, j]
+            label = f"{value:.0%}" if percent else f"{value:.3f}".rstrip("0").rstrip(".")
             figure.add_annotation(
                 x=names[j],
                 y=names[i],
-                text=f"{values[i, j]:.0%}" if percent else f"{values[i, j]:.3g}",
+                text=label,
                 showarrow=False,
                 font=dict(size=12, color=_pair_text_color(float(severity[i, j]))),
             )
@@ -1398,56 +1608,6 @@ def _scatter_axis(data: CoverageData, column: int, indices: np.ndarray, count: i
                 tickvals=axis.values_at(ticks),
             )
     return values, edges, options
-
-
-def _scatter_cell_shapes(
-    grid: np.ndarray, x_edges: np.ndarray, y_edges: np.ndarray, highlight_empty: bool
-) -> List[Dict]:
-    shapes = [
-        dict(
-            type="rect",
-            xref="x",
-            yref="y",
-            layer="below",
-            line=dict(width=0),
-            fillcolor="#f2f1fa",
-            x0=float(x_edges[i]),
-            x1=float(x_edges[i + 1]),
-            y0=float(y_edges[j]),
-            y1=float(y_edges[j + 1]),
-        )
-        for i, j in np.argwhere(grid == 0)
-        if highlight_empty
-    ]
-    for value in x_edges:
-        shapes.append(
-            dict(
-                type="line",
-                xref="x",
-                yref="y",
-                layer="below",
-                x0=float(value),
-                x1=float(value),
-                y0=float(y_edges[0]),
-                y1=float(y_edges[-1]),
-                line=dict(color="#e2e6ef", width=0.5),
-            )
-        )
-    for value in y_edges:
-        shapes.append(
-            dict(
-                type="line",
-                xref="x",
-                yref="y",
-                layer="below",
-                x0=float(x_edges[0]),
-                x1=float(x_edges[-1]),
-                y0=float(value),
-                y1=float(value),
-                line=dict(color="#e2e6ef", width=0.5),
-            )
-        )
-    return shapes
 
 
 def _cell_performance(
@@ -1548,7 +1708,7 @@ def _cell_legend(
     highlight_empty: bool,
     performance_trace: Optional[go.Scatter] = None,
 ) -> Any:
-    """Keep the cell legend in a reserved slot, separate from the coverage metrics."""
+    """Build the legend for the selected cell coloring."""
     if coloring == "none":
         return html.Div(className="coverage-cell-legend", **{"aria-hidden": "true"})
     levels = CELL_DENSITY_LEVELS
@@ -1704,12 +1864,10 @@ def _scatter(
         trial_cells = np.minimum(trial_count - 1, (points * trial_count).astype(int))
         # Empty cells share the plot background. Store only the cells hit by trials.
         occupied_cells, counts = np.unique(trial_cells, axis=0, return_counts=True)
-        empty_rate = (trial_count**2 - len(occupied_cells)) / trial_count**2
     else:
         grid, active = _pair_grid(data, columns, (result or {}).get("bins", DEFAULT_BINS))
         indices = np.flatnonzero(active)
         shape = grid.shape
-        empty_rate = np.count_nonzero(grid == 0) / grid.size
     x_values, x_edges, x_options = _scatter_axis(data, i, indices, shape[0])
     y_values, y_edges, y_options = _scatter_axis(data, j, indices, shape[1])
     edges = [x_edges, y_edges]
@@ -1815,11 +1973,8 @@ def _scatter(
         )
     _pair_figure(figure, x, y)
     background = "#ffffff"
-    if grid is None:
-        if cell_coloring == "none":
-            background = "#f2f1fa" if highlight_empty else "#ffffff"
-            shapes = _cell_rectangles(occupied_cells, edges, ["#ffffff"] * len(occupied_cells))
-        else:
+    if cell_coloring != "none":
+        if grid is None:
             background = CELL_DENSITY_LEVELS[0][2] if highlight_empty else "#f4f5f7"
             colors = (
                 [CELL_DENSITY_LEVELS[level][2] for level in np.searchsorted([0, 1, 3], counts)]
@@ -1827,20 +1982,14 @@ def _scatter(
                 else ["#e7ecf0"] * len(occupied_cells)
             )
             shapes = _cell_rectangles(occupied_cells, edges, colors) + performance_shapes
-        figure.update_layout(shapes=shapes)
-    else:
-        figure.update_layout(
-            shapes=(
-                _cell_tiles(
-                    grid,
-                    edges,
-                    highlight_empty,
-                    performance_shapes if cell_coloring == "performance" else None,
-                )
-                if cell_coloring != "none"
-                else _scatter_cell_shapes(grid, x_edges, y_edges, highlight_empty)
+        else:
+            shapes = _cell_tiles(
+                grid,
+                edges,
+                highlight_empty,
+                performance_shapes if cell_coloring == "performance" else None,
             )
-        )
+        figure.update_layout(shapes=shapes)
     figure.update_layout(plot_bgcolor=background, paper_bgcolor="#ffffff")
     figure.update_xaxes(**x_options)
     figure.update_yaxes(**y_options)
@@ -1856,45 +2005,12 @@ def _scatter(
             tickfont=dict(color="#475569"),
             title_font=dict(color="#334155"),
         )
-    pair = next((p for p in (result or {}).get("pairs", []) if {p["x"], p["y"]} == {x, y}), None)
-    if pair is None or grid is None:
-        pair = {
-            **(pair or {}),
-            "empty_cell_rate": empty_rate,
-        }
-    metrics = html.Aside(
-        [
-            _metric(
-                PAIR_METRICS[key],
-                (
-                    f"{empty_rate:.4%}"
-                    if grid is None and key == "empty_cell_rate"
-                    else (
-                        _number(pair[key], key == "empty_cell_rate")
-                        if pair.get(key) is not None
-                        else "No joint observations" if not len(indices) else "No reference samples"
-                    )
-                ),
-                (
-                    f"{shape[0]:,} × {shape[1]:,} bins"
-                    if grid is None and key == "empty_cell_rate"
-                    else None
-                ),
-            )
-            for key in PAIR_METRICS
-        ],
-        className="coverage-pair-metrics",
-    )
-    sidebar = html.Aside(
-        [metrics, _cell_legend(cell_coloring, highlight_empty, performance_trace)],
-        className="coverage-pair-sidebar",
-    )
     return _pair_panel(
         f"{x} × {y}" + (f" · {elite_label}" if elite_label else ""),
         None,
         html.Div(
-            [_pair_graph(figure), sidebar],
-            className="coverage-pair-plot-row coverage-pair-scatter",
+            [_pair_graph(figure), _cell_legend(cell_coloring, highlight_empty, performance_trace)],
+            className="coverage-pair-scatter",
         ),
     )
 

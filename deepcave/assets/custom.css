@@ -3108,9 +3108,7 @@ table.table.exclude-head tbody {
 
 .coverage-pair-scatter {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 145px;
-    align-items: start;
-    gap: 0.85rem;
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .coverage-cell-legend {
@@ -3128,8 +3126,9 @@ table.table.exclude-head tbody {
 }
 
 .coverage-cell-legend-items {
-    display: grid;
-    gap: 0.6rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem 1rem;
 }
 
 .coverage-cell-legend-item {
@@ -3159,28 +3158,12 @@ table.table.exclude-head tbody {
     font-size: 0.7rem;
 }
 
-.coverage-pair-sidebar {
-    display: grid;
-    grid-template-rows: max-content minmax(0, 1fr);
-    row-gap: 1rem;
-    height: var(--coverage-pair-plot-height);
-    min-width: 0;
-}
-
 .coverage-pair-scatter > .coverage-pair-plot-row {
     grid-row: auto;
 }
 
-.coverage-pair-scatter .coverage-pair-metrics {
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
-    color: #475569;
-    padding-top: 10px;
-}
-
-.coverage-pair-scatter .coverage-pair-metrics .coverage-metric:first-child {
-    padding-top: 0;
+.coverage-pair-slot .coverage-pair-panel {
+    grid-template-rows: 28px auto auto;
 }
 
 .coverage-pair-slot {
@@ -3556,9 +3539,15 @@ table.table.exclude-head tbody {
 }
 
 .coverage-pairwise > .coverage-pair-diagnostic,
+.coverage-pairwise > .coverage-pair-summary-slot,
 .coverage-pairwise > .coverage-pair-glossary,
 .coverage-pairwise > .coverage-details {
     grid-column: 1 / -1;
+}
+
+.coverage-pair-summary {
+    grid-template-rows: 28px auto;
+    overflow-x: auto;
 }
 
 .coverage-pair-glossary {
@@ -3582,16 +3571,6 @@ table.table.exclude-head tbody {
 .coverage-pair-glossary dd {
     margin: 0;
     color: #64748b;
-}
-
-.coverage-pair-metrics {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.4rem;
-    margin-bottom: 0;
-}
-
-.coverage-pair-metrics .coverage-metric-value {
-    font-size: 1rem;
 }
 
 .coverage-radius-metrics {

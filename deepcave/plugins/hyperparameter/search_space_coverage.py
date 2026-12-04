@@ -22,6 +22,7 @@ from deepcave.evaluators.combinatorial import BASELINE_VERSION
 from deepcave.evaluators.coverage import (
     DEFAULT_REFERENCES,
     MIXED_MMD_VERSION,
+    PAIR_GEOMETRY_VERSION,
     VERSION,
     CoverageData,
     compute_univariate_coverage,
@@ -71,7 +72,7 @@ from deepcave.plugins.hyperparameter.coverage_views import (
     _pair_legend,
     _pair_matrix,
     _pair_panel,
-    _pair_supports_ideal_binning,
+    _pair_summary,
     _radius_details,
     _region_detail,
     _sampling_methods,
@@ -528,7 +529,29 @@ def _combinatorial_snapshot(context: Any, raw: Any, random: Any) -> tuple:
 def _pair_result(entry: Any, context: Any) -> Any:
     """Require the current metric definitions before displaying pairwise results."""
     current = _current(entry, context)
-    return current.get("result") if current.get("version") == VERSION else None
+    result = current.get("result") if current.get("version") == VERSION else None
+    if result and result.get("geometry_version") != PAIR_GEOMETRY_VERSION:
+        # Older occupancy and MMD results are still valid. Recompute the matrix
+        # radius before displaying it under the new geometric definition.
+        return {
+            **result,
+            "pairs": [
+                {
+                    key: value
+                    for key, value in pair.items()
+                    if key
+                    not in (
+                        "max_radius",
+                        "radius_detail",
+                        "radius_unsupported",
+                        "coverage_at_reference_radius",
+                        "empty_cell_rate",
+                    )
+                }
+                for pair in result["pairs"]
+            ],
+        }
+    return result
 
 
 def _matching_global_baseline(
@@ -684,7 +707,7 @@ class SearchSpaceCoverage(Plugin):
                                                 ),
                                                 dbc.RadioItems(
                                                     id=_id("pair-metric"),
-                                                    value="empty_cell_rate",
+                                                    value="coverage_at_reference_radius",
                                                     className=(
                                                         "multi-metrics-segmented "
                                                         "coverage-pair-metric-buttons"
@@ -706,7 +729,7 @@ class SearchSpaceCoverage(Plugin):
                                         id=_id("pair-matrix"),
                                         responsive=True,
                                         style={"height": f"{PAIR_PLOT_HEIGHT}px"},
-                                        figure=_pair_matrix(None, "empty_cell_rate", []),
+                                        figure=_pair_matrix(None, "coverage_at_reference_radius", []),
                                         className="coverage-pair-plot-row",
                                         config={"displaylogo": False},
                                     ),
@@ -718,23 +741,13 @@ class SearchSpaceCoverage(Plugin):
                             [
                                 html.Div(
                                     [
-                                        *[
-                                            html.Div(
-                                                [
-                                                    dbc.Label(name.upper()),
-                                                    dcc.Dropdown(id=_id(name), clearable=False),
-                                                ]
-                                            )
-                                            for name in ("x", "y")
-                                        ],
-                                        dbc.Switch(
-                                            id=_id("ideal-binning"),
-                                            label="Ideal binning",
-                                            value=False,
-                                            disabled=True,
-                                            className="mb-0",
-                                            style={"gridColumn": "1 / -1"},
-                                        ),
+                                        html.Div(
+                                            [
+                                                dbc.Label(name.upper()),
+                                                dcc.Dropdown(id=_id(name), clearable=False),
+                                            ]
+                                        )
+                                        for name in ("x", "y")
                                     ],
                                     className="coverage-pair-selectors",
                                 ),
@@ -799,14 +812,15 @@ class SearchSpaceCoverage(Plugin):
                     ],
                     className="coverage-pair-diagnostic",
                 ),
+                html.Div(id=_id("pair-summary"), className="coverage-pair-summary-slot"),
                 html.Dl(
                     [
                         html.Div([html.Dt(PAIR_METRICS[key]), html.Dd(description)])
                         for key, description in (
                             (
-                                "empty_cell_rate",
-                                "Share of grid cells without trials. "
-                                "Lower means fewer empty cells.",
+                                "coverage_at_reference_radius",
+                                "Share of the legal pair projection covered by observed trials "
+                                "at the covering radius of the same-size reference arrangement.",
                             ),
                             (
                                 "mmd",
@@ -819,9 +833,8 @@ class SearchSpaceCoverage(Plugin):
                             ),
                             (
                                 "max_radius",
-                                "Largest normalized distance from a randomly drawn reference "
-                                "point to its nearest observed feature configuration. "
-                                "Lower means smaller sampled gaps.",
+                                "Smallest normalized radius around the observed trials that covers "
+                                "the legal parameter-pair projection.",
                             ),
                         )
                     ],
@@ -1312,18 +1325,6 @@ class SearchSpaceCoverage(Plugin):
             )
 
         @app.callback(  # type: ignore[untyped-decorator]
-            Output(_id("ideal-binning"), "disabled"),
-            Input(_id("context"), "data"),
-            Input(_id("x"), "value"),
-            Input(_id("y"), "value"),
-        )
-        def ideal_binning_disabled(context: Any, x: str, y: str) -> bool:
-            if not context:
-                return True
-            data, _ = _prepared(run_handler.get_run(context["run_id"]))
-            return not _pair_supports_ideal_binning(data, x, y)
-
-        @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("scatter"), "children"),
             Input(_id("context"), "data"),
             Input(_id("x"), "value"),
@@ -1332,7 +1333,6 @@ class SearchSpaceCoverage(Plugin):
             Input(_id("elite-proportion"), "value"),
             Input(_id("cell-coloring"), "value"),
             Input(_id("trial-markers"), "value"),
-            Input(_id("ideal-binning"), "value"),
         )
         def scatter(
             context: Any,
@@ -1342,7 +1342,6 @@ class SearchSpaceCoverage(Plugin):
             elite_proportion: float = 0.1,
             cell_coloring: str = "density",
             trial_markers: str = "all",
-            ideal_binning: bool = False,
         ) -> Any:
             if not context:
                 return []
@@ -1369,8 +1368,20 @@ class SearchSpaceCoverage(Plugin):
                 objective_optimize=objective_optimize,
                 cell_coloring=cell_coloring,
                 trial_markers=trial_markers,
-                ideal_binning=ideal_binning,
             )
+
+        @app.callback(  # type: ignore[untyped-decorator]
+            Output(_id("pair-summary"), "children"),
+            Input(_id("context"), "data"),
+            Input(_id("x"), "value"),
+            Input(_id("y"), "value"),
+            Input(_id("pairwise-data"), "data"),
+        )
+        def summarize_pair(context: Any, x: str, y: str, entry: Any) -> Any:
+            if not context:
+                return []
+            data, _ = _prepared(run_handler.get_run(context["run_id"]))
+            return _pair_summary(data, x, y, _pair_result(entry, context))
 
         for analysis in UI_ANALYSES:
             self._register_analysis_callback(app, jobs, run_handler, analysis)
@@ -1396,7 +1407,7 @@ class SearchSpaceCoverage(Plugin):
             data, _ = _prepared(run_handler.get_run(context["run_id"]))
             result = _pair_result(raw, context)
             names = [a.name for a in data.axes if a.kind != "constant"]
-            metric = metric if metric in PAIR_METRICS else "empty_cell_rate"
+            metric = metric if metric in PAIR_METRICS else "coverage_at_reference_radius"
             return _pair_matrix(result, metric, names)
 
         @app.callback(  # type: ignore[untyped-decorator]
@@ -1696,6 +1707,13 @@ class SearchSpaceCoverage(Plugin):
             if not error and n_clicks and ctx.triggered_id == _id(f"{analysis}-run"):
                 entry = jobs.start(run, analysis, data, options)
             status = analysis_status(entry, data, options)
+            outdated_pair_radius = (
+                analysis == "pairwise"
+                and entry.get("result") is not None
+                and entry["result"].get("geometry_version") != PAIR_GEOMETRY_VERSION
+            )
+            if status == "completed" and outdated_pair_radius:
+                status = "stale"
             missing_global_details = (
                 analysis in ("discrepancy", "baseline")
                 and entry.get("result") is not None
@@ -1756,6 +1774,8 @@ class SearchSpaceCoverage(Plugin):
                 "computed_at": entry.get("computed_at"),
             }
             label = _status_label(status, entry, data.count)
+            if outdated_pair_radius and status == "stale":
+                label = "Recompute to update the covering radii"
             if analysis == "combinatorial_baseline" and status in ("stale", "running"):
                 label = ""
             if missing_global_details and status == "stale":

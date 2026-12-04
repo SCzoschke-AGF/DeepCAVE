@@ -31,6 +31,7 @@ VERSION = 6
 DEFAULT_BINS = 20
 DEFAULT_REFERENCES = 2048
 PAIR_REFERENCES = 512
+PAIR_GEOMETRY_VERSION = 4
 PAIR_MMD_MAX_TRIALS = 1024
 PAIR_KERNEL_SCALE = 0.2
 MIXED_MMD_VERSION = 1
@@ -620,6 +621,8 @@ def compute_pairwise_coverage(
     references: Optional[CoverageData] = None,
 ) -> Dict[str, Any]:
     """Compute occupancy, MMD and maximum coverage radius for every parameter type."""
+    from deepcave.evaluators.pairwise_geometry import pair_geometry
+
     if include_distances and references is None:
         if data.configspace is None:
             raise ValueError(
@@ -642,8 +645,10 @@ def compute_pairwise_coverage(
             grid, active = _pair_grid(data, [i, j], bins)
             indices = np.flatnonzero(active)
             occupancy = float(np.count_nonzero(grid) / grid.size)
-            mmd, radius, metric_trials, metric_references, reference_count = None, None, 0, 0, 0
+            mmd, metric_trials, metric_references, reference_count = None, 0, 0, 0
             reason = "No joint observations." if not len(indices) else None
+            geometry = pair_geometry(data, [i, j], active) if include_distances else {}
+            reference_geometry = geometry.get("reference") or {}
             if include_distances and references is not None:
                 ref_active = np.isfinite(references.points[:, [i, j]]).all(axis=1)
                 reference_count = int(np.count_nonzero(ref_active))
@@ -651,7 +656,6 @@ def compute_pairwise_coverage(
                     observed = _pair_projection(data, [i, j], active)
                     reference = _pair_projection(references, [i, j], ref_active)
                     mmd, metric_trials, metric_references = _pair_mmd(observed, reference)
-                    radius = float(np.max(_nearest_distances(observed, reference)))
                 elif len(indices):
                     reason = "No joint reference samples; increase the reference sample count."
             rows.append(
@@ -662,9 +666,11 @@ def compute_pairwise_coverage(
                     "occupied_cells": int(np.count_nonzero(grid)),
                     "total_cells": int(grid.size),
                     "occupancy": occupancy,
-                    "empty_cell_rate": 1 - occupancy,
+                    "coverage_at_reference_radius": reference_geometry.get("coverage"),
                     "mmd": mmd,
-                    "max_radius": radius,
+                    "max_radius": geometry.get("max_radius"),
+                    "radius_detail": geometry.get("detail"),
+                    "radius_unsupported": geometry.get("unsupported", False),
                     "mmd_trials": metric_trials,
                     "mmd_reference_samples": metric_references,
                     "reference_samples": reference_count,
@@ -674,14 +680,15 @@ def compute_pairwise_coverage(
     return {
         "pairs": sorted(rows, key=lambda row: (row["occupancy"], -(row["mmd"] or 0))),
         "bins": bins,
+        "geometry_version": PAIR_GEOMETRY_VERSION,
         "note": "Nominal projection cells; conditional or forbidden cells may be unreachable. "
-        "Discrete axes above the bin limit are grouped. MMD and maximum radius compare joint-active "
-        "trials with legal reference configurations for every parameter type; lower is better. "
+        "Discrete axes above the bin limit are grouped. Maximum radius covers the legal "
+        "projection using neighborhoods centered on joint-active trials. MMD compares "
+        "joint-active trials with legal reference configurations. "
         f"Reference configurations: {references.count if references is not None else 0}. "
         f"Gaussian kernel scale: {PAIR_KERNEL_SCALE}; "
         f"categorical equality kernel. MMD uses at most {PAIR_MMD_MAX_TRIALS} trials and "
-        f"{PAIR_REFERENCES} references; "
-        "radius uses all joint-active trials. No p-value is computed.",
+        f"{PAIR_REFERENCES} references. No p-value is computed.",
     }
 
 
