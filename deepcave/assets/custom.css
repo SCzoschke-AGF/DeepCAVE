@@ -3437,12 +3437,13 @@ table.table.exclude-head tbody {
     position: relative;
 }
 
-.coverage-overview-plot:has(.annotation-text-g:hover [data-unformatted^="<b>Average Distance</b>"])::after {
+.coverage-overview-plot:has(.annotation-text-g:hover [data-unformatted^="<b>Coverage curve</b>"])::after {
+    --coverage-image-width: min(20rem, 100%);
     content: "";
     position: absolute;
-    inset-block-start: 6rem;
-    inset-inline-end: 1rem;
-    width: min(20rem, calc(100% - 2rem));
+    top: calc(var(--coverage-tooltip-bottom, 6rem) + 0.375rem);
+    left: clamp(0px, var(--coverage-tooltip-left, 0px), calc(100% - var(--coverage-image-width)));
+    width: var(--coverage-image-width);
     aspect-ratio: 43 / 50;
     background: white url("average_distance.png") center / contain no-repeat;
     border-radius: 0.5rem;

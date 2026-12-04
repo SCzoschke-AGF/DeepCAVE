@@ -5,6 +5,7 @@ include deepcave/assets/01-font-awesome-5.15.4.min.css
 recursive-include deepcave/assets/vendor *.txt *.woff2
 include deepcave/assets/custom.css
 include deepcave/assets/average_distance.png
+include deepcave/assets/coverage_tooltip.js
 include deepcave/assets/hpo_planning_markers.js
 include deepcave/assets/hpo_planning_overlays.js
 include deepcave/assets/hpo_planning_tooltips.js
