@@ -114,14 +114,13 @@ def test_degenerate_reference_avoids_rank_and_censored_strength_avoids_exact_com
     assert "only lower bounds available" in visible_text(_strength_reference(reference))
 
 
-@pytest.mark.parametrize("with_baseline", [True, False])
-def test_coverage_array_uses_the_same_extreme_endpoints_for_every_row(with_baseline):
-    rows, comparisons = [], []
-    for resolution, strength, coverage, lower, upper, median in [
-        (2, 4, 0.938, 0.870, 0.964, 0.922),
-        (3, 2, 0.963, 0.924, 0.970, 0.952),
-        (4, 1, 0.992, 0.975, 1, 0.992),
-        (8, 1, 0.750, 0.711, 0.758, 0.735),
+def test_coverage_array_uses_the_same_extreme_endpoints_for_every_row():
+    rows = []
+    for resolution, strength, coverage in [
+        (2, 4, 0.938),
+        (3, 2, 0.963),
+        (4, 1, 0.992),
+        (8, 1, 0.750),
     ]:
         cell = {
             "strength": strength + 1,
@@ -143,18 +142,6 @@ def test_coverage_array_uses_the_same_extreme_endpoints_for_every_row(with_basel
                 "cells": [cell],
             }
         )
-        comparisons.append(
-            {
-                "resolution": resolution,
-                "strength": strength + 1,
-                "lower": lower,
-                "upper": upper,
-                "median": median,
-                    "observed": coverage,
-                    "mean": median,
-                    "deficit": coverage - median,
-            }
-        )
     result = {"trials": 80, "parameters": list("abcdef"), "max_strength": 6, "rows": rows}
     # An unavailable row must not expand the common axis towards zero.
     result["rows"].append(
@@ -167,8 +154,7 @@ def test_coverage_array_uses_the_same_extreme_endpoints_for_every_row(with_basel
             "cells": [{"strength": 1, "status": "work_limit"}],
         }
     )
-    baseline = {"cells": comparisons, "designs": 500, "seed": 0} if with_baseline else None
-    view = combinatorial_view(result, baseline)
+    view = combinatorial_view(result)
     options = view.children[0].children[1].options
     points = []
     for option in options[:4]:

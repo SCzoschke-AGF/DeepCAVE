@@ -21,12 +21,12 @@ Five internal tabs keep each question in its own view:
   by type and sorted by largest gap within each group.
   Frequency tables and interpretation notes live in collapsed parameter details.
 * **Pairwise** displays a clickable coverage matrix with Coverage at Ref. Radius,
-  MMD distance, and Max. Covering Radius for continuous, integer, ordinal,
+  Distribution Discrepancy (DD), and Covering Radius for continuous, integer, ordinal,
   categorical, and mixed pairs. A cell selects the scatter and pair KPIs.
   Manual parameter selection works before computing the matrix. The ranking table
   is available under **Show detailed table**.
   X and Y selectors span the plot panel. The cell-color legend sits below the plot.
-  Pair metrics are shown in the Pairwise Coverage Summary.
+  Pair metrics appear above the scatter plot in the same panel.
   All matrix colors express **Coverage concern**: light cream means low concern,
   and dark rust/bordeaux means high concern. Cell labels retain the original
   metric. Heatmap tooltips are disabled; cells remain clickable.
@@ -51,19 +51,19 @@ Five internal tabs keep each question in its own view:
   start worker jobs. Trial tooltips remain disabled; cell hover shows density or performance.
 * **Global** places **Performance scoring of coverage candidates** to the right
   of Coverage Array and Improve Coverage (stacked on narrow screens). Its own
-  **Refresh** runs independent coverage-hole detection, candidate generation,
+  **Compute** runs independent coverage-gap detection, candidate generation,
   and KDE scoring for the sidebar's **Main Objective**.
   Opening the page and changing controls never submit an expensive job.
   The compact histogram shows all generated candidates' log-density ratios
   relative to the best observed trial, with a dashed reference at zero.
-  The ranking tabs show all hole-guided candidates, the best generated candidate
-  per hole, or hybrid **KDE + exploration** recommendations from an augmented
-  full-space pool. **Recommended** shows the hybrid selection; **All candidates**
-  retains the complete global KDE ranking. Click a table
+  **Coverage Gaps** offers **Best Candidates** across all identified gaps and
+  **Best per Gap** for the highest-scoring candidate in each gap with candidates.
+  **Full Search Space** offers **Best Candidates** across the augmented pool and
+  **Incumbent Distance** for selection across five distance strata. Click a table
   cell to inspect the configuration, raw/reference/relative scores, empirical
   pool percentile and geometric radius reduction. **Show full config** expands
   the complete values.
-  Select rows to export their configurations as TOML.
+  Select rows across tabs to export their unique configurations together as TOML.
   Exports from this panel attach ``sampling_method = "objective_guided"`` in the
   ``[trial_user_attrs]`` table. Improve Coverage exports use ``"coverage_guided"``.
   The table applies to every configuration in the file and is separate from its
@@ -263,9 +263,9 @@ Visible modules have their own **Run analysis** / **Recompute** button and run
 through the existing DeepCAVE worker queue. Legacy Sampling distribution and
 Random comparisons remain available through the Python API, outside the dashboard:
 
-* Pairwise Coverage: nominal grid occupancy, coverage at the reference radius, MMD distance,
-  and maximum covering radius for every parameter type. Reference count
-  and seed in Analysis settings control the legal reference configurations.
+* Pairwise Coverage: nominal grid occupancy, coverage at the reference radius, Distribution
+  Discrepancy, and maximum covering radius for every parameter type. Its systematic reference
+  uses the number of valid joint-active trials.
   Select a matrix or ranking-table cell to update the parameter-pair scatter.
 * Sampling distribution: mixed-space MMD and centered, L2-star, and wrap-around
   discrepancy, including their trajectories over approximately twenty nested trial
@@ -378,15 +378,6 @@ Pairwise occupancy uses nominal cells and co-active trials. Some nominal cells
 may be unreachable under conditions or forbidden combinations, so low occupancy
 is a potential concern rather than proof of a sampling problem. Discrete axes
 with more values than bins are grouped.
-Pairwise MMD compares the empirical joint distribution against legal reference
-configurations conditioned on both parameters being active. It uses the biased
-empirical estimator from Gretton et al. (2012), with a product of Gaussian kernels
-for ordered parameters (fixed scale 0.2) and equality kernels for categories.
-Continuous coordinates follow the sampling CDF; discrete ordered coordinates use
-the valid support ranks scaled to [0, 1]. Category ordering has no effect.
-MMD uses reproducible subsets of at most 1,024 observations and 512 references;
-it is independent of histogram binning. Scores depend on kernel scale and sample
-counts and are not interchangeable with the former centered discrepancy.
 
 Pairwise geometric coverage evaluates the distance from the legal pair
 projection to the nearest trial with both parameters active. A categorical
@@ -420,22 +411,121 @@ A forbidden relation involving a continuous parameter makes pairwise geometry
 unavailable, even when that parameter is outside the selected pair. This includes
 relations within forbidden conjunctions. The interface displays **Unsupported search
 space geometry** and identifies the relation in the tooltip. Coverage Curve,
-Max. Covering Radius and Average Distance have no numeric results in these cases.
-Occupancy and MMD are calculated independently when available. Recompute
-refreshes cached pairwise geometry results.
+Covering Radius, Average Distance and DD have no numeric results in these cases.
+Nominal occupancy remains available. Recompute refreshes cached pairwise results.
 
-Matrix colors use a separate attention score on a fixed 0–1 scale, never the
-minimum and maximum of the visible matrix. Coverage at the reference radius uses
-``1 - coverage``. Radius uses ``sqrt(radius)`` and MMD uses ``sqrt(MMD / sqrt(2))``.
-These fixed transforms use the mathematical bounds of normalized RMS distance
-(0–1) and MMD with a nonnegative, unit-bounded kernel (0–sqrt(2)). The square root
-makes smaller distance differences easier to see. The scale remains stable across
-runs with comparable metric settings; it does not imply calibrated statistical
-thresholds, and MMD still depends on kernel and sample counts. Unavailable pairs
-and self-pairs remain uncolored.
+Matrix colors use fixed attention scores from 0 to 1. Coverage at the reference
+radius uses ``1 - coverage``, radius uses ``sqrt(radius)``, and DD uses the positive
+part of Observed DD minus Reference DD. DD cells display the signed difference
+in percentage points, with the unit in the matrix title. Values at or below
+the reference have the lightest color.
+Reference DD depends on the measurement scales, legal geometry and trial budget.
+Pairs without a reference and self-pairs remain uncolored in the DD matrix.
 
-Example-run timings
-^^^^^^^^^^^^^^^^^^^
+Distribution Discrepancy
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+DD is the largest absolute difference in probability mass over a family of
+regions :math:`\mathcal R`.
+
+.. math::
+
+   DD = \sup_{R\in\mathcal R} |P_{\rm trials}(R) - P_{\rm uniform}(R)|.
+
+DD lies between 0 and 1. For example, 18% means a maximum difference of 18
+percentage points. Every valid joint-active trial contributes equal empirical
+mass, including repeated trials. Each arrangement is scored exactly using its
+coordinates and the legal support, independently of binning and random sampling.
+
+* **Star Discrepancy** uses origin-anchored rectangles for two ordered axes
+  (continuous, numerical discrete, or ordinal). A sweep compares cumulative
+  observed counts with cumulative reference mass at the boundaries and on both
+  sides of jumps. For unrestricted pairs the reference CDF factors as
+  :math:`F_X(x)F_Y(y)`. An unobserved span of ordered ranks can be skipped when
+  the empirical CDF is constant and the reference CDF is monotone. The sweep
+  keeps one CDF row in memory.
+* **Total Variation Distance** uses all subsets of legal categorical cells.
+  It evaluates :math:`\tfrac12\sum_{i,j}|p_{ij}-q_{ij}|` by counting observed cells
+  and adding the total mass of the unseen legal cells. Category labels and their
+  encoding have no effect on a fixed arrangement's score.
+* **Mixed Discrepancy** uses any categorical subset crossed with an ordered
+  prefix. At each threshold the per-category mass differences are
+  :math:`\delta_c`. The largest absolute subset difference is
+  :math:`\max(\sum_c\max(\delta_c,0),\sum_c\max(-\delta_c,0))`. The calculation
+  sweeps thresholds and sums these differences directly. Unseen categories
+  contribute their full reference mass.
+
+The uniform target uses counting measure for discrete values, including ordinal
+ranks and numerical lattices. It uses length or area in the normalized Coverage
+coordinates for continuous dimensions, including the sampling CDF on log scales.
+For conditional or forbidden projections, the target normalizes the area,
+length, or point count of the legal pieces in the highest dimension present.
+Continuous forbidden relations are unsupported by the exact projector. The
+univariate reductions agree with KS and TVD when they use the same reference
+measure. Univariate diagnostics for weighted categories or integer sampling
+distributions can use different reference masses.
+
+**Observed DD** and **Reference DD** use the same theoretical target. Reference
+DD scores the existing systematic coverage benchmark at the valid joint-active
+trial budget. After covering all legal discrete cells, whole repetitions of
+the support and a balanced remainder fill that budget. Reference DD can be zero
+and describes the benchmark's configuration. Some continuous projections have
+an exact Observed DD and no systematic reference. The detail view shows Observed
+DD as a bar and marks Reference DD with a vertical line when available. The DD
+tooltip explains any unavailable values.
+
+The focused evaluator and dashboard checks passed 138 tests. They compare the
+sweeps with independently enumerated rectangles and categorical subsets, verify
+reference budgets and legal mass, and exercise the cached matrix and detail view.
+
+Distribution Discrepancy benchmarks
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``examples/api/benchmark_distribution_discrepancy.py`` reports timing and memory
+for ``--micro``, ``--synthetic``, and ``--run PATH``. Measurements below use
+Linux on an Intel Core i9-14900K, Python 3.10.19, NumPy 2.2.6, and one BLAS
+thread (``OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1``). Microbenchmarks score
+one arrangement against a product target. Each cell reports the median of five
+timings in milliseconds and the separately traced peak allocation in KiB.
+
+.. csv-table:: Trial scaling with 64 values per discrete axis
+   :header: "Method and axes", "128 trials", "512 trials", "2,048 trials"
+
+   "Star, continuous × continuous", 1.30 / 21.7, 7.03 / 78.5, 57.64 / 306.5
+   "Star, continuous × ordered discrete", 1.14 / 17.7, 4.26 / 40.2, 17.34 / 148.2
+   "Mixed, categorical × continuous", 0.68 / 14.9, 2.60 / 38.7, 10.11 / 146.7
+   "Mixed, categorical × ordered discrete", 0.32 / 13.7, 0.38 / 23.2, 0.42 / 84.2
+   Total Variation Distance, 0.06 / 7.7, 0.16 / 25.2, 0.61 / 86.0
+
+.. csv-table:: Cardinality scaling with 512 trials
+   :header: "Method and axes", "8 values", "64 values", "512 values"
+
+   "Star, continuous × ordered discrete", 4.15 / 38.4, 4.26 / 40.2, 6.03 / 66.3
+   "Mixed, categorical × continuous", 2.51 / 38.2, 2.60 / 38.7, 3.02 / 40.8
+   "Mixed, categorical × ordered discrete", 0.09 / 22.3, 0.38 / 23.2, 1.83 / 39.9
+   Total Variation Distance, 0.15 / 12.2, 0.16 / 25.2, 0.19 / 26.3
+
+The synthetic summary used 256 trials over 80 parameters and returned all
+3,160 pair scores. Pairwise analysis took 30.78 seconds and heatmap construction
+took 0.07 seconds. Scoring the observed and reference arrangements accounted for
+3.12 seconds of Star Discrepancy, 1.30 seconds of Mixed Discrepancy and 0.06
+seconds of TVD. Process peak RSS was 234.1 MiB, up from 215.6 MiB after loading
+the inputs and imports. The example ``logs/DeepCAVE/mnist_pytorch/run_1`` had
+2,267 successful trials and 21 pairs. Its analysis took 1.56 seconds, including
+0.33 seconds of Star Discrepancy, 0.07 seconds of Mixed Discrepancy and about
+0.001 seconds of TVD. Heatmap construction took 0.17 seconds and peak RSS was
+244.0 MiB.
+
+For two predominantly unique ordered axes, the exact sweep can visit a quadratic
+number of threshold pairs. It keeps workspace linear in the number of thresholds
+and legal pieces. The constrained sweep also integrates the legal pieces at each
+swept threshold. For mixed pairs, scoring work grows with the number of thresholds
+and represented categories. TVD sorts the observed pairs and accounts for unseen
+cells by their total mass. The full summary still incurs the cost of constructing
+the existing geometry and its reference on each legal projection.
+
+Historical geometry-only timings
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The benchmark evaluated all 52 example runs under ``logs/`` and all 5,573
 distinct pairs of nonconstant axes within those runs. Of those, 4,899 pairs
@@ -446,7 +536,7 @@ BLAS thread.
 
 Each timing calls ``pair_geometry(..., curve=True)`` after run loading and
 coordinate preparation. It includes the coverage curve, distances and the
-balanced reference where applicable. MMD, plotting and data loading are
+balanced reference where applicable. DD, plotting and data loading are
 outside the measured scope. BOHB and RayTune trials were read from the
 versioned logs directly because their optional converters' dependencies were
 unavailable. The RayTune records use the checkpoint's completed trial status.
@@ -529,7 +619,7 @@ candidate collections, sampled hole centers, and reference metadata.
 Options are ``pool_size`` (default 2,000), ``holes`` (15),
 ``reference_samples`` (2,048), ``seed`` (42), ``global_pool_size`` (10,000),
 and ``global_seed`` (42). Pool sizes are generation targets, not trial budgets.
-``number_of_candidates`` (20) controls the final hybrid recommendation budget.
+``number_of_candidates`` (20) controls the Incumbent Distance selection budget.
 Deduplication or a finite space can produce fewer candidates.
 The summary counts the detected hole centers and actually generated candidates.
 
@@ -593,8 +683,8 @@ converter retains a source-distribution audit to prevent silently fitting an
 intersection of a changing space. A sidebar objective is scored individually;
 there is no multi-objective acquisition or combined coverage/performance score.
 
-Hybrid KDE + exploration recommendations
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Full-space KDE ranking and incumbent distance
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The initial full-space sample remains objective-independent, excludes every
 historical configuration regardless of status, and preserves the configured
@@ -612,8 +702,8 @@ the incumbent. Five equal-width bins have internal boundaries
 ``R/5, 2R/5, 3R/5, 4R/5``. Equality belongs to the right bin; bin 5 includes every
 larger distance, including distances above ``R``.
 
-Before selection, every bin must contain at least 1,000 unique legal unseen
-configurations. Only deficient bins receive additional configurations. Radial
+The generator aims for 1,000 unique legal unseen configurations in each bin.
+Only bins below that target receive additional configurations. Radial
 sampling uses independent seed-derived streams per bin, random directions and
 dimension-adjusted shell-volume radii within each feasible ray's box bounds.
 It never clips out-of-bounds proposals. Decoding respects numerical grids;
@@ -624,30 +714,26 @@ nor KDE scores guide these proposals once the geometry is defined.
 Small finite grids (at most 50,000 combinations before forbidden-clause checks)
 are enumerated to supply deficient bins or establish their exact shortage.
 Other spaces have a limit of 100,000 radial proposals per deficient bin. A
-degenerate ``R=0``, finite exhaustion or sampling limit produces an explicit
-bin/count/reason diagnostic and no hybrid recommendations. The scored full pool
-and other coverage tabs remain available. A sampling limit does not certify
-impossibility and never causes a silent switch to another selection strategy.
+degenerate ``R=0``, finite exhaustion or a sampling limit can leave bins below
+the target. A sampling limit does not establish an exact shortage.
 
-``deepcave.evaluators.candidate_selection`` selects ``ceil(N/2)`` global KDE
-winners from the combined pool, then fills the remaining slots in bin order
-1 through 5, repeatedly taking each bin's highest-scoring unused configuration.
-Empty queues are skipped. Candidate IDs break score ties deterministically.
-Exactly ``N`` unique configurations are required; an oversized budget is an
-explicit error. The model pair, raw and reference-relative scores, and the
-uncalibrated top-20% probability are shared across all candidate origins.
+**Best Candidates** sorts the augmented pool by KDE score, independent of
+distance. **Incumbent Distance** cycles through strata 1 through 5 and takes
+each stratum's highest-scoring unused configuration. Candidate IDs break score
+ties deterministically. The selector skips exhausted strata and returns up to
+the requested number of unique configurations. With enough candidates, a
+selection of 20 contains four from each stratum. Both views use the same KDE
+model, scores and uncalibrated top-20% probabilities.
 
-The UI shows recommendation rank separately from global KDE rank, selection
-phase, RMS distance and bin. A compact summary reports initial/added/final pool
-counts, phase counts and final bin occupancy. Details and checkbox-based TOML
-export work in both modes and preserve the exact parameter configurations.
+The distance table shows the selection rank, RMS distance and stratum. Its
+summary shows the number selected from each stratum and highlights shortages.
 
 Cache stages distinguish the objective-independent initial pool, objective-aware
 geometry and augmentation, historical KDE models, scored pools and final
 selection. Changing only ``number_of_candidates`` reuses the scored pool without
 sampling, fitting or scoring again. Changed objectives, directions, values or
 history invalidate affected stages. Old results are hidden until explicit
-Refresh recomputes the requested settings. KDE model versioning is independent
+Compute recomputes the requested settings. KDE model versioning is independent
 of sampling/selection versions.
 
 ``tests/test_evaluators/test_candidate_hybrid.py`` checks general geometry,

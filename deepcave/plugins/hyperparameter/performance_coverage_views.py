@@ -1,8 +1,10 @@
 """Queued CHR and full-space candidate rankings with shared KDE interpretation."""
 
-from typing import Any, Dict
+from typing import Any, Dict, Iterable
 
 import json
+from collections import Counter
+from itertools import chain, islice
 from threading import RLock
 from urllib.parse import quote
 from uuid import uuid4
@@ -15,6 +17,8 @@ from dash.dash_table.Format import Format, Scheme, Sign
 from dash.exceptions import PreventUpdate
 from scipy.special import expit
 
+from deepcave.evaluators.candidate_geometry import BIN_COUNT
+from deepcave.evaluators.candidate_selection import configuration_key, select_distance_candidates
 from deepcave.evaluators.coverage_candidates import (
     candidate_options,
     score_coverage_candidates,
@@ -28,9 +32,25 @@ from deepcave.plugins.hyperparameter.coverage_views import _empty_figure, _id
 from deepcave.utils.global_objective import objective_display_name, resolve_main_objective_id
 
 _JOB_LOCK = RLock()
+_RANKING_PAGE_SIZE = 8
+_FULL_SPACE_TABS = ("full_space", "incumbent_distance")
+_RANKING_TABS = (
+    (
+        "overall",
+        "Best Candidates",
+        "Highest-scoring candidates across all identified coverage gaps.",
+    ),
+    ("holes", "Best per Gap", "Highest-scoring candidate from each coverage gap."),
+    ("full_space", "Best Candidates", "Highest-scoring candidates across the entire search space."),
+    (
+        "incumbent_distance",
+        "Incumbent Distance",
+        "Highest-scoring candidates selected evenly across five distance strata relative to the incumbent.",
+    ),
+)
 _SETTINGS = (
     ("pool_size", "CHR candidate pool", 2000, 1, 10000),
-    ("holes", "Coverage holes", 15, 1, 100),
+    ("holes", "Coverage gaps", 15, 1, 100),
     ("reference_samples", "CHR reference samples", 2048, 32, 16384),
     ("seed", "CHR seed", 42, 0, 2**32 - 2),
     ("global_pool_size", "Full-space candidate pool", 10000, 1, 100000),
@@ -55,7 +75,7 @@ def _export_label() -> list:
 
 
 def ranking_columns(tab: str = "overall") -> list:
-    """Share score columns while distinguishing CHR geometry and hybrid selection ranks."""
+    """Share score columns and expose geometry for the corresponding views."""
     columns = [
         {"id": "rank", "name": "Rank", "type": "numeric"},
         {
@@ -77,24 +97,30 @@ def ranking_columns(tab: str = "overall") -> list:
             "format": Format(precision=2, scheme=Scheme.fixed, sign=Sign.positive),
         },
     ]
-    if tab != "full_space":
+    if tab not in _FULL_SPACE_TABS:
         columns.extend(
             [
-                {"id": "hole_id", "name": "Coverage hole"},
+                {"id": "hole_id", "name": "Coverage gap"},
                 {
                     "id": "hole_radius",
-                    "name": "Hole radius",
+                    "name": "Gap radius",
                     "type": "numeric",
                     "format": Format(precision=4, scheme=Scheme.fixed),
                 },
             ]
         )
-    else:
-        columns[1:1] = [
-            {"id": "selection", "name": "Selection"},
-            {"id": "kde_rank", "name": "KDE rank", "type": "numeric"},
-        ]
-        columns.append({"id": "bin", "name": "Distance bin", "type": "numeric"})
+    elif tab == "incumbent_distance":
+        columns.extend(
+            [
+                {
+                    "id": "distance",
+                    "name": "Incumbent distance (RMS)",
+                    "type": "numeric",
+                    "format": Format(precision=4, scheme=Scheme.fixed),
+                },
+                {"id": "bin", "name": "Distance stratum", "type": "numeric"},
+            ]
+        )
     # RTL table layout places Dash's leading selection column on the right.
     return columns[::-1]
 
@@ -138,6 +164,8 @@ def performance_panel() -> Any:
         [
             dcc.Store(id=_id("performance-data")),
             dcc.Store(id=_id("performance-view")),
+            dcc.Store(id=_id("performance-export-selection")),
+            dcc.Store(id=_id("performance-ranking-page")),
             html.Div(
                 [
                     html.Div(
@@ -152,7 +180,7 @@ def performance_panel() -> Any:
                         className="coverage-performance-title",
                     ),
                     dbc.Button(
-                        "Refresh",
+                        "Compute",
                         id=_id("performance-run"),
                         n_clicks=0,
                         color="primary",
@@ -167,7 +195,7 @@ def performance_panel() -> Any:
                 [
                     html.Div([html.Span(label), html.Strong("—", id=_id(f"performance-{name}"))])
                     for name, label in (
-                        ("holes", "Coverage holes analyzed"),
+                        ("holes", "Coverage gaps analyzed"),
                         ("candidates", "Generated candidates"),
                         ("reference", "Reference"),
                         ("top", "Best candidate vs. reference"),
@@ -206,46 +234,33 @@ def performance_panel() -> Any:
                         ],
                         className="coverage-candidate-rankings-header",
                     ),
-                    dcc.Tabs(
-                        id=_id("performance-tab"),
-                        value="overall",
-                        children=[
-                            dcc.Tab(
-                                label=label,
-                                value=value,
-                                className="coverage-candidate-tab",
-                                selected_className="coverage-candidate-tab-selected",
-                            )
-                            for value, label in (
-                                ("overall", "Coverage Holes: Best candidates overall"),
-                                ("holes", "Coverage Holes: Best candidate per hole"),
-                                ("full_space", "Best candidates: Full search space"),
-                            )
-                        ],
-                        className="coverage-candidate-tabs",
-                    ),
                     html.Div(
                         [
-                            dcc.RadioItems(
-                                id=_id("performance-mode"),
-                                options=[
-                                    {"label": "Recommended", "value": "recommended"},
-                                    {"label": "All candidates", "value": "all"},
-                                ],
-                                value="recommended",
-                                inline=True,
-                                labelStyle={
-                                    "display": "inline-flex",
-                                    "alignItems": "center",
-                                    "gap": "5px",
-                                    "marginRight": "16px",
-                                },
-                                inputStyle={"width": "auto", "margin": "0"},
-                                style={"fontSize": "12px"},
+                            html.Div(
+                                [html.H5("Coverage Gaps"), html.H5("Full Search Space")],
+                                className="coverage-candidate-tab-groups",
                             ),
+                            dcc.Tabs(
+                                id=_id("performance-tab"),
+                                value="overall",
+                                children=[
+                                    dcc.Tab(
+                                        id=_id(f"performance-tab-{value}"),
+                                        label=label,
+                                        value=value,
+                                        className="coverage-candidate-tab",
+                                        selected_className="coverage-candidate-tab-selected",
+                                    )
+                                    for value, label, _ in _RANKING_TABS
+                                ],
+                                className="coverage-candidate-tabs",
+                            ),
+                            *[
+                                dbc.Tooltip(tooltip, target=_id(f"performance-tab-{value}"))
+                                for value, _, tooltip in _RANKING_TABS
+                            ],
                         ],
-                        id=_id("performance-mode-controls"),
-                        style={"display": "none"},
+                        className="coverage-candidate-controls",
                     ),
                     dash_table.DataTable(
                         id=_id("performance-ranking"),
@@ -255,8 +270,7 @@ def performance_panel() -> Any:
                         row_selectable="multi",
                         selected_rows=[],
                         selected_row_ids=[],
-                        page_size=8,
-                        page_action="native",
+                        page_action="none",
                         sort_action="native",
                         sort_by=[],
                         tooltip_header={
@@ -294,6 +308,8 @@ def performance_panel() -> Any:
                                 "relative_score",
                                 "good_probability",
                                 "hole_radius",
+                                "distance",
+                                "bin",
                             )
                         ],
                         style_data_conditional=[
@@ -325,14 +341,15 @@ def performance_panel() -> Any:
                             },
                         ],
                     ),
-                    html.P(
-                        "Half of the candidates are selected by global KDE ranking. "
-                        "The other half explore different distances from the incumbent. "
-                        "Each distance bin is supplied with at least 1,000 candidates "
-                        "before selection.",
-                        id=_id("performance-selection-description"),
-                        className="coverage-performance-interpretation",
-                        style={"display": "none"},
+                    dbc.Pagination(
+                        id=_id("performance-pagination"),
+                        active_page=1,
+                        max_value=1,
+                        fully_expanded=False,
+                        first_last=True,
+                        previous_next=True,
+                        size="sm",
+                        class_name="justify-content-end mt-2 mb-0",
                     ),
                     html.P(
                         id=_id("performance-pool-summary"),
@@ -356,72 +373,59 @@ def performance_panel() -> Any:
                     html.H4("How candidates are selected"),
                     html.P(
                         "A candidate is a parameter configuration that has not been tried yet. "
-                        "Both procedures use the same KDE model (kernel density estimation). "
+                        "All four views use the same KDE model (kernel density estimation). "
                         "It learns which parameter combinations are typical of the best 20% "
                         "of completed trials and which are typical of the remaining trials. "
                         "A higher score means a candidate looks more like the better group."
                     ),
-                    html.H5("Coverage Holes: Explore gaps in previous trials"),
+                    html.H5("Coverage Gaps"),
                     html.Ol(
                         [
                             html.Li(
                                 "Find gaps: Sample points across the search space and measure "
                                 "their distance to the nearest tried configuration. Points "
-                                "with large distances mark coverage holes: regions with "
+                                "with large distances mark coverage gaps: regions with "
                                 "little previous exploration. Objective values do not "
                                 "influence this step."
                             ),
                             html.Li(
                                 "Generate candidates: Keep untried configurations inside "
-                                "these holes, giving larger holes more candidates. Then "
+                                "these gaps, giving larger gaps more candidates. Then "
                                 "score the candidates with the KDE model."
                             ),
                             html.Li(
-                                "Choose a view: 'Best candidates overall' ranks all hole "
-                                "candidates by score, so several may come from the same hole. "
-                                "'Best candidate per hole' keeps only the highest-scoring "
-                                "candidate from each hole that has candidates."
+                                "Best Candidates ranks all gap candidates by KDE score. "
+                                "Best per Gap keeps the highest-scoring candidate from each "
+                                "gap with candidates, then ranks those candidates by KDE score."
                             ),
                         ]
                     ),
-                    html.H5("Full search space: KDE + exploration"),
+                    html.H5("Full Search Space"),
                     html.Ol(
                         [
                             html.Li(
-                                "Start broadly: Sample untried configurations across the "
-                                "full search space, including regions outside coverage holes."
+                                "Best Candidates ranks the entire full-space candidate pool "
+                                "by KDE score, regardless of distance to the incumbent."
                             ),
                             html.Li(
-                                "Group by distance: The incumbent is the best configuration "
-                                "observed so far. Put candidates into five distance bins "
-                                "around it: bin 1 is closest and bin 5 is farthest. Parameter "
-                                "ranges are normalized so different units are comparable. "
-                                "The spread of the best 10% of trials sets the distance scale; "
-                                "bin 5 also includes candidates beyond that spread. Add "
-                                "candidates where needed to supply at least 1,000 per bin "
-                                "before selection."
+                                "Incumbent Distance groups candidates into five distance strata "
+                                "around the best observed configuration. Distances use normalized "
+                                "parameters and the spread of the best 10% of trials sets the scale. "
+                                "Stratum 1 is closest and stratum 5 includes candidates beyond "
+                                "that spread. The generator aims for 1,000 candidates per stratum."
                             ),
                             html.Li(
-                                "Select global winners: Fill half of the requested places "
-                                "with the highest KDE scores across the entire candidate "
-                                "pool. For an odd number of places, this half gets one extra."
-                            ),
-                            html.Li(
-                                "Add exploration: Fill the remaining places by cycling "
-                                "through bins 1 to 5, taking the highest-scoring candidate "
-                                "still available in each bin without selecting duplicates. "
-                                "For 20 recommendations, this gives 10 global winners and "
-                                "10 exploration candidates, two from each bin. Exploration "
-                                "therefore still uses KDE scores while covering different "
-                                "distances from the incumbent."
+                                "The distance view cycles through strata 1 to 5 and takes "
+                                "the highest-scoring remaining candidate from each. It skips "
+                                "exhausted strata and selects up to the requested number of "
+                                "unique configurations. With enough candidates, a selection "
+                                "of 20 contains four from each stratum."
                             ),
                         ]
                     ),
                     html.P(
-                        "'Recommended' shows this combined selection. 'All candidates' "
-                        "shows the full pool sorted by KDE score. The procedures propose "
-                        "configurations; their actual performance is only known after "
-                        "running new trials."
+                        "Select configurations across views to export them together. "
+                        "Their actual performance is only known after running new trials."
                     ),
                 ],
                 className="coverage-candidate-procedures",
@@ -438,7 +442,7 @@ def performance_figure(result: Any, tab: str = "overall") -> go.Figure:
         figure = _empty_figure(
             "No unseen candidates in this pool."
             if result
-            else "Refresh to generate and score candidates."
+            else "Select Compute to generate and score candidates."
         )
         figure.update_layout(height=165)
         return figure
@@ -488,14 +492,21 @@ def performance_figure(result: Any, tab: str = "overall") -> go.Figure:
 
 def candidate_pool(result: Dict, tab: str) -> list:
     """Keep the augmented full-space pool separate from CHR candidates."""
-    return result.get("full_space_candidates", []) if tab == "full_space" else result["candidates"]
+    return (
+        result.get("full_space_candidates", []) if tab in _FULL_SPACE_TABS else result["candidates"]
+    )
 
 
-def ranking_candidates(result: Dict, tab: str, mode: str = "recommended") -> list:
-    """Rank each pool by KDE score, optionally keeping the best per hole."""
-    if tab == "full_space" and mode == "recommended":
-        return result.get("recommendations", [])
-    ordered = sorted(candidate_pool(result, tab), key=lambda c: (-c["kde_score"], c["id"]))
+def ranking_candidates(result: Dict, tab: str) -> list:
+    """Rank the requested view using the already scored candidates."""
+    pool = candidate_pool(result, tab)
+    if tab == "incumbent_distance":
+        if not pool:
+            return []
+        if "distance_candidates" in result:
+            return result["distance_candidates"]
+        return select_distance_candidates(pool, result["options"]["number_of_candidates"])
+    ordered = sorted(pool, key=lambda c: (-c["kde_score"], c["id"]))
     if tab == "holes":
         best: Dict[str, Dict] = {}
         for candidate in ordered:
@@ -504,49 +515,41 @@ def ranking_candidates(result: Dict, tab: str, mode: str = "recommended") -> lis
     return ordered
 
 
-def ranking_rows(result: Dict, tab: str, mode: str = "recommended") -> list:
-    """Build numeric rankings with stable candidate IDs for detail selection."""
-    labels = {h["id"]: f"Hole {i + 1}" for i, h in enumerate(result["holes"])}
+def ranking_rows(result: Dict, ranked: list, page: int, sort_by: list) -> list:
+    """Sort the complete ranking and serialize only the requested page."""
+    labels = {h["id"]: f"Gap {i + 1}" for i, h in enumerate(result["holes"])}
     model = result["model"]
     log_prior_odds = np.log(len(model["good_trials"]) / len(model["bad_trials"]))
-    selections = {c["id"]: c["selection"] for c in result.get("recommendations", [])}
-    rows = [
+    entries: Iterable[tuple] = enumerate(ranked, 1)
+    if sort_by:
+        column = sort_by[0]["column_id"]
+
+        def sort_value(entry: tuple) -> Any:
+            rank, candidate = entry
+            if column == "rank":
+                return rank
+            if column == "hole_id":
+                return labels.get(candidate.get("hole_id"), "")
+            # Probability is monotone in the KDE score for this fitted model.
+            value = candidate.get("kde_score" if column == "good_probability" else column)
+            return float("-inf") if value is None else value
+
+        entries = iter(sorted(entries, key=sort_value, reverse=sort_by[0]["direction"] == "desc"))
+    start = page * _RANKING_PAGE_SIZE
+    return [
         {
             "id": c["id"],
-            "rank": i + 1,
-            "selection": selections.get(c["id"], c.get("selection", "—")),
-            "kde_rank": c.get("kde_rank", i + 1),
+            "rank": rank,
             "distance": c.get("distance"),
             "bin": c.get("bin"),
             "kde_score": c["kde_score"],
             "good_probability": float(expit(c["kde_score"] + log_prior_odds)),
             "relative_score": c["relative_score"],
-            "hole_id": None if tab == "full_space" else labels[c["hole_id"]],
-            "hole_radius": None if tab == "full_space" else c["hole_radius"],
-            "configuration": ", ".join(
-                f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}"
-                for k, v in c["configuration"].items()
-            ),
+            "hole_id": labels.get(c.get("hole_id")),
+            "hole_radius": c.get("hole_radius"),
         }
-        for i, c in enumerate(ranking_candidates(result, tab, mode))
+        for rank, c in islice(entries, start, start + _RANKING_PAGE_SIZE)
     ]
-    if tab == "holes":
-        represented = {c["hole_id"] for c in result["candidates"]}
-        rows.extend(
-            {
-                "id": f"empty-{hole['id']}",
-                "rank": None,
-                "kde_score": None,
-                "good_probability": None,
-                "relative_score": None,
-                "hole_id": labels[hole["id"]],
-                "hole_radius": hole["radius"],
-                "configuration": "No candidate generated",
-            }
-            for hole in result["holes"]
-            if hole["id"] not in represented
-        )
-    return rows
 
 
 def candidate_details(result: Dict, identifier: Any) -> Any:
@@ -554,17 +557,12 @@ def candidate_details(result: Dict, identifier: Any) -> Any:
     candidate = next(
         (
             c
-            for c in result["candidates"] + result.get("full_space_candidates", [])
+            for c in chain(result["candidates"], result.get("full_space_candidates", []))
             if c["id"] == identifier
         ),
         None,
     )
     if candidate is None:
-        if isinstance(identifier, str) and identifier.startswith("empty-"):
-            return html.P(
-                "No valid candidate was generated for this hole. "
-                "Increase the candidate pool size or refresh."
-            )
         return html.P("Select a candidate to inspect its score and configuration.")
     c = candidate
 
@@ -580,9 +578,9 @@ def candidate_details(result: Dict, identifier: Any) -> Any:
         hole_number = next(i + 1 for i, h in enumerate(result["holes"]) if h["id"] == c["hole_id"])
         search_title = "Coverage contribution"
         search_rows = [
-            ("Coverage hole", f"Hole {hole_number} · {c['hole_id']}"),
-            ("Original hole radius", f"{c['hole_radius']:.5g}"),
-            ("Distance to hole center", f"{c['center_distance']:.5g}"),
+            ("Coverage gap", f"Gap {hole_number} · {c['hole_id']}"),
+            ("Original gap radius", f"{c['hole_radius']:.5g}"),
+            ("Distance to gap center", f"{c['center_distance']:.5g}"),
             ("Radius reduction at center", f"{c['radius_reduction']:.5g}"),
         ]
     else:
@@ -597,15 +595,11 @@ def candidate_details(result: Dict, identifier: Any) -> Any:
             ("Seed", str(sampling["seed"])),
         ]
         if "distance" in c:
-            recommendation = next(
-                (r for r in result.get("recommendations", []) if r["id"] == c["id"]), {}
-            )
             search_rows.extend(
                 [
-                    ("Selection", recommendation.get("selection", "Not recommended")),
-                    ("KDE rank", str(c["kde_rank"])),
+                    ("KDE rank", str(c.get("kde_rank", "—"))),
                     ("Distance to incumbent (RMS)", f"{c['distance']:.5g}"),
-                    ("Distance bin", str(c["bin"])),
+                    ("Distance stratum", str(c["bin"])),
                 ]
             )
     config_group = group("Configuration", [(k, str(v)) for k, v in c["configuration"].items()][:5])
@@ -645,6 +639,43 @@ def candidate_details(result: Dict, identifier: Any) -> Any:
             className="coverage-candidate-detail-columns",
         ),
     ]
+
+
+def _pool_summary(result: Dict, tab: str, rows: list) -> str:
+    if tab == "holes":
+        missing = len(result["holes"]) - len(rows)
+        return f"Gaps without a generated candidate: {missing:,}." if missing else ""
+    if tab not in _FULL_SPACE_TABS:
+        return ""
+    sampling = result.get("global_sampling")
+    if sampling is None:
+        return "Select Compute to generate full-space candidates."
+    summary = []
+    if sampling["count"] < sampling["requested"]:
+        summary.append(
+            "No unseen configurations remain in the finite search space."
+            if sampling["stop_reason"] == "finite_space_exhausted"
+            else f"Requested {sampling['requested']:,}; sampling limit reached after "
+            f"{sampling['draws']:,} valid draws."
+        )
+    if supply := result.get("supply"):
+        summary.append(
+            f"Initial: {supply['initial_count']:,} · Added: {supply['added_count']:,}"
+            f" · Pool: {supply['final_count']:,}."
+        )
+    if tab == "incumbent_distance":
+        if not rows and result.get("full_space_candidates"):
+            return " ".join([*summary, "Select Compute to prepare incumbent distances."])
+        requested = result["options"]["number_of_candidates"]
+        counts = Counter(row["bin"] for row in rows)
+        strata = range(1, BIN_COUNT + 1)
+        allocation = " · ".join(f"{b}: {counts[b]:,}" for b in strata)
+        summary.append(f"Selected {len(rows):,} of {requested:,} · By stratum: {allocation}.")
+        quota, extra = divmod(requested, BIN_COUNT)
+        limited = [str(b) for b in strata if counts[b] < quota + (b <= extra)]
+        if limited:
+            summary.append(f"Limited candidate supply in strata {', '.join(limited)}.")
+    return " ".join(summary)
 
 
 def register_performance_callbacks(app: Any, jobs: Any, run_handler: Any) -> None:
@@ -756,7 +787,7 @@ def register_performance_callbacks(app: Any, jobs: Any, run_handler: Any) -> Non
             ):
                 result = None
             status = error or (
-                "Detecting coverage holes, sampling and scoring candidates…"
+                "Detecting coverage gaps, sampling and scoring candidates…"
                 if running
                 else (str(entry.get("error")) if entry.get("status") == "failed" else "")
             )
@@ -786,7 +817,7 @@ def register_performance_callbacks(app: Any, jobs: Any, run_handler: Any) -> Non
     def current_result(payload: Any, context: Any) -> Any:
         if not payload or not context or payload.get("run_id") != context.get("run_id"):
             return None
-        result = jobs.read(context["run_id"], "candidate_scoring").get("result")
+        result = jobs.read_candidate_result(context["run_id"])
         if (
             result
             and "candidates" in result
@@ -796,15 +827,6 @@ def register_performance_callbacks(app: Any, jobs: Any, run_handler: Any) -> Non
         ):
             return result
         return None
-
-    @app.callback(  # type: ignore[untyped-decorator]
-        Output(_id("performance-mode-controls"), "style"),
-        Output(_id("performance-selection-description"), "style"),
-        Input(_id("performance-tab"), "value"),
-    )
-    def performance_mode(tab: str) -> tuple:
-        style = {} if tab == "full_space" else {"display": "none"}
-        return style, style
 
     @app.callback(  # type: ignore[untyped-decorator]
         Output(_id("performance-chart"), "figure"),
@@ -822,98 +844,152 @@ def register_performance_callbacks(app: Any, jobs: Any, run_handler: Any) -> Non
         Output(_id("performance-top"), "children"),
         Output(_id("performance-ranking"), "data"),
         Output(_id("performance-ranking"), "active_cell"),
-        Output(_id("performance-ranking"), "page_current"),
+        Output(_id("performance-pagination"), "active_page"),
         Output(_id("performance-ranking"), "selected_rows"),
         Output(_id("performance-ranking"), "selected_row_ids"),
         Output(_id("performance-ranking"), "columns"),
         Output(_id("performance-pool-summary"), "children"),
         Output(_id("performance-ranking"), "sort_by"),
+        Output(_id("performance-ranking-page"), "data"),
+        Output(_id("performance-pagination"), "max_value"),
         Input(_id("performance-data"), "data"),
         Input(_id("performance-tab"), "value"),
-        Input(_id("performance-mode"), "value"),
+        Input(_id("performance-pagination"), "active_page"),
+        Input(_id("performance-ranking"), "sort_by"),
         State(_id("context"), "data"),
+        State(_id("performance-export-selection"), "data"),
     )
-    def performance_results(payload: Any, tab: Any, mode: Any, context: Any) -> Any:
+    def performance_results(
+        payload: Any,
+        tab: str,
+        page: Any,
+        sort_by: Any,
+        context: Any,
+        selection: Any,
+    ) -> Any:
         result = current_result(payload, context)
         columns = ranking_columns(tab)
         if not result:
-            return "—", "—", "—", "—", [], None, 0, [], [], columns, "", []
-        rows = ranking_rows(result, tab, mode)
+            return "—", "—", "—", "—", [], None, 1, [], [], columns, "", [], None, 1
+        scope = {"run_id": context["run_id"], "cache_key": result["cache_key"]}
+        selection = selection or {}
+        is_current = selection.get("scope") == scope
+        keys = selection.get("keys", []) if is_current else []
         pool = candidate_pool(result, tab)
-        top = max((c["relative_score"] for c in pool), default=None)
-        if tab == "full_space" and "global_sampling" not in result:
-            summary = "Refresh to generate full-space candidates."
-        elif tab == "full_space":
-            sampling = result["global_sampling"]
-            summary = ""
-            if sampling["count"] < sampling["requested"]:
-                summary += (
-                    "No unseen configurations remain in the finite search space."
-                    if sampling["stop_reason"] == "finite_space_exhausted"
-                    else f"Requested {sampling['requested']:,}; sampling limit reached after "
-                    f"{sampling['draws']:,} valid draws."
-                )
-            if "supply" in result:
-                supply, hybrid = result["supply"], result["hybrid"]
-                occupancy = " · ".join(f"B{b['bin']}: {b['count']:,}" for b in supply["bins"])
-                summary += (
-                    f" Initial: {supply['initial_count']:,} · Added: {supply['added_count']:,}"
-                    f" · Pool: {supply['final_count']:,} · Global KDE: {hybrid['global_count']}"
-                    f" · Exploration: {hybrid['exploration_count']} · {occupancy}"
-                )
-                if hybrid.get("error"):
-                    summary += f". {hybrid['error']}"
-            else:
-                summary += " Refresh to prepare KDE + exploration recommendations."
-        else:
-            summary = ""
-        cell = (
-            {
-                "row": 0,
-                "column": next(i for i, c in enumerate(columns) if c["id"] == "relative_score"),
-                "column_id": "relative_score",
-                "row_id": rows[0]["id"],
+        sort_prop = f"{_id('performance-ranking')}.sort_by"
+        changes = set(ctx.triggered_prop_ids)
+        ranked = ranking_candidates(result, tab)
+        page_count = max(1, (len(ranked) + _RANKING_PAGE_SIZE - 1) // _RANKING_PAGE_SIZE)
+        table_change = bool(changes) and changes <= {
+            f"{_id('performance-pagination')}.active_page",
+            sort_prop,
+        }
+        sort_by = (sort_by or []) if table_change else []
+        page = min(max(1, page or 1), page_count) if table_change and sort_prop not in changes else 1
+        rows = ranking_rows(result, ranked, page - 1, sort_by)
+        wanted = set(keys)
+        page_ids = {row["id"] for row in rows}
+        selected_ids = set()
+        if wanted:
+            selected_ids = {
+                c["id"]
+                for c in pool
+                if c["id"] in page_ids and configuration_key(c["configuration"]) in wanted
             }
-            if rows
-            else None
-        )
+        selected_rows = [i for i, row in enumerate(rows) if row["id"] in selected_ids]
+        top = max((c["relative_score"] for c in pool), default=None)
         return (
             f"{len(result['holes']):,}",
             f"{len(pool):,}",
             f"Best observed trial #{result['reference_trial_number']}",
             f"{top:+.3f}" if top is not None else "—",
             rows,
-            cell,
-            0,
-            [],
-            [],
+            None,
+            page,
+            selected_rows,
+            [rows[i]["id"] for i in selected_rows],
             columns,
-            summary,
-            [],
+            _pool_summary(result, tab, ranked),
+            sort_by,
+            {"scope": scope, "tab": tab, "page": page, "sort_by": sort_by},
+            page_count,
         )
 
     @app.callback(  # type: ignore[untyped-decorator]
-        Output(_id("performance-export"), "children"),
-        Input(_id("performance-ranking"), "selected_row_ids"),
+        Output(_id("performance-export-selection"), "data"),
+        Input(_id("performance-ranking"), "selected_rows"),
         Input(_id("performance-data"), "data"),
-        Input(_id("performance-tab"), "value"),
-        Input(_id("performance-mode"), "value"),
         State(_id("context"), "data"),
+        State(_id("performance-tab"), "value"),
+        State(_id("performance-pagination"), "active_page"),
+        State(_id("performance-ranking"), "sort_by"),
+        State(_id("performance-ranking"), "data"),
+        State(_id("performance-ranking-page"), "data"),
+        State(_id("performance-export-selection"), "data"),
     )
-    def performance_export(
-        selected_ids: Any, payload: Any, tab: Any, mode: Any, context: Any
+    def performance_select(
+        checked: Any,
+        payload: Any,
+        context: Any,
+        tab: str,
+        page: Any,
+        sort_by: Any,
+        displayed: Any,
+        rendered: Any,
+        selection: Any,
     ) -> Any:
         result = current_result(payload, context)
-        selected = set(selected_ids or [])
-        trials = (
-            [
-                {"parameters": c["configuration"]}
-                for c in ranking_candidates(result, tab, mode)
-                if c["id"] in selected
-            ]
-            if result
-            else []
-        )
+        if not result:
+            return None
+        scope = {"run_id": context["run_id"], "cache_key": result["cache_key"]}
+        selection = selection or {}
+        is_current = selection.get("scope") == scope
+        keys = selection.get("keys", []) if is_current else []
+        if f"{_id('performance-data')}.data" in ctx.triggered_prop_ids:
+            return no_update if is_current else {"scope": scope, "keys": []}
+        # A click during a pending page or sort change may refer to the old rows.
+        if rendered != {"scope": scope, "tab": tab, "page": page, "sort_by": sort_by or []}:
+            raise PreventUpdate
+        displayed_ids = {row["id"] for row in displayed or []}
+        configs = {
+            c["id"]: configuration_key(c["configuration"])
+            for c in candidate_pool(result, tab)
+            if c["id"] in displayed_ids
+        }
+        checked_indices = set(checked or [])
+        visible_keys = {
+            i: configs[row["id"]] for i, row in enumerate(displayed or []) if row["id"] in configs
+        }
+        checked_keys = [key for i, key in visible_keys.items() if i in checked_indices]
+        unchecked_keys = set(visible_keys.values()) - set(checked_keys)
+        kept = [key for key in keys if key not in unchecked_keys]
+        updated = list(dict.fromkeys(kept + checked_keys))
+        if updated == keys:
+            raise PreventUpdate
+        return {"scope": scope, "keys": updated}
+
+    @app.callback(  # type: ignore[untyped-decorator]
+        Output(_id("performance-export"), "children"),
+        Input(_id("performance-export-selection"), "data"),
+        Input(_id("performance-data"), "data"),
+        State(_id("context"), "data"),
+    )
+    def performance_export(selection: Any, payload: Any, context: Any) -> Any:
+        result = current_result(payload, context) if selection and selection.get("keys") else None
+        trials = []
+        if (
+            result
+            and selection
+            and selection.get("scope")
+            == {"run_id": context["run_id"], "cache_key": result["cache_key"]}
+        ):
+            keys = dict.fromkeys(selection.get("keys", []))
+            if keys:
+                configs = {
+                    configuration_key(c["configuration"]): c["configuration"]
+                    for c in result["candidates"] + result.get("full_space_candidates", [])
+                }
+                trials = [{"parameters": configs[key]} for key in keys if key in configs]
         title = "Select trials using the checkboxes to export their parameters."
         if trials:
             try:
@@ -925,11 +1001,7 @@ def register_performance_callbacks(app: Any, jobs: Any, run_handler: Any) -> Non
                         plan_toml({"trials": trials}, study, sampling_method="objective_guided"),
                         safe="",
                     ),
-                    download=(
-                        "full-space-candidates.toml"
-                        if tab == "full_space"
-                        else "coverage-candidates.toml"
-                    ),
+                    download="coverage-candidates.toml",
                     className="btn btn-outline-secondary btn-sm",
                     title=f"Export {len(trials):,} selected configurations as TOML",
                 )
@@ -943,11 +1015,14 @@ def register_performance_callbacks(app: Any, jobs: Any, run_handler: Any) -> Non
         Output(_id("performance-details"), "children"),
         Input(_id("performance-ranking"), "active_cell"),
         Input(_id("performance-data"), "data"),
+        Input(_id("performance-ranking"), "data"),
         State(_id("context"), "data"),
     )
-    def performance_detail(cell: Any, payload: Any, context: Any) -> Any:
+    def performance_detail(cell: Any, payload: Any, rows: Any, context: Any) -> Any:
         result = current_result(payload, context)
         if not result:
             return ""
         identifier = cell.get("row_id") if cell else None
+        if identifier is None and rows:
+            identifier = rows[0]["id"]
         return candidate_details(result, identifier)

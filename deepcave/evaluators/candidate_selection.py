@@ -1,4 +1,4 @@
-"""Deterministic global KDE ranking and equal-width hybrid recommendation selection."""
+"""Deterministic global KDE ranking and selection across distance strata."""
 
 from typing import Dict, List
 
@@ -9,7 +9,7 @@ import numpy as np
 
 from deepcave.evaluators.candidate_geometry import BIN_COUNT, MIN_BIN_CANDIDATES
 
-SELECTION_VERSION = 1
+SELECTION_VERSION = 2
 
 
 def configuration_key(config: Dict) -> str:
@@ -25,6 +25,27 @@ def rank_candidates(candidates: List[Dict]) -> List[Dict]:
     for row in sorted(candidates, key=lambda c: (-c["kde_score"], c["id"])):
         unique.setdefault(configuration_key(row["configuration"]), row)
     return [dict(c, kde_rank=i + 1) for i, c in enumerate(unique.values())]
+
+
+def _round_robin(ordered: List[Dict], budget: int) -> List[Dict]:
+    queues = [deque() for _ in range(BIN_COUNT)]
+    for candidate in ordered:
+        queues[candidate["bin"] - 1].append(candidate)
+    selected = []
+    target = min(budget, len(ordered))
+    while len(selected) < target:
+        for queue in queues:
+            if queue:
+                selected.append(queue.popleft())
+                if len(selected) == target:
+                    break
+    return selected
+
+
+def select_distance_candidates(candidates: List[Dict], budget: int) -> List[Dict]:
+    """Cycle from nearest to farthest stratum, using every available slot up to budget."""
+    ranked = rank_candidates([c for c in candidates if c.get("bin") in range(1, BIN_COUNT + 1)])
+    return _round_robin(ranked, budget)
 
 
 def select_hybrid_candidates(candidates: List[Dict], budget: int) -> List[Dict]:
@@ -86,22 +107,9 @@ def select_ranked_hybrid(
         raise ValueError("Insufficient global proposals for the requested budget.")
     selected = [dict(c, selection="Global KDE") for c in global_rows[:global_count]]
     used = {configuration_key(c["configuration"]) for c in selected}
-    queues = [
-        deque(
-            c
-            for c in exploration_rows
-            if c["bin"] == b and configuration_key(c["configuration"]) not in used
-        )
-        for b in range(1, BIN_COUNT + 1)
-    ]
-    while len(selected) < budget:
-        progress = False
-        for queue in queues:
-            if queue:
-                selected.append(dict(queue.popleft(), selection="Exploration"))
-                progress = True
-                if len(selected) == budget:
-                    break
-        if not progress:
-            raise ValueError("Exploration pool exhausted before the requested budget was filled.")
+    eligible = [c for c in exploration_rows if configuration_key(c["configuration"]) not in used]
+    remaining = budget - len(selected)
+    if len(eligible) < remaining:
+        raise ValueError("Exploration pool exhausted before the requested budget was filled.")
+    selected.extend(dict(c, selection="Exploration") for c in _round_robin(eligible, remaining))
     return [dict(c, selection_rank=i + 1) for i, c in enumerate(selected)]

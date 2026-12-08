@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import optuna
 import pytest
 from ConfigSpace import ConfigurationSpace
-from dash import Patch, dash_table, dcc, no_update
+from dash import Input, Output, Patch, State, dash_table, dcc, no_update
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
@@ -370,13 +370,21 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
         get_runs=Mock(return_value=[make_run(tmp_path)]),
         get_available_run_paths=lambda: {},
     )
-    monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=callback), raising=False)
+    app = SimpleNamespace(callback=callback, clientside_callback=Mock())
+    monkeypatch.setattr(deepcave, "app", app, raising=False)
     cache_path = tmp_path / "meta.json"
     monkeypatch.setattr(deepcave, "c", Cache(filename=cache_path), raising=False)
     monkeypatch.setattr(deepcave, "queue", SimpleNamespace(), raising=False)
     monkeypatch.setattr(deepcave, "run_handler", handler, raising=False)
     plugin = object.__new__(AllRunsOverview)
     AllRunsOverview.register_callbacks.__wrapped__(plugin)
+    app.clientside_callback.assert_called_once()
+    assert app.clientside_callback.call_args.args[1:] == (
+        Output("all-runs-lineage-expanded", "data"),
+        Input("all-runs-lineage-toggle", "data"),
+        Input("all-runs-group-lineage", "value"),
+        State("all-runs-lineage-expanded", "data"),
+    )
     layout = list(components(plugin()))
     component_ids = [getattr(item, "id", None) for item in layout]
     assert "lineage-create" not in component_ids
@@ -393,6 +401,8 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
     assert isinstance(selection, dcc.Store)
     restore = callbacks["restore_columns"]
     assert restore(selection.id) == ["successful"]
+    runs_tab = next(item for item in layout if getattr(item, "tab_id", None) == "all-studies")
+    assert runs_tab.label == "Select Runs"
     tab = next(item for item in layout if getattr(item, "tab_id", None) == "selected-studies")
     assert tab.label == "Configurations"
     assert callbacks["show_studies"]("selected-studies") == (
@@ -415,6 +425,13 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
         assert callbacks["reset_grouping"](1, [1]) == (no_update, False)
     assert callbacks["count_visible_runs"](None) == "0 runs"
     assert any(getattr(item, "id", None) == "all-runs-column-search" for item in layout)
+    toolbar = next(
+        item for item in layout if getattr(item, "className", None) == "all-runs-toolbar"
+    )
+    lineage_switch = next(
+        item for item in toolbar.children if getattr(item, "id", None) == "all-runs-group-lineage"
+    )
+    assert lineage_switch.label == "Group by Lineage"
     assert {item.id for item in layout if isinstance(item, dcc.Dropdown)} == {
         "all-runs-group-by", "all-runs-group-target",
     }
@@ -527,7 +544,8 @@ def test_database_selection_loads_its_studies_without_the_load_button(monkeypatc
             return function
         return register
 
-    monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=callback), raising=False)
+    app = SimpleNamespace(callback=callback, clientside_callback=Mock())
+    monkeypatch.setattr(deepcave, "app", app, raising=False)
     monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
     monkeypatch.setattr(deepcave, "run_handler", SimpleNamespace(), raising=False)
     loader = Mock(return_value=([make_run(tmp_path)], []))
@@ -655,7 +673,8 @@ def test_overview_cache_is_reused_until_database_changes(monkeypatch, tmp_path):
         get_working_directory=lambda: tmp_path,
         get_available_run_paths=lambda: {},
     )
-    monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=callback), raising=False)
+    app = SimpleNamespace(callback=callback, clientside_callback=Mock())
+    monkeypatch.setattr(deepcave, "app", app, raising=False)
     monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
     monkeypatch.setattr(deepcave, "run_handler", handler, raising=False)
     loader = Mock(wraps=load_overview_runs)
@@ -743,11 +762,13 @@ def test_group_filter_groups_by_column_combinations(statistic, expected):
 
 
 def test_group_lineage_rows_keeps_endpoints_and_expands_their_own_predecessors(tmp_path):
-    names = ["root", "middle", "left", "right", "unavailable", "outside"]
+    names = ["root", "middle", "left", "right", "unavailable", "outside", "solo"]
     refs = {name: study_reference(str(tmp_path / "studies.db"), name, None) for name in names}
     keys = {name: study_key(ref) for name, ref in refs.items()}
     lineage = {
-        "nodes": {keys[name]: {"study": refs[name]} for name in names if name != "outside"},
+        "nodes": {
+            keys[name]: {"study": refs[name]} for name in names if name not in {"outside", "solo"}
+        },
         "edges": {
             str(index): {"parent": keys[parent], "child": keys[child]}
             for index, (parent, child) in enumerate(
@@ -755,20 +776,32 @@ def test_group_lineage_rows_keeps_endpoints_and_expands_their_own_predecessors(t
             )
         },
     }
+    lineages = {
+        "lineage": lineage,
+        "independent": {"nodes": {keys["solo"]: {"study": refs["solo"]}}, "edges": {}},
+    }
     rows = [
         {"id": name, "run": name, "lineage_study": refs[name]}
-        for name in ["right", "left", "outside", "middle", "root"]
+        for name in ["right", "left", "outside", "middle", "root", "solo"]
     ]
-    grouped = all_runs_overview.group_lineage_rows(rows, {"lineage": lineage}, [], [])
-    assert [row["run"] for row in grouped] == ["right", "left", "outside"]
+    grouped = all_runs_overview.group_lineage_rows(rows, lineages, [], [])
+    assert [row["run"] for row in grouped] == ["right", "left", "outside", "solo"]
     assert all('aria-expanded="false"' in row["lineage_expander"] for row in grouped[:2])
+    assert all('data-lineage-color="0"' in row["lineage_expander"] for row in grouped[:2])
     assert grouped[2]["lineage_expander"] == ""
+    assert 'data-lineage-color="1"' in grouped[3]["lineage_expander"]
+    assert 'aria-expanded' not in grouped[3]["lineage_expander"]
 
     sort_by = [{"column_id": "run", "direction": "asc"}]
     expanded = all_runs_overview.group_lineage_rows(
-        rows, {"lineage": lineage}, ["left", "right"], sort_by
+        rows, lineages, ["left", "right"], sort_by
     )
-    assert [row["run"] for row in expanded] == ["left", "root", "middle", "outside", "right", "root"]
-    assert [row["run_id"] for row in expanded if "run_id" in row] == ["root", "middle", "root"]
+    assert [row["run"] for row in expanded] == [
+        "left", "middle", "root", "outside", "right", "root", "solo"
+    ]
+    assert [row["run_id"] for row in expanded if "run_id" in row] == ["middle", "root", "root"]
+    assert all(
+        'data-lineage-color="0"' in row["lineage_expander"] for row in expanded if "run_id" in row
+    )
     assert len({row["id"] for row in expanded}) == len(expanded)
     assert 'aria-expanded="true"' in expanded[0]["lineage_expander"]

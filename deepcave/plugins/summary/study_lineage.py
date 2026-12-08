@@ -86,8 +86,8 @@ def lineage_layout() -> html.Div:
                                 html.Thead(
                                     html.Tr(
                                         [
-                                            html.Th("Run Name", scope="col"),
-                                            html.Th("part of lineage", scope="col"),
+                                            html.Th("Selected Runs", scope="col"),
+                                            html.Th("Lineage Group", scope="col"),
                                         ]
                                     )
                                 ),
@@ -634,7 +634,7 @@ def _source_runs(catalog: dict, nodes: dict, lineages: dict) -> list:
     if not catalog:
         return [
             html.Tr(
-                html.Td("Select runs in All Studies.", colSpan=2, className="lineage-source-empty")
+                html.Td("Select runs in Select Runs.", colSpan=2, className="lineage-source-empty")
             )
         ]
     rows = []

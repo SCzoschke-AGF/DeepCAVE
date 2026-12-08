@@ -30,10 +30,8 @@ from deepcave.runs.status import Status
 VERSION = 6
 DEFAULT_BINS = 20
 DEFAULT_REFERENCES = 2048
-PAIR_REFERENCES = 512
-PAIR_GEOMETRY_VERSION = 4
-PAIR_MMD_MAX_TRIALS = 1024
-PAIR_KERNEL_SCALE = 0.2
+PAIR_GEOMETRY_VERSION = 7
+PAIR_DD_VERSION = 1
 MIXED_MMD_VERSION = 1
 MIXED_MMD_MAX_TRIALS = 1024
 MIXED_MMD_REFERENCES = 512
@@ -559,43 +557,6 @@ def _pair_projection(data: CoverageData, columns: List[int], active: np.ndarray)
     return CoverageData(axes, values, points, "", {})
 
 
-def _pair_kernel_mean(left: np.ndarray, right: np.ndarray, axes: List[CoverageAxis]) -> float:
-    """Average a product of Gaussian numeric kernels and categorical equality kernels."""
-    total = 0.0
-    for start in range(0, len(left), 128):
-        for offset in range(0, len(right), 128):
-            lhs, rhs = left[start : start + 128], right[offset : offset + 128]
-            kernel = np.ones((len(lhs), len(rhs)))
-            for j, axis in enumerate(axes):
-                if axis.kind == "categorical":
-                    kernel *= lhs[:, j, None] == rhs[None, :, j]
-                else:
-                    difference = (lhs[:, j, None] - rhs[None, :, j]) / PAIR_KERNEL_SCALE
-                    kernel *= np.exp(-0.5 * difference**2)
-            total += float(kernel.sum())
-    return total / (len(left) * len(right))
-
-
-def _pair_mmd(observed: CoverageData, references: CoverageData) -> tuple:
-    """Compute the nonnegative biased empirical MMD, without a significance test."""
-    points = observed.points
-    if observed.count > PAIR_MMD_MAX_TRIALS:
-        indices = np.random.default_rng(0).choice(
-            observed.count, PAIR_MMD_MAX_TRIALS, replace=False
-        )
-        points = points[indices]
-    reference_points = references.points
-    if references.count > PAIR_REFERENCES:
-        indices = np.random.default_rng(1).choice(references.count, PAIR_REFERENCES, replace=False)
-        reference_points = reference_points[indices]
-    squared = (
-        _pair_kernel_mean(points, points, observed.axes)
-        + _pair_kernel_mean(reference_points, reference_points, observed.axes)
-        - 2 * _pair_kernel_mean(points, reference_points, observed.axes)
-    )
-    return float(np.sqrt(max(0.0, squared))), len(points), len(reference_points)
-
-
 def _pair_grid(data: CoverageData, columns: List[int], bins: int) -> tuple:
     """Count joint-active trials in the shared continuous-bin/discrete-support grid."""
     active = np.isfinite(data.points[:, columns]).all(axis=1)
@@ -618,22 +579,10 @@ def compute_pairwise_coverage(
     data: CoverageData,
     bins: int = DEFAULT_BINS,
     include_distances: bool = True,
-    references: Optional[CoverageData] = None,
 ) -> Dict[str, Any]:
-    """Compute occupancy, MMD and maximum coverage radius for every parameter type."""
+    """Compute occupancy, distribution discrepancy and geometry for each varying pair."""
     from deepcave.evaluators.pairwise_geometry import pair_geometry
 
-    if include_distances and references is None:
-        if data.configspace is None:
-            raise ValueError(
-                "Pairwise distances require the configuration space or a reference design."
-            )
-        references = sample_reference_design(data.configspace, PAIR_REFERENCES, 0)
-    if include_distances and references is not None:
-        if [axis.name for axis in data.axes] != [axis.name for axis in references.axes]:
-            raise ValueError(
-                "Pairwise references must use the same parameter axes in the same order."
-            )
     rows = []
     for i, x in enumerate(data.axes):
         if x.kind == "constant":
@@ -643,52 +592,38 @@ def compute_pairwise_coverage(
             if y.kind == "constant":
                 continue
             grid, active = _pair_grid(data, [i, j], bins)
-            indices = np.flatnonzero(active)
             occupancy = float(np.count_nonzero(grid) / grid.size)
-            mmd, metric_trials, metric_references, reference_count = None, 0, 0, 0
-            reason = "No joint observations." if not len(indices) else None
-            geometry = pair_geometry(data, [i, j], active) if include_distances else {}
+            geometry = (
+                pair_geometry(data, [i, j], active, include_discrepancy=True)
+                if include_distances
+                else {}
+            )
             reference_geometry = geometry.get("reference") or {}
-            if include_distances and references is not None:
-                ref_active = np.isfinite(references.points[:, [i, j]]).all(axis=1)
-                reference_count = int(np.count_nonzero(ref_active))
-                if len(indices) and reference_count:
-                    observed = _pair_projection(data, [i, j], active)
-                    reference = _pair_projection(references, [i, j], ref_active)
-                    mmd, metric_trials, metric_references = _pair_mmd(observed, reference)
-                elif len(indices):
-                    reason = "No joint reference samples; increase the reference sample count."
             rows.append(
                 {
                     "x": x.name,
                     "y": y.name,
-                    "active_trials": len(indices),
+                    "active_trials": int(np.count_nonzero(active)),
                     "occupied_cells": int(np.count_nonzero(grid)),
                     "total_cells": int(grid.size),
                     "occupancy": occupancy,
                     "coverage_at_reference_radius": reference_geometry.get("coverage"),
-                    "mmd": mmd,
                     "max_radius": geometry.get("max_radius"),
+                    "reference_max_radius": reference_geometry.get("radius"),
                     "radius_detail": geometry.get("detail"),
                     "radius_unsupported": geometry.get("unsupported", False),
-                    "mmd_trials": metric_trials,
-                    "mmd_reference_samples": metric_references,
-                    "reference_samples": reference_count,
-                    "distance_reason": reason,
+                    **geometry.get("dd", {}),
                 }
             )
     return {
-        "pairs": sorted(rows, key=lambda row: (row["occupancy"], -(row["mmd"] or 0))),
+        "pairs": sorted(rows, key=lambda row: (row["occupancy"], -(row.get("observed_dd") or 0))),
         "bins": bins,
         "geometry_version": PAIR_GEOMETRY_VERSION,
+        "dd_version": PAIR_DD_VERSION if include_distances else None,
         "note": "Nominal projection cells; conditional or forbidden cells may be unreachable. "
         "Discrete axes above the bin limit are grouped. Maximum radius covers the legal "
-        "projection using neighborhoods centered on joint-active trials. MMD compares "
-        "joint-active trials with legal reference configurations. "
-        f"Reference configurations: {references.count if references is not None else 0}. "
-        f"Gaussian kernel scale: {PAIR_KERNEL_SCALE}; "
-        f"categorical equality kernel. MMD uses at most {PAIR_MMD_MAX_TRIALS} trials and "
-        f"{PAIR_REFERENCES} references. No p-value is computed.",
+        "projection using neighborhoods centered on joint-active trials. Distribution "
+        "Discrepancy compares trial mass with a uniform distribution over the legal projection.",
     }
 
 
@@ -1047,10 +982,7 @@ def run_coverage_analysis(
             )
         return result
     if analysis == "pairwise":
-        references = sample_reference_design(
-            configspace, options.get("reference_samples", PAIR_REFERENCES), options.get("seed", 0)
-        )
-        return compute_pairwise_coverage(data, references=references)
+        return compute_pairwise_coverage(data)
     if analysis == "discrepancy":
         return compute_sampling_uniformity(
             data,

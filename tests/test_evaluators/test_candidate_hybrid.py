@@ -18,6 +18,7 @@ from deepcave.evaluators import coverage_candidates as scoring
 from deepcave.evaluators.candidate_selection import (
     configuration_key,
     rank_candidates,
+    select_distance_candidates,
     select_hybrid_candidates,
     select_ranked_hybrid,
 )
@@ -181,6 +182,15 @@ def synthetic_pool():
         dict(id=f"{i:05}", configuration={"arbitrary_name": i}, kde_score=-float(i), bin=i % 5 + 1)
         for i in range(5000)
     ]
+
+
+def test_distance_cycles_in_bin_order_skips_exhausted_bins_and_breaks_ties():
+    pool = [dict(c, kde_score=1) for c in synthetic_pool()[:10] if c["bin"] in (2, 3, 5)]
+    pool = [c for c in pool if c["id"] != "00006"]
+    duplicate = dict(pool[0], id="99999", configuration=dict(pool[0]["configuration"]))
+    selected = select_distance_candidates(list(reversed(pool)) + [duplicate], 20)
+    assert [c["id"] for c in selected] == ["00001", "00002", "00004", "00007", "00009"]
+    assert select_distance_candidates([], 20) == []
 
 
 @pytest.mark.parametrize("budget", [1, 10, 20, 27, 40, 5000])

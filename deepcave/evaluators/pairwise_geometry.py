@@ -16,6 +16,7 @@ from deepcave.evaluators.coverage import (
     _nearest_distances,
     _pair_projection,
 )
+from deepcave.evaluators.distribution_discrepancy import PairDiscrepancy, discrepancy_method
 
 # A representative native value, its geometric bounds, and its support mass.
 Piece = Tuple[object, float, float, float]
@@ -517,11 +518,28 @@ def _farthest_indices(count: int, candidates: np.ndarray, categorical: List[bool
 
 
 def pair_geometry(
-    data: CoverageData, columns: List[int], active: np.ndarray, curve: bool = True
+    data: CoverageData,
+    columns: List[int],
+    active: np.ndarray,
+    curve: bool = True,
+    include_discrepancy: bool = False,
 ) -> dict:
     """Measure nearest-trial coverage over the selected pair's legal support."""
     columns = sorted(columns)
     axes = [data.axes[column] for column in columns]
+    result: dict = {"max_radius": None}
+    dd = None
+    if include_discrepancy and curve:
+        dd = {
+            "observed_dd": None,
+            "reference_dd": None,
+            "dd_method": discrepancy_method(axes),
+            "dd_detail": None,
+            "dd_unsupported": False,
+            "dd_trials": 0,
+            "dd_reference_trials": 0,
+        }
+        result["dd"] = dd
     space = data.configspace
     if space is not None and space.forbidden_clauses:
         continuous = {axis.name for axis in data.axes if axis.size is None}
@@ -530,12 +548,12 @@ def pair_geometry(
                 if isinstance(clause, ForbiddenRelation) and (
                     clause.left.name in continuous or clause.right.name in continuous
                 ):
-                    return {
-                        "max_radius": None,
-                        "unsupported": True,
-                        "detail": "Exact projection is unavailable for forbidden relations "
-                        f"involving continuous parameters ({clause}).",
-                    }
+                    detail = "Exact projection is unavailable for forbidden relations "
+                    detail += f"involving continuous parameters ({clause})."
+                    result.update(unsupported=True, detail=detail)
+                    if dd is not None:
+                        dd.update(dd_unsupported=True, dd_detail=detail)
+                    return result
 
     active = active.copy()
     for index in np.flatnonzero(active):
@@ -577,12 +595,21 @@ def pair_geometry(
         ):
             active[index] = False
     if not active.any():
-        return {"max_radius": None, "detail": "No joint observations."}
+        result["detail"] = "No joint observations."
+        if dd is not None:
+            dd["dd_detail"] = result["detail"]
+        return result
 
     count = int(active.sum())
-    sites = np.unique(_pair_projection(data, columns, active).points, axis=0)
+    points = _pair_projection(data, columns, active).points
+    sites = np.unique(points, axis=0)
     combinations = _pair_support(data, axes)
     continuous = [index for index, axis in enumerate(axes) if axis.size is None]
+    restricted = space is not None and (
+        bool(space.forbidden_clauses) or any(axis.conditional for axis in axes)
+    )
+    dd_support = None
+    reference_sites = None
     reference_measure = None
     if not continuous:
         coordinates = ((first[1], second[1]) for first, second in combinations)
@@ -592,6 +619,8 @@ def pair_geometry(
             if len(candidates):
                 reference_sites = _discrete_reference(count, axes, candidates)
                 reference_measure = _discrete_measure(reference_sites, axes, candidates, curve)
+                if dd is not None and restricted:
+                    dd_support = np.broadcast_to(candidates[:, :, None], (len(candidates), 2, 2))
         else:
             maximum, mean, covered, breakpoints = _discrete_measure(sites, axes, coordinates, curve)
     else:
@@ -600,6 +629,8 @@ def pair_geometry(
         if support:
             maximum, mean, covered, breakpoints = _measure(sites, axes, support, curve)
             if curve:
+                if dd is not None and restricted:
+                    dd_support = np.array([[part[1:3] for part in pair] for pair in support])
                 reference_sites = (
                     _mixed_reference(
                         count, support, continuous[0], axes[1 - continuous[0]].kind == "categorical"
@@ -612,10 +643,26 @@ def pair_geometry(
                         np.unique(reference_sites, axis=0), axes, support, curve
                     )
     if maximum is None:
-        return {"max_radius": None, "detail": "No legal joint support."}
-    result = {"max_radius": maximum, "detail": "Geometric coverage of the legal pair projection."}
+        result["detail"] = "No legal joint support."
+        if dd is not None:
+            dd["dd_detail"] = result["detail"]
+        return result
+    result.update(max_radius=maximum, detail="Geometric coverage of the legal pair projection.")
     if not curve:
         return result
+    if dd is not None:
+        target = PairDiscrepancy(axes, dd_support)
+        dd.update(observed_dd=target.evaluate(points), dd_trials=count)
+        if reference_sites is None:
+            dd["dd_detail"] = "The coverage geometry has no systematic reference arrangement."
+        else:
+            if not continuous and count > len(reference_sites):
+                repeats, remainder = divmod(count, len(candidates))
+                reference_sites = np.tile(candidates, (repeats, 1))
+                if remainder:
+                    extra = _discrete_reference(remainder, axes, candidates)
+                    reference_sites = np.concatenate((reference_sites, extra))
+            dd.update(reference_dd=target.evaluate(reference_sites), dd_reference_trials=count)
     radii = np.linspace(0, maximum, 65) if breakpoints is None else breakpoints
     reference = None
     if reference_measure is not None:

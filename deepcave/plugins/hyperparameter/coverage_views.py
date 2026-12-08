@@ -1,6 +1,6 @@
 """Focused, read-only diagnostic views for the search-space coverage suite."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from html import escape
 
@@ -40,10 +40,18 @@ GROWTH_METRICS = {
     "marginal_max_gap": "Marginal max gap",
 }
 PAIR_METRICS = {
+    "max_radius": "Covering Radius",
     "coverage_at_reference_radius": "Coverage at Ref. Radius",
-    "mmd": "MMD distance",
-    "max_radius": "Max. Covering Radius",
+    "observed_dd": "Distribution Discrepancy (DD)",
 }
+PAIR_METRIC_REFERENCES = {"max_radius": "reference_max_radius", "observed_dd": "reference_dd"}
+DD_TOOLTIP = (
+    "Measures the maximum absolute difference between the observed trial mass and the expected "
+    "mass under a uniform distribution over the legal search space. Depending on the parameter "
+    "types, the discrepancy is calculated using Star Discrepancy, Total Variation Distance, or "
+    "Mixed Discrepancy. Unlike geometric coverage metrics, DD also accounts for repeated trials "
+    "and the overrepresentation of individual regions."
+)
 UNSUPPORTED_GEOMETRY = "Unsupported search space geometry"
 PAIR_PLOT_HEIGHT = 510
 CELL_DENSITY_LEVELS = [
@@ -55,7 +63,7 @@ CELL_DENSITY_LEVELS = [
 PAIR_METRIC_SCALES = {
     "occupancy": {"higher_is_better": True, "upper": 1.0, "power": 1.0},
     "coverage_at_reference_radius": {"higher_is_better": True, "upper": 1.0, "power": 1.0},
-    "mmd": {"higher_is_better": False, "upper": np.sqrt(2.0), "power": 0.5},
+    "observed_dd": {"higher_is_better": False, "upper": 1.0, "power": 1.0},
     "max_radius": {"higher_is_better": False, "upper": 1.0, "power": 0.5},
 }
 PAIR_CONCERN_COLORS = [
@@ -70,9 +78,8 @@ PAIR_CONCERN_COLORS = [
 def _pair_severity(values: np.ndarray, metric: str) -> np.ndarray:
     """Map fixed mathematical metric domains to concern, independently of the run.
 
-    Coverage and occupancy are fractions. RMS radius is bounded by one;
-    MMD with the nonnegative, unit-bounded pair kernel is bounded by sqrt(2).
-    A fixed square root makes smaller distances visible without fitted thresholds.
+    Coverage and occupancy are fractions. Pairwise radii are fractions of the diagonal.
+    Only positive differences contribute to concern. A square root makes small radius gaps visible.
     """
     scale = PAIR_METRIC_SCALES[metric]
     severity = np.clip(values / scale["upper"], 0, 1)
@@ -106,8 +113,8 @@ def _pair_legend() -> Any:
         className="coverage-pair-concern-legend",
         title=(
             "Darker cells need more attention. Fixed scales across runs: "
-            "One minus coverage at the reference radius; sqrt(radius); sqrt(MMD / sqrt(2)). "
-            "Colors are descriptive, not statistical significance thresholds."
+            "One minus coverage at the reference radius; sqrt(radius); "
+            "positive difference between observed and reference DD."
         ),
     )
 
@@ -816,7 +823,8 @@ def _univariate_metric(
     column: int,
     values: List[Optional[float]],
     references: Optional[List[Optional[float]]] = None,
-    percent: bool = True,
+    formatter: Optional[Callable[[float], str]] = None,
+    range_multiplier: float = 1.65,
 ) -> None:
     """Draw a shared scale, using row-specific markers when benchmarks differ."""
     xref = f"x{column}"
@@ -825,8 +833,8 @@ def _univariate_metric(
     def format_value(value: Optional[float]) -> str:
         if value is None:
             return "—"
-        if not percent:
-            return _number(value)
+        if formatter is not None:
+            return formatter(value)
         return f"{100 * value:.3f}".rstrip("0").rstrip(".") + "%"
 
     labels = [format_value(value) for value in values]
@@ -882,7 +890,7 @@ def _univariate_metric(
         )
 
     upper = max((value for value in values + references if value is not None), default=0)
-    figure.layout[f"xaxis{column}"].range = [0, (upper or 0.01) * 1.65]
+    figure.layout[f"xaxis{column}"].range = [0, (upper or 0.01) * range_multiplier]
 
 
 def _nearest_trial_coverage(coordinates: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
@@ -947,6 +955,8 @@ def _continuous_univariate_overview(
             (
                 "Average Distance",
                 (0.67, 0.80),
+                "Wie weit ist ein beliebiger Punkt durchschnittlich vom nächsten "
+                "Trial entfernt?<br>"
                 "Average distance from a uniformly chosen point to the nearest trial.<br>"
                 "It equals the area above the coverage curve. Ideal: 1/(4n) for n valid trials.",
             ),
@@ -1314,14 +1324,25 @@ def _pair_figure(figure: go.Figure, x: str = "", y: str = "", matrix: bool = Fal
     return figure
 
 
-def _pair_panel(title: str, summary: Any, plot: Any) -> Any:
+def _pair_panel(
+    title: str,
+    summary: Any,
+    plot: Any,
+    class_name: str = "coverage-pair-panel",
+    title_id: Optional[str] = None,
+) -> Any:
     return html.Section(
         [
-            html.H4(title, title=title, className="coverage-pair-panel-header"),
+            html.H4(
+                title,
+                title=title,
+                className="coverage-pair-panel-header",
+                **({"id": title_id} if title_id is not None else {}),
+            ),
             plot,
             html.Footer(summary, className="coverage-pair-panel-footer"),
         ],
-        className="coverage-pair-panel",
+        className=class_name,
     )
 
 
@@ -1343,9 +1364,10 @@ def _pair_summary(data: CoverageData, x: str, y: str, result: Optional[Dict]) ->
     if any(data.axes[column].kind == "constant" for column in columns):
         return []
     active = np.isfinite(data.points[:, columns]).all(axis=1)
-    geometry = pair_geometry(data, columns, active)
-    reference = geometry.get("reference")
     pair = next((p for p in (result or {}).get("pairs", []) if {p["x"], p["y"]} == {x, y}), {})
+    geometry = pair_geometry(data, columns, active, include_discrepancy="dd_method" not in pair)
+    reference = geometry.get("reference")
+    dd = geometry.get("dd", pair)
     detail = escape(geometry["detail"])
     unsupported = geometry.get("unsupported", False)
     reference_hint = ""
@@ -1356,39 +1378,44 @@ def _pair_summary(data: CoverageData, x: str, y: str, result: Optional[Dict]) ->
         )
     elif geometry["max_radius"] is not None:
         reference_hint = "<br>A continuous reference requires a single legal rectangle."
+    dd_hint = (
+        "Distribution Discrepancy (DD)<br>Maximum difference in trial mass from the uniform "
+        "target over the legal pair projection.<br>The amber line marks Reference DD at the "
+        "same trial budget."
+    )
+    if dd.get("dd_detail"):
+        dd_hint += "<br>" + escape(dd["dd_detail"])
     figure = _univariate_figure(
         [""],
         [
             (
                 "Coverage Curve",
-                (0, 0.37),
+                (0, 0.44),
                 "Share of legal support within the radius of a "
-                "nearest observed trial. Distance is the root mean square of numerical or "
-                "ordinal coordinate differences and categorical mismatches.<br>"
+                "nearest observed trial. Distance is Euclidean and normalized by the pair "
+                "diagonal. A categorical mismatch spans one axis. A radius of 100% equals "
+                "the full diagonal.<br>"
                 + detail
                 + reference_hint,
             ),
             (
-                "Max. Covering Radius",
-                (0.42, 0.59),
+                PAIR_METRICS["max_radius"],
+                (0.47, 0.64),
                 "Smallest common radius covering the legal "
                 "pair projection.<br>" + detail + reference_hint,
             ),
             (
                 "Average Distance",
-                (0.63, 0.79),
+                (0.65, 0.82),
                 "Mean distance to the nearest trial, equal to "
                 "the area above the coverage curve.<br>" + detail + reference_hint,
             ),
-            (
-                "MMD Distance",
-                (0.83, 1),
-                "Maximum mean discrepancy from the configured " "synthetic reference distribution.",
-            ),
+            ("DD", (0.83, 1), dd_hint),
         ],
         0,
-        70,
+        55,
     )
+    figure.update_annotations(font_size=10)
     figure.update_layout(
         yaxis2=dict(visible=False, fixedrange=True, domain=[0.08, 0.58], anchor="x", range=[0, 1]),
     )
@@ -1404,7 +1431,7 @@ def _pair_summary(data: CoverageData, x: str, y: str, result: Optional[Dict]) ->
             showticklabels=True,
             tickmode="array",
             tickvals=[0, limit],
-            tickformat=".3~g",
+            tickformat=".2%",
             anchor="y2",
         )
         figure.add_scatter(
@@ -1420,13 +1447,16 @@ def _pair_summary(data: CoverageData, x: str, y: str, result: Optional[Dict]) ->
             ),
             fill="tozeroy",
             fillcolor="rgba(94, 171, 152, 0.14)",
-            hovertemplate="Radius: %{x:.4g}<br>Covered search space: %{y:.1%}<extra></extra>",
+            hovertemplate="Radius: %{x:.2%}<br>Covered search space: %{y:.1%}<extra></extra>",
         )
     else:
         figure.add_annotation(
-            x=0.5,
-            xref="x",
+            x=0,
+            xref="paper",
+            xanchor="left",
             y=0,
+            yref="paper",
+            yshift=-9,
             text=UNSUPPORTED_GEOMETRY if unsupported else detail,
             hovertext=detail if unsupported else None,
             showarrow=False,
@@ -1445,7 +1475,7 @@ def _pair_summary(data: CoverageData, x: str, y: str, result: Optional[Dict]) ->
                 dash="dash",
                 shape="hv" if reference["step_curve"] else "linear",
             ),
-            hovertemplate="Radius: %{x:.4g}<br>Covered search space: %{y:.1%}"
+            hovertemplate="Radius: %{x:.2%}<br>Covered search space: %{y:.1%}"
             "<extra>Balanced reference</extra>",
         )
         figure.add_shape(
@@ -1485,29 +1515,30 @@ def _pair_summary(data: CoverageData, x: str, y: str, result: Optional[Dict]) ->
     for column, key, benchmark in (
         (2, "max_radius", "radius"),
         (3, "mean", "mean"),
-        (4, "mmd", None),
     ):
-        value = pair.get(key) if key == "mmd" else geometry.get(key)
         _univariate_metric(
             figure,
             column,
-            [value],
-            [reference[benchmark]] if reference and benchmark else None,
-            percent=False,
+            [geometry.get(key)],
+            [reference[benchmark]] if reference else None,
+            formatter="{:.2%}".format,
+            range_multiplier=3,
         )
-    title = f"Pairwise Coverage Summary · {x} × {y}"
-    return html.Section(
-        [
-            html.H4(title, title=title, className="coverage-pair-panel-header"),
-            dcc.Graph(
-                figure=figure,
-                responsive=True,
-                style={"height": figure.layout.height, "minWidth": 700},
-                className="coverage-overview-plot",
-                config={"displayModeBar": False},
-            ),
-        ],
-        className="coverage-pair-panel coverage-pair-summary",
+    reference_dd = dd.get("reference_dd")
+    _univariate_metric(
+        figure,
+        4,
+        [dd.get("observed_dd")],
+        [reference_dd] if reference_dd is not None else None,
+        formatter="{:.2%}".format,
+        range_multiplier=3,
+    )
+    return dcc.Graph(
+        figure=figure,
+        responsive=True,
+        style={"height": figure.layout.height, "minWidth": 0},
+        className="coverage-overview-plot",
+        config={"displayModeBar": False},
     )
 
 
@@ -1520,9 +1551,12 @@ def _pair_matrix(result: Optional[Dict], metric: str, names: List[str]) -> go.Fi
             ),
             matrix=True,
         )
+    reference_key = PAIR_METRIC_REFERENCES.get(metric)
+    metric_name = "DD" if metric == "observed_dd" else PAIR_METRICS.get(metric, metric)
     values = np.full((len(names), len(names)), np.nan)
     lookup = {name: i for i, name in enumerate(names)}
     unsupported = []
+    unavailable = []
     for row in result["pairs"]:
         x, y = row["x"], row["y"]
         if x not in lookup or y not in lookup:
@@ -1530,17 +1564,32 @@ def _pair_matrix(result: Optional[Dict], metric: str, names: List[str]) -> go.Fi
         if metric in ("max_radius", "coverage_at_reference_radius") and row.get("radius_unsupported"):
             reason = escape(row["radius_detail"])
             unsupported.extend(((x, y, reason), (y, x, reason)))
-        if row.get(metric) is not None:
+        value = row.get(metric)
+        if reference_key is not None:
+            reference = row.get(reference_key)
+            if value is not None and reference is not None:
+                value -= reference
+            else:
+                reason = row.get("dd_detail") if metric == "observed_dd" else None
+                if reason or value is not None:
+                    reason = escape(reason or f"Reference {metric_name} is unavailable.")
+                    markers = (
+                        unsupported if metric == "observed_dd" and row.get("dd_unsupported")
+                        else unavailable
+                    )
+                    markers.extend(((x, y, reason), (y, x, reason)))
+                value = None
+        if value is not None:
             i, j = lookup[x], lookup[y]
-            values[i, j] = values[j, i] = row[metric]
-    percent = metric in ("occupancy", "coverage_at_reference_radius")
+            values[i, j] = values[j, i] = value
+    value_format = ".0%" if metric in ("occupancy", "coverage_at_reference_radius") else ".1%"
     severity = _pair_severity(values, metric)
     figure = go.Figure(
         go.Heatmap(
             x=names,
             y=names,
             z=severity,
-            customdata=values,
+            customdata=values * 100 if reference_key is not None else values,
             colorscale=PAIR_CONCERN_COLORS,
             hoverongaps=False,
             zmin=0,
@@ -1549,21 +1598,28 @@ def _pair_matrix(result: Optional[Dict], metric: str, names: List[str]) -> go.Fi
             hoverinfo="none",
         )
     )
-    if unsupported:
-        x, y, reasons = zip(*unsupported)
+    for markers, symbol, label in (
+        (unsupported, "x", UNSUPPORTED_GEOMETRY),
+        (unavailable, "circle-open", f"{metric_name} unavailable"),
+    ):
+        if not markers:
+            continue
+        x, y, reasons = zip(*markers)
         figure.add_scatter(
             x=x,
             y=y,
             text=reasons,
             mode="markers",
-            marker=dict(symbol="x", color="#64748b", size=8),
+            marker=dict(symbol=symbol, color="#64748b", size=8),
             showlegend=False,
-            hovertemplate=f"%{{x}} × %{{y}}<br>{UNSUPPORTED_GEOMETRY}<br>%{{text}}<extra></extra>",
+            hovertemplate=f"%{{x}} × %{{y}}<br>{label}<br>%{{text}}<extra></extra>",
         )
     if len(names) <= 12:
         for i, j in np.argwhere(np.isfinite(values)):
             value = values[i, j]
-            label = f"{value:.0%}" if percent else f"{value:.3f}".rstrip("0").rstrip(".")
+            label = (
+                f"{value * 100:+.1f}" if reference_key is not None else format(value, value_format)
+            )
             figure.add_annotation(
                 x=names[j],
                 y=names[i],
@@ -1587,8 +1643,8 @@ def _scatter_axis(data: CoverageData, column: int, indices: np.ndarray, count: i
         edges = np.linspace(0, 1, count + 1)
         options = dict(type="linear", range=[0, 1])
     else:
-        cuts = np.array([(cell * axis.size + count - 1) // count for cell in range(count + 1)])
         if axis.kind in ("categorical", "ordinal", "constant"):
+            cuts = np.array([(cell * axis.size + count - 1) // count for cell in range(count + 1)])
             values = [str(data.values[k][axis.name]) for k in indices]
             edges = cuts - 0.5
             options = dict(
@@ -1599,7 +1655,10 @@ def _scatter_axis(data: CoverageData, column: int, indices: np.ndarray, count: i
             )
         else:
             values = [data.values[k][axis.name] for k in indices]
-            edges = axis.hp.lower + cuts * axis.step - axis.step / 2
+            # Shift equal-width edges by half the smallest nonzero gap to a lattice rank.
+            # This keeps ranks on a bin boundary inside the bin assigned by _pair_grid.
+            offset = np.gcd(axis.size, count) / (2 * count)
+            edges = axis.hp.lower + (np.linspace(0, axis.size, count + 1) - offset) * axis.step
             ticks = np.unique(np.linspace(0, axis.size - 1, min(axis.size, 6), dtype=int))
             options = dict(
                 type="linear",
@@ -1848,6 +1907,7 @@ def _scatter(
             "Parameter pair",
             "Select two parameters to inspect their sampled projection.",
             _pair_graph(_pair_figure(_empty_figure("Select two parameters."))),
+            class_name="coverage-pair-scatter-panel",
         )
     i, j = names.index(x), names.index(y)
     columns = [i, j]
@@ -2012,6 +2072,7 @@ def _scatter(
             [_pair_graph(figure), _cell_legend(cell_coloring, highlight_empty, performance_trace)],
             className="coverage-pair-scatter",
         ),
+        class_name="coverage-pair-scatter-panel",
     )
 
 

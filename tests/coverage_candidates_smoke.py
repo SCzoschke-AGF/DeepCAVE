@@ -13,7 +13,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 
 from dash import Dash, dcc, html
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from deepcave import ROOT_DIR
@@ -112,23 +112,21 @@ def main():
             "seed": 42,
         },
     )
-    plugin = SearchSpaceCoverage()
-    layout = SearchSpaceCoverage.__call__.__wrapped__(plugin)
-    workspace = next(
-        c for c in walk(layout) if getattr(c, "className", None) == "coverage-global-layout"
-    )
-    mounted = {getattr(c, "id", None): c for c in walk(workspace) if hasattr(c, "id")}
-    mounted[_id("combinatorial-result")].children = combinatorial_view(
-        baseline["observed"], baseline, baseline["forecast"]
-    )
-    mounted[_id("planning-result")].children = plan_view(covering_plan)
-    mounted[_id("combinatorial_baseline-status")].children = ""
     app = Dash(
         __name__,
         assets_folder=str(ROOT_DIR / "assets"),
         suppress_callback_exceptions=True,
         title="Lighthouse · Coverage candidates",
     )
+    plugin = SearchSpaceCoverage()
+    layout = SearchSpaceCoverage.__call__.__wrapped__(plugin)
+    workspace = next(
+        c for c in walk(layout) if getattr(c, "className", None) == "coverage-global-layout"
+    )
+    mounted = {getattr(c, "id", None): c for c in walk(workspace) if hasattr(c, "id")}
+    mounted[_id("combinatorial-result")].children = combinatorial_view(baseline["observed"])
+    mounted[_id("planning-result")].children = plan_view(covering_plan)
+    mounted[_id("combinatorial_baseline-status")].children = ""
     app.layout = html.Main(
         [
             html.Div(
@@ -201,21 +199,35 @@ def main():
             assert page.locator(plot).evaluate("p => p.layout.shapes[0].x0") == 0
             page.screenshot(path=str(args.output / "dashboard.png"), full_page=True)
 
-            page.get_by_text("Best candidates: KDE + exploration", exact=True).click()
-            page.get_by_text("Recommended", exact=True).wait_for()
+            tabs = {
+                value: page.locator(f"#{_id(f'performance-tab-{value}')}")
+                for value in ("overall", "holes", "full_space", "incumbent_distance")
+            }
+            nav = page.locator(".coverage-candidate-tabs")
+            panel = page.locator(".coverage-performance-body")
+            assert nav.bounding_box()["width"] < panel.bounding_box()["width"]
+            tips = (
+                "Highest-scoring candidates across all identified coverage gaps.",
+                "Highest-scoring candidate from each coverage gap.",
+                "Highest-scoring candidates across the entire search space.",
+                "Highest-scoring candidates selected evenly across five distance strata relative to the incumbent.",
+            )
+            for tab, tip in zip(tabs.values(), tips):
+                tab.hover()
+                expect(page.get_by_text(tip, exact=True)).to_be_visible()
+            expect(tabs["overall"]).to_have_css("border-bottom-color", "rgb(130, 72, 218)")
+            tabs["incumbent_distance"].click()
             table = page.locator(f"#{_id('performance-ranking')}")
-            if result["hybrid"]["available"]:
-                table.get_by_text("Global KDE", exact=True).first.wait_for()
-                assert len(result["recommendations"]) == 20
-                table.locator("button.next-page").click()
-                table.get_by_text("Exploration", exact=True).first.wait_for()
-                page.screenshot(path=str(args.output / "recommended.png"), full_page=True)
-            else:
-                assert (
-                    "Hybrid selection unavailable"
-                    in page.locator(f"#{_id('performance-pool-summary')}").inner_text()
-                )
-            page.get_by_text("All candidates", exact=True).click()
+            expect(table.get_by_text("Distance stratum", exact=True)).to_be_visible()
+            expect(table.get_by_text("Incumbent distance (RMS)", exact=True)).to_be_visible()
+            expect(tabs["incumbent_distance"]).to_have_css(
+                "border-bottom-color", "rgb(130, 72, 218)"
+            )
+            summary = page.locator(f"#{_id('performance-pool-summary')}")
+            expect(summary).to_contain_text(f"Selected {len(result['distance_candidates'])} of 20")
+            page.screenshot(path=str(args.output / "incumbent-distance.png"), full_page=True)
+            tabs["full_space"].click()
+            expect(table.get_by_text("Distance stratum", exact=True)).to_have_count(0)
             page.get_by_text("Full-space search", exact=True).wait_for()
             table = page.locator(f"#{_id('performance-ranking')}")
             assert "Coverage hole" not in table.inner_text()
@@ -236,13 +248,26 @@ def main():
             )[0]
             assert config == best_global["configuration"]
             table.locator("tr").nth(1).locator('input[type="checkbox"]').check()
-            page.locator(
-                f"#{_id('performance-export')} a[download='full-space-candidates.toml']"
-            ).wait_for()
+            export = page.locator(
+                f"#{_id('performance-export')} a[download='coverage-candidates.toml']"
+            )
+            expect(export).to_have_attribute("title", "Export 1 selected configurations as TOML")
+            pager = page.locator(f"#{_id('performance-pagination')}")
+            pager.locator(".page-item").filter(has_text="Next").click()
+            expect(table.locator('td[data-dash-column="rank"]').first).to_have_text("9")
+            page_checkbox = table.locator("tr").nth(1).locator('input[type="checkbox"]')
+            expect(page_checkbox).not_to_be_checked()
+            page_checkbox.check()
+            expect(export).to_have_attribute("title", "Export 2 selected configurations as TOML")
+            page_checkbox.uncheck()
+            expect(export).to_have_attribute("title", "Export 1 selected configurations as TOML")
+            pager.locator(".page-item").filter(has_text="Previous").click()
+            expect(table.locator('td[data-dash-column="rank"]').first).to_have_text("1")
+            expect(page_checkbox).to_be_checked()
             page.screenshot(path=str(args.output / "full-space.png"), full_page=True)
             page.get_by_text("Show full config", exact=True).click()
 
-            page.get_by_text("Best overall candidates", exact=True).click()
+            tabs["overall"].click()
             page.get_by_text("Coverage contribution", exact=True).wait_for()
             table = page.locator(f"#{_id('performance-ranking')}")
             row = table.locator("tr").nth(1)
@@ -267,7 +292,7 @@ def main():
                 "&& b.right <= bounds.right + 1; }); }"
             )
             row.locator('input[type="checkbox"]').check()
-            page.locator(f"#{_id('performance-export')} a[download]").wait_for()
+            expect(export).to_have_attribute("title", "Export 2 selected configurations as TOML")
             table.locator('td[data-dash-row="1"][data-dash-column="relative_score"]').click()
             ranked = sorted(result["candidates"], key=lambda c: (-c["kde_score"], c["id"]))
             chosen = ranked[1]
@@ -281,8 +306,12 @@ def main():
             assert config == chosen["configuration"]
             page.screenshot(path=str(args.output / "selected-candidate.png"), full_page=True)
             page.get_by_text("Show full config", exact=True).click()
-            page.get_by_text("Best candidate per hole", exact=True).click()
+            tabs["holes"].click()
             assert "KDE vs. reference" in table.inner_text()
+            expect(export).to_have_attribute("title", "Export 2 selected configurations as TOML")
+            tabs["full_space"].click()
+            expect(table.get_by_text("Coverage gap", exact=True)).to_have_count(0)
+            expect(table.locator("tr").nth(1).locator('input[type="checkbox"]')).to_be_checked()
             assert queue.calls == 0  # Tabs and row selection never start scoring.
             page.locator(f"#{_id('performance-run')}").click()
             assert queue.submitted.wait(timeout=15)
@@ -291,8 +320,13 @@ def main():
             )
             assert queue.calls == 1
             assert not errors, errors
-            page.get_by_text("Best overall candidates", exact=True).click()
-            page.set_viewport_size({"width": 600, "height": 1000})
+            tabs["overall"].click()
+            page.set_viewport_size({"width": 360, "height": 1000})
+            rects = nav.locator(".coverage-candidate-tab").evaluate_all(
+                "tabs => tabs.map(tab => tab.getBoundingClientRect().toJSON())"
+            )
+            tops = [tab["y"] for tab in rects]
+            assert max(tops) - min(tops) < 1, rects
             page.screenshot(path=str(args.output / "mobile.png"), full_page=True)
             browser.close()
     finally:
@@ -317,7 +351,7 @@ def main():
         )
     )
     print(
-        "PASS: real-study histogram, tabs, detail selection, full config and Refresh; "
+        "PASS: real-study histogram, tabs, cross-tab export, full config and Compute. "
         f"{args.output}"
     )
 

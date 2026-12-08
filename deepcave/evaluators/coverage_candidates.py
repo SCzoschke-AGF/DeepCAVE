@@ -1,4 +1,4 @@
-"""CHR candidates and hybrid full-space recommendations scored by one good/bad KDE.
+"""CHR and full-space candidates scored by one good/bad KDE.
 
 CHR describes sampled empty balls, not covering-array tuples. A candidate is
 eligible for its nearest hole center only if it is inside that empty ball AND
@@ -40,7 +40,7 @@ from deepcave.evaluators.candidate_selection import (
 from deepcave.evaluators.candidate_selection import configuration_key as _key
 from deepcave.evaluators.candidate_selection import (
     rank_candidates,
-    select_hybrid_candidates,
+    select_distance_candidates,
 )
 from deepcave.evaluators.coverage import (
     CoverageAxis,
@@ -520,7 +520,7 @@ def _cached_json(path: Path, compute: Callable[[], Any]) -> Any:
 def score_coverage_candidates(
     run: Any, objective_id: int, directory: str, inputs: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """Cache historical KDE scoring separately from the hybrid recommendation budget."""
+    """Cache historical KDE scoring separately from the distance selection budget."""
     options = candidate_options(inputs)
     numeric_space(run)
     source_key = scoring_source_key(run, objective_id)
@@ -541,11 +541,11 @@ def score_coverage_candidates(
     result_path = Path(directory) / "results" / f"{cache_key}.json"
     return _cached_json(
         result_path,
-        lambda: _recommendations(run, objective_id, directory, options, source_key, cache_key),
+        lambda: _candidate_results(run, objective_id, directory, options, source_key, cache_key),
     )
 
 
-def _recommendations(
+def _candidate_results(
     run: Any, objective_id: int, directory: str, options: Dict, source_key: str, cache_key: str
 ) -> Dict:
     pool_options = {k: v for k, v in options.items() if k != "number_of_candidates"}
@@ -566,32 +566,13 @@ def _recommendations(
         Path(directory) / "scored" / f"{pool_key}.json",
         lambda: _scored_pools(run, objective_id, directory, options, source_key),
     )
-    recommendations, error = [], None
-    if not base["supply"]["ready"]:
-        error = "Hybrid selection unavailable. " + "; ".join(
-            f"Bin {b['bin']}: {b['count']}/{MIN_BIN_CANDIDATES} — {b['reason']}"
-            for b in base["supply"]["bins"]
-            if b["reason"]
-        )
-    else:
-        try:
-            recommendations = select_hybrid_candidates(
-                base["full_space_candidates"], options["number_of_candidates"]
-            )
-        except ValueError as exception:
-            error = f"Hybrid selection unavailable. {exception}"
     return {
         **base,
         "cache_key": cache_key,
         "options": options,
-        "recommendations": recommendations,
-        "hybrid": {
-            "available": error is None,
-            "error": error,
-            "version": SELECTION_VERSION,
-            "global_count": sum(c["selection"] == "Global KDE" for c in recommendations),
-            "exploration_count": sum(c["selection"] == "Exploration" for c in recommendations),
-        },
+        "distance_candidates": select_distance_candidates(
+            base["full_space_candidates"], options["number_of_candidates"]
+        ),
     }
 
 

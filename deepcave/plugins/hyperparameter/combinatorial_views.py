@@ -7,10 +7,7 @@ from math import prod
 from dash import dcc, html
 
 from deepcave.plugins.hyperparameter.combinatorial_groups import diagnostic_cell, group_diagnostics
-from deepcave.plugins.hyperparameter.coverage_forecast_views import (
-    forecast_cell,
-    forecast_details,
-)
+from deepcave.plugins.hyperparameter.coverage_forecast_views import forecast_details
 from deepcave.plugins.hyperparameter.coverage_views import _id, _table
 
 
@@ -142,16 +139,10 @@ def _estimated_trials_cell(row: Dict) -> Any:
     )
 
 
-def combinatorial_view(
-    result: Optional[Dict],
-    baseline: Optional[Dict] = None,
-    forecast: Optional[Dict] = None,
-) -> Any:
+def combinatorial_view(result: Optional[Dict]) -> Any:
     """Compare achieved strength and remaining coverage at each resolution."""
     if not result:
-        return html.P(
-            "Run combinatorial coverage to measure the coverage profile of sampled trials."
-        )
+        return []
     options = []
     for row in result["rows"]:
         strength = row["observed_strength"]
@@ -183,17 +174,6 @@ def combinatorial_view(
                             className="coverage-strength-achieved",
                         ),
                         configuration_cells[2],
-                        forecast_cell(
-                            next(
-                                (
-                                    item
-                                    for item in (forecast or {}).get("rows", [])
-                                    if item["resolution"] == row["resolution"]
-                                ),
-                                None,
-                            ),
-                            include_full=False,
-                        ),
                         _estimated_trials_cell(row),
                         *configuration_cells[:2],
                     ],
@@ -210,10 +190,6 @@ def combinatorial_view(
                             html.Span("Parameter resolution"),
                             html.Span("Achieved strength"),
                             html.Span("Coverage at next strength"),
-                            html.Span(
-                                "Random trials to next strength "
-                                f"({(forecast or {}).get('probability_threshold', 0.8):.0%})"
-                            ),
                             html.Span("Minimum trials to next strength"),
                             html.Span("Observed configurations"),
                             html.Span("Possible configurations"),

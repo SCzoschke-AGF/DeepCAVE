@@ -600,20 +600,22 @@ def group_filter_rows(
 def group_lineage_rows(
     rows: List[Dict], lineages: Dict, expanded: List[str], sort_by: List[Dict]
 ) -> List[Dict]:
-    """Show available endpoints and put each expanded endpoint's ancestors beneath it."""
+    """Show available endpoints and list their expanded ancestors in descending lineage depth."""
     by_study = defaultdict(list)
     for row in rows:
         if study := row.get("lineage_study"):
             by_study[study_key(study)].append(row)
 
     endpoints = {}
+    endpoint_colors = {}
     grouped_ids = set()
-    for lineage in lineages.values():
+    for lineage_index, lineage in enumerate(lineages.values()):
         nodes, edges = lineage["nodes"], lineage["edges"]
         parents = defaultdict(list)
         for edge in edges.values():
             parents[edge["child"]].append(edge["parent"])
-        ordered = [key for level in topological_rows(nodes, edges) for key in level]
+        levels = topological_rows(nodes, edges)
+        ordered = [key for level in levels for key in level]
         ancestors = {}
         available = {}
         hidden = set()
@@ -628,15 +630,18 @@ def group_lineage_rows(
             if available[key]:
                 hidden.update(ancestors[key])
                 grouped_ids.update(row["id"] for row in available[key])
+        predecessor_order = [key for level in reversed(levels) for key in level]
         for key in ordered:
             if not available[key] or key in hidden:
                 continue
             predecessors = {
-                row["id"]: row for parent in ordered if parent in ancestors[key]
+                row["id"]: row for parent in predecessor_order if parent in ancestors[key]
                 for row in available[parent]
             }
             for row in available[key]:
-                endpoints.setdefault(row["id"], {}).update(predecessors)
+                run_id = row["id"]
+                endpoints.setdefault(run_id, {}).update(predecessors)
+                endpoint_colors.setdefault(run_id, lineage_index % 5)
 
     top_level = [row for row in rows if row["id"] not in grouped_ids or row["id"] in endpoints]
     for sort in reversed(sort_by):
@@ -653,14 +658,17 @@ def group_lineage_rows(
     for row in top_level:
         run_id = row["id"]
         predecessors = endpoints.get(run_id)
+        color = endpoint_colors.get(run_id)
         if not predecessors:
-            displayed.append({**row, "lineage_expander": ""})
+            marker = "" if color is None else f'<span data-lineage-color="{color}"></span>'
+            displayed.append({**row, "lineage_expander": marker})
             continue
         is_expanded = run_id in expanded
         action = "Collapse" if is_expanded else "Expand"
         label = escape(f"{action} predecessors of {row['run']}")
         button = (
             f'<button type="button" class="all-runs-lineage-expander" '
+            f'data-lineage-color="{color}" '
             f'data-lineage-run="{escape(run_id)}" aria-expanded="{str(is_expanded).lower()}" '
             f'aria-label="{label}"></button>'
         )
@@ -671,7 +679,10 @@ def group_lineage_rows(
                     **predecessor,
                     "id": json.dumps([run_id, predecessor_id]),
                     "run_id": predecessor_id,
-                    "lineage_expander": '<span class="all-runs-lineage-predecessor"></span>',
+                    "lineage_expander": (
+                        '<span class="all-runs-lineage-predecessor" '
+                        f'data-lineage-color="{color}"></span>'
+                    ),
                 }
                 for predecessor_id, predecessor in predecessors.items()
             )
@@ -852,21 +863,22 @@ class AllRunsOverview(Plugin):
         def configure_lineage_grouping(by_lineage: bool) -> tuple:
             return ("custom", "none", True) if by_lineage else ("native", "native", False)
 
-        @app.callback(
+        app.clientside_callback(
+            """function(toggle, byLineage, expanded) {
+                if (!byLineage) return [];
+                const trigger = dash_clientside.callback_context.triggered_id;
+                if (trigger !== "all-runs-lineage-toggle" || !toggle) {
+                    return dash_clientside.no_update;
+                }
+                const remaining = (expanded || []).filter(id => id !== toggle.id);
+                return toggle.expanded ? [...remaining, toggle.id] : remaining;
+            }""",
             Output("all-runs-lineage-expanded", "data"),
             Input("all-runs-lineage-toggle", "data"),
             Input("all-runs-group-lineage", "value"),
             State("all-runs-lineage-expanded", "data"),
             prevent_initial_call=True,
         )
-        def expand_lineage(toggle: Optional[Dict], by_lineage: bool, expanded: List[str]) -> List:
-            if not by_lineage:
-                return []
-            if ctx.triggered_id != "all-runs-lineage-toggle" or not toggle:
-                raise PreventUpdate
-            run_id = toggle["id"]
-            remaining = [key for key in expanded if key != run_id]
-            return [*remaining, run_id] if toggle["expanded"] else remaining
 
         @app.callback(
             Output("all-runs-view-count", "children"),
@@ -1201,9 +1213,9 @@ class AllRunsOverview(Plugin):
             html.Div(
                 dbc.Tabs(
                     [
-                        dbc.Tab(label="All Studies", tab_id="all-studies"),
-                        dbc.Tab(label="Configurations", tab_id="selected-studies"),
+                        dbc.Tab(label="Select Runs", tab_id="all-studies"),
                         dbc.Tab(label="Study Lineage", tab_id="study-lineage"),
+                        dbc.Tab(label="Configurations", tab_id="selected-studies"),
                     ],
                     id="all-runs-tabs",
                     active_tab="all-studies",
@@ -1280,12 +1292,6 @@ class AllRunsOverview(Plugin):
                                     ),
                                     html.Div(
                                         [
-                                            dbc.Switch(
-                                                id="all-runs-group-lineage",
-                                                label="Group by Lineage",
-                                                value=False,
-                                                className="mb-2",
-                                            ),
                                             dbc.Row(
                                                 [
                                                     dbc.Col(
@@ -1366,6 +1372,12 @@ class AllRunsOverview(Plugin):
                                 ],
                                 id="all-runs-group-menu",
                                 className="all-runs-column-menu",
+                            ),
+                            dbc.Switch(
+                                id="all-runs-group-lineage",
+                                label="Group by Lineage",
+                                value=False,
+                                className="mb-0 text-nowrap",
                             ),
                             dcc.Store(id="all-runs-columns"),
                             dcc.Store(id="all-runs-column-remove"),

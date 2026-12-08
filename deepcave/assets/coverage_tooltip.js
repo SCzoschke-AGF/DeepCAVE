@@ -1,7 +1,9 @@
 document.addEventListener("mouseover", (event) => {
     const annotation = event.target.closest(".annotation-text-g");
     const overview = annotation?.closest(".coverage-overview-plot");
-    if (!overview || !annotation.querySelector('[data-unformatted^="<b>Coverage curve</b>"]')) {
+    if (!overview || !annotation.querySelector(
+        '[data-unformatted^="<b>Coverage curve</b>"], [data-unformatted^="<b>DD</b>"]'
+    )) {
         return;
     }
 

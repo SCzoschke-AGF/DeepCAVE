@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Tuple
 import hashlib
 import json
 from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from threading import RLock
 from time import time
@@ -13,7 +14,7 @@ from uuid import uuid4
 import dash_bootstrap_components as dbc
 import numpy as np
 import pandas as pd
-from dash import ctx, dcc, html, no_update
+from dash import ctx, dcc, get_asset_url, html, no_update
 from dash.dependencies import MATCH, Input, Output, State
 from dash.exceptions import PreventUpdate
 
@@ -22,6 +23,7 @@ from deepcave.evaluators.combinatorial import BASELINE_VERSION
 from deepcave.evaluators.coverage import (
     DEFAULT_REFERENCES,
     MIXED_MMD_VERSION,
+    PAIR_DD_VERSION,
     PAIR_GEOMETRY_VERSION,
     VERSION,
     CoverageData,
@@ -59,11 +61,12 @@ from deepcave.plugins.hyperparameter.coverage_planning_views import (
     planning_panel,
 )
 from deepcave.plugins.hyperparameter.coverage_views import (
+    DD_TOOLTIP,
     DISCREPANCY_METRICS,
     GROWTH_METRICS,
     PAIR_METRICS,
+    PAIR_METRIC_REFERENCES,
     PAIR_PLOT_HEIGHT,
-    _card,
     _compatible_growth,
     _empty_figure,
     _growth_figure,
@@ -87,6 +90,8 @@ from deepcave.runs.status import Status
 from deepcave.utils.global_objective import objective_display_name
 
 PREFIX = "search_space_coverage"
+PAIR_MATRIX_TITLE = "Pairwise Parameter Matrix"
+
 ANALYSES = {
     "forecast": ("Trial forecast", "Forecast additional random trials to complete coverage."),
     "planning": ("Improve Coverage", "Plan additional configurations to close coverage gaps."),
@@ -147,7 +152,7 @@ def _prepared(run: Any) -> tuple:
 def analysis_options(analysis: str, designs: Any, references: Any, seed: Any) -> Dict[str, int]:
     """Validate only the controls consumed by the selected analysis."""
     options = {}
-    if analysis == "combinatorial":
+    if analysis in ("combinatorial", "pairwise"):
         return options
     for name, value, lower, upper in (
         ("reference_samples", references, 32, 20000),
@@ -213,6 +218,21 @@ class CoverageJobs:
         """Read one persisted module, or return an empty initial state."""
         path = self._path(run_id, analysis)
         return json.loads(path.read_text()) if path.exists() else {}
+
+    def read_candidate_result(self, run_id: str) -> Any:
+        """Reuse the latest read-only candidate snapshot across view callbacks."""
+        path = self._path(run_id, "candidate_scoring")
+        try:
+            stat = path.stat()
+            revision = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+            return self._candidate_snapshot(path, revision)
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _candidate_snapshot(path: Path, revision: tuple) -> Any:
+        return json.loads(path.read_text()).get("result")
 
     def _write(self, run_id: str, analysis: str, entry: Dict) -> None:
         path = self._path(run_id, analysis)
@@ -445,11 +465,11 @@ def _analysis_panel(analysis: str, summary: bool = False) -> Any:
             html.Div(
                 [
                     dbc.Button(
-                        "Refresh" if analysis == "combinatorial_baseline" else "Run analysis",
+                        "Compute" if analysis == "combinatorial_baseline" else "Run analysis",
                         id=_id(f"{analysis}-run"),
                         n_clicks=0,
                         title=(
-                            "Refresh coverage, random baseline and trial forecasts"
+                            "Compute coverage, random baseline and trial forecasts"
                             if analysis == "combinatorial_baseline"
                             else f"Run or recompute {title}"
                         ),
@@ -530,27 +550,44 @@ def _pair_result(entry: Any, context: Any) -> Any:
     """Require the current metric definitions before displaying pairwise results."""
     current = _current(entry, context)
     result = current.get("result") if current.get("version") == VERSION else None
-    if result and result.get("geometry_version") != PAIR_GEOMETRY_VERSION:
-        # Older occupancy and MMD results are still valid. Recompute the matrix
-        # radius before displaying it under the new geometric definition.
-        return {
-            **result,
-            "pairs": [
-                {
-                    key: value
-                    for key, value in pair.items()
-                    if key
-                    not in (
-                        "max_radius",
-                        "radius_detail",
-                        "radius_unsupported",
-                        "coverage_at_reference_radius",
-                        "empty_cell_rate",
-                    )
-                }
-                for pair in result["pairs"]
-            ],
-        }
+    if result:
+        excluded = set()
+        if result.get("geometry_version") != PAIR_GEOMETRY_VERSION:
+            excluded.update(
+                (
+                    "max_radius",
+                    "reference_max_radius",
+                    "radius_detail",
+                    "radius_unsupported",
+                    "coverage_at_reference_radius",
+                    "empty_cell_rate",
+                )
+            )
+        missing_dd = result.get("dd_version") != PAIR_DD_VERSION
+        if missing_dd:
+            excluded.update(
+                (
+                    "mmd",
+                    "mmd_trials",
+                    "mmd_reference_samples",
+                    "reference_samples",
+                    "distance_reason",
+                    "observed_dd",
+                    "reference_dd",
+                )
+            )
+        if excluded:
+            return {
+                **result,
+                "pairs": [
+                    {
+                        key: value
+                        for key, value in pair.items()
+                        if key not in excluded and not (missing_dd and key.startswith("dd_"))
+                    }
+                    for pair in result["pairs"]
+                ],
+            }
     return result
 
 
@@ -674,26 +711,24 @@ class SearchSpaceCoverage(Plugin):
     @interactive
     def __call__(self, render_button: bool = False) -> List[Any]:
         """Build three question-focused tabs."""
-        pairwise = _card(
-            "Pairwise Coverage",
+        elite_controls = html.Div(
             [
-                _analysis_panel("pairwise"),
-                html.Div(
-                    [
-                        dbc.Label("Elite trials", html_for=_id("elite-proportion")),
-                        dcc.Dropdown(
-                            id=_id("elite-proportion"),
-                            options=[
-                                {"label": f"{percent}%", "value": percent / 100}
-                                for percent in (20, 10, 5, 2, 1)
-                            ],
-                            value=0.1,
-                            clearable=False,
-                            searchable=False,
-                        ),
+                dbc.Label("Elite trials", html_for=_id("elite-proportion")),
+                dcc.Dropdown(
+                    id=_id("elite-proportion"),
+                    options=[
+                        {"label": f"{percent}%", "value": percent / 100}
+                        for percent in (20, 10, 5, 2, 1)
                     ],
-                    className="coverage-pair-elite-controls",
+                    value=0.1,
+                    clearable=False,
+                    searchable=False,
                 ),
+            ],
+            className="coverage-pair-elite-controls",
+        )
+        pairwise = html.Section(
+            [
                 html.Div(
                     [
                         html.Div(
@@ -702,8 +737,40 @@ class SearchSpaceCoverage(Plugin):
                                     [
                                         html.Div(
                                             [
-                                                dbc.Label(
-                                                    "Matrix metric", html_for=_id("pair-metric")
+                                                html.Div(
+                                                    [
+                                                        dbc.Label(
+                                                            "Matrix metric",
+                                                            html_for=_id("pair-metric"),
+                                                            className="mb-0",
+                                                        ),
+                                                        html.Button(
+                                                            html.I(
+                                                                className="fas fa-info-circle",
+                                                                **{"aria-hidden": "true"},
+                                                            ),
+                                                            id=_id("pair-metric-info"),
+                                                            type="button",
+                                                            className="btn btn-link p-0 text-reset",
+                                                            **{"aria-label": "About matrix metrics"},
+                                                        ),
+                                                    ],
+                                                    className="d-flex align-items-center gap-2 mb-2",
+                                                ),
+                                                dbc.Popover(
+                                                    html.Img(
+                                                        src=get_asset_url("covering_radius.png"),
+                                                        alt=(
+                                                            "Coverage curves for two parameter pairs. "
+                                                            "The covering radius is where each curve "
+                                                            "first reaches 100% coverage."
+                                                        ),
+                                                        className="d-block w-100",
+                                                    ),
+                                                    target=_id("pair-metric-info"),
+                                                    trigger="hover focus",
+                                                    placement="bottom",
+                                                    class_name="coverage-pair-metric-popover p-1",
                                                 ),
                                                 dbc.RadioItems(
                                                     id=_id("pair-metric"),
@@ -713,7 +780,18 @@ class SearchSpaceCoverage(Plugin):
                                                         "coverage-pair-metric-buttons"
                                                     ),
                                                     options=[
-                                                        {"label": label, "value": key}
+                                                        {
+                                                            "label": (
+                                                                "Distribution Discrepency"
+                                                                if key == "observed_dd"
+                                                                else label
+                                                            ) + (
+                                                                "\n(emp\u00a0-\u00a0ref)"
+                                                                if key in PAIR_METRIC_REFERENCES
+                                                                else ""
+                                                            ),
+                                                            "value": key,
+                                                        }
                                                         for key, label in PAIR_METRICS.items()
                                                     ],
                                                 ),
@@ -723,7 +801,7 @@ class SearchSpaceCoverage(Plugin):
                                     className="coverage-pair-controls",
                                 ),
                                 _pair_panel(
-                                    "Pairwise Parameter Matrix",
+                                    PAIR_MATRIX_TITLE,
                                     _pair_legend(),
                                     dcc.Graph(
                                         id=_id("pair-matrix"),
@@ -733,6 +811,7 @@ class SearchSpaceCoverage(Plugin):
                                         className="coverage-pair-plot-row",
                                         config={"displaylogo": False},
                                     ),
+                                    title_id=_id("pair-matrix-title"),
                                 ),
                             ],
                             className="coverage-pair-column",
@@ -751,8 +830,10 @@ class SearchSpaceCoverage(Plugin):
                                     ],
                                     className="coverage-pair-selectors",
                                 ),
-                                html.Div(
+                                html.Section(
                                     [
+                                        html.Div(id=_id("pair-title")),
+                                        html.Div(id=_id("pair-summary")),
                                         html.Div(id=_id("scatter")),
                                         html.Div(
                                             [
@@ -804,7 +885,7 @@ class SearchSpaceCoverage(Plugin):
                                             className="coverage-pair-scatter-footer",
                                         ),
                                     ],
-                                    className="coverage-pair-slot",
+                                    className="coverage-pair-panel coverage-pair-slot",
                                 ),
                             ],
                             className="coverage-pair-column",
@@ -812,7 +893,6 @@ class SearchSpaceCoverage(Plugin):
                     ],
                     className="coverage-pair-diagnostic",
                 ),
-                html.Div(id=_id("pair-summary"), className="coverage-pair-summary-slot"),
                 html.Dl(
                     [
                         html.Div([html.Dt(PAIR_METRICS[key]), html.Dd(description)])
@@ -823,18 +903,17 @@ class SearchSpaceCoverage(Plugin):
                                 "at the covering radius of the same-size reference arrangement.",
                             ),
                             (
-                                "mmd",
-                                "Difference between the observed joint distribution and a "
-                                "synthetic reference distribution randomly sampled from the "
-                                "configured search space (Similar to Mutual Information, but "
-                                "here the reference distribution is sampled from the defined "
-                                "search space instead of from the observed marginals of the "
-                                "two features).",
+                                "observed_dd",
+                                "The matrix shows Observed DD minus Reference DD in percentage "
+                                "points. Negative values indicate lower discrepancy than the "
+                                "reference. " + DD_TOOLTIP,
                             ),
                             (
                                 "max_radius",
-                                "Smallest normalized radius around the observed trials that covers "
-                                "the legal parameter-pair projection.",
+                                "The matrix shows the empirical covering radius minus the "
+                                "covering radius of the same-size reference arrangement in "
+                                "percentage points. Negative values indicate a smaller radius "
+                                "than the reference.",
                             ),
                         )
                     ],
@@ -842,8 +921,8 @@ class SearchSpaceCoverage(Plugin):
                     **{"aria-label": "Metric glossary"},
                 ),
             ],
+            className="coverage-card coverage-pairwise",
         )
-        pairwise.className = "coverage-card coverage-pairwise"
         global_view = [
             html.Section(
                 [
@@ -897,7 +976,7 @@ class SearchSpaceCoverage(Plugin):
                                 html.Span(
                                     [
                                         "Planfully select trials with a very high objective performance "
-                                        "potential. Either within under-covered regions (coverage holes) "
+                                        "potential. Either within under-covered regions (coverage gaps) "
                                         "or within the whole search space. For the whole search space, "
                                         "promising configurations are chosen to maximize likelihood of "
                                         "high performance ",
@@ -927,7 +1006,7 @@ class SearchSpaceCoverage(Plugin):
                 ),
                 dbc.Label("Reference designs (random baselines)"),
                 dbc.Input(id=_id("designs"), type="number", value=500, min=1, max=2000, step=1),
-                dbc.Label("Reference samples (pairwise, radius and growth)", className="mt-3"),
+                dbc.Label("Reference samples (radius and growth)", className="mt-3"),
                 dbc.Input(
                     id=_id("references"),
                     type="number",
@@ -997,21 +1076,35 @@ class SearchSpaceCoverage(Plugin):
                         for kind in ("data", "view")
                     ],
                     settings,
-                    dbc.Tabs(
+                    html.Div(
                         [
-                            dbc.Tab(
-                                html.Section(
-                                    html.Div(id=_id("univariate-overview")),
-                                    className="coverage-card coverage-overview",
-                                ),
-                                label="Univariate",
-                                tab_id="univariate",
+                            dbc.Tabs(
+                                [
+                                    dbc.Tab(
+                                        html.Section(
+                                            html.Div(id=_id("univariate-overview")),
+                                            className="coverage-card coverage-overview",
+                                        ),
+                                        label="Univariate",
+                                        tab_id="univariate",
+                                    ),
+                                    dbc.Tab(
+                                        pairwise,
+                                        label="Pairwise",
+                                        tab_id="pairwise",
+                                        active_tab_class_name="coverage-pair-tab-active",
+                                    ),
+                                    dbc.Tab(global_view, label="Global", tab_id="global"),
+                                ],
+                                id=_id("tabs"),
+                                active_tab="univariate",
                             ),
-                            dbc.Tab(pairwise, label="Pairwise", tab_id="pairwise"),
-                            dbc.Tab(global_view, label="Global", tab_id="global"),
+                            html.Div(
+                                [_analysis_panel("pairwise"), elite_controls],
+                                className="coverage-pair-tab-controls",
+                            ),
                         ],
-                        id=_id("tabs"),
-                        active_tab="univariate",
+                        className="coverage-tabs",
                     ),
                 ],
                 className="coverage-suite",
@@ -1082,16 +1175,9 @@ class SearchSpaceCoverage(Plugin):
             Input(_id("combinatorial_baseline-data"), "data"),
         )
         def combinatorial_results(context: Any, random: Any) -> Any:
-            result, baseline = coverage_array_snapshot(context, random)
-            forecast = (baseline or {}).get("forecast")
-            if (
-                forecast
-                and result
-                and forecast.get("source_fingerprint") != result.get("source_fingerprint")
-            ):
-                forecast = None
+            result, _ = coverage_array_snapshot(context, random)
             return (
-                combinatorial_view(result, baseline, forecast),
+                combinatorial_view(result),
                 [],
             )
 
@@ -1326,6 +1412,7 @@ class SearchSpaceCoverage(Plugin):
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("scatter"), "children"),
+            Output(_id("pair-title"), "children"),
             Input(_id("context"), "data"),
             Input(_id("x"), "value"),
             Input(_id("y"), "value"),
@@ -1344,7 +1431,7 @@ class SearchSpaceCoverage(Plugin):
             trial_markers: str = "all",
         ) -> Any:
             if not context:
-                return []
+                return [], []
             run = run_handler.get_run(context["run_id"])
             data, _ = _prepared(run)
             proportion = (
@@ -1356,7 +1443,7 @@ class SearchSpaceCoverage(Plugin):
             objective_values, objective_label, objective_optimize = (
                 _objective_values(run) if cell_coloring == "performance" else (None, None, "lower")
             )
-            return _scatter(
+            panel = _scatter(
                 data,
                 x,
                 y,
@@ -1369,6 +1456,9 @@ class SearchSpaceCoverage(Plugin):
                 cell_coloring=cell_coloring,
                 trial_markers=trial_markers,
             )
+            heading, *content = panel.children
+            panel.children = content
+            return panel, heading
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("pair-summary"), "children"),
@@ -1381,7 +1471,13 @@ class SearchSpaceCoverage(Plugin):
             if not context:
                 return []
             data, _ = _prepared(run_handler.get_run(context["run_id"]))
-            return _pair_summary(data, x, y, _pair_result(entry, context))
+            current = _current(entry, context)
+            result = (
+                _pair_result(current, context)
+                if current.get("fingerprint") == data.fingerprint
+                else None
+            )
+            return _pair_summary(data, x, y, result)
 
         for analysis in UI_ANALYSES:
             self._register_analysis_callback(app, jobs, run_handler, analysis)
@@ -1397,6 +1493,7 @@ class SearchSpaceCoverage(Plugin):
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("pair-matrix"), "figure"),
+            Output(_id("pair-matrix-title"), "children"),
             Input(_id("context"), "data"),
             Input(_id("pairwise-data"), "data"),
             Input(_id("pair-metric"), "value"),
@@ -1408,7 +1505,10 @@ class SearchSpaceCoverage(Plugin):
             result = _pair_result(raw, context)
             names = [a.name for a in data.axes if a.kind != "constant"]
             metric = metric if metric in PAIR_METRICS else "coverage_at_reference_radius"
-            return _pair_matrix(result, metric, names)
+            title = PAIR_MATRIX_TITLE
+            if metric in PAIR_METRIC_REFERENCES:
+                title += " (percentage points)"
+            return _pair_matrix(result, metric, names), title
 
         @app.callback(  # type: ignore[untyped-decorator]
             Output(_id("global-detail"), "data"),
@@ -1712,7 +1812,12 @@ class SearchSpaceCoverage(Plugin):
                 and entry.get("result") is not None
                 and entry["result"].get("geometry_version") != PAIR_GEOMETRY_VERSION
             )
-            if status == "completed" and outdated_pair_radius:
+            outdated_pair_dd = (
+                analysis == "pairwise"
+                and entry.get("result") is not None
+                and entry["result"].get("dd_version") != PAIR_DD_VERSION
+            )
+            if status == "completed" and (outdated_pair_radius or outdated_pair_dd):
                 status = "stale"
             missing_global_details = (
                 analysis in ("discrepancy", "baseline")
@@ -1774,14 +1879,20 @@ class SearchSpaceCoverage(Plugin):
                 "computed_at": entry.get("computed_at"),
             }
             label = _status_label(status, entry, data.count)
-            if outdated_pair_radius and status == "stale":
+            if outdated_pair_dd and status == "stale":
+                label = (
+                    "Recompute to update pairwise metrics"
+                    if outdated_pair_radius
+                    else "Recompute to calculate Distribution Discrepancy"
+                )
+            elif outdated_pair_radius and status == "stale":
                 label = "Recompute to update the covering radii"
             if analysis == "combinatorial_baseline" and status in ("stale", "running"):
                 label = ""
             if missing_global_details and status == "stale":
                 label = "⚠ Recalculate to compare the complete search space"
             if missing_ccm_reference and status == "stale":
-                label = "Refresh to use the updated strength calculation"
+                label = "Select Compute to use the updated strength calculation"
             if analysis == "pairwise" and status in ("not_run", "completed") and not error:
                 label = ""
             if analysis == "combinatorial_baseline" and status == "not_run" and not error:
@@ -1811,7 +1922,7 @@ class SearchSpaceCoverage(Plugin):
             if analysis == "discrepancy" and button in ("↻", "Recompute"):
                 button = "Recalculate"
             if analysis == "combinatorial_baseline":
-                button = "Computing…" if status == "running" else "Refresh"
+                button = "Computing…" if status == "running" else "Compute"
             outputs = [
                 # Updating the age label must not rebuild result views and reset
                 # expanded details, filters or pagination when their data is unchanged.

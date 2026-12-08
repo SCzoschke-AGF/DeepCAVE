@@ -103,7 +103,7 @@ def test_combinatorial_settings_only_validate_consumed_controls():
 @pytest.mark.parametrize(
     "field,label",
     [
-        ("baseline_version", "Refresh to use the updated strength calculation"),
+        ("baseline_version", "Select Compute to use the updated strength calculation"),
         ("trial_estimate_version", ""),
     ],
 )
@@ -134,7 +134,7 @@ def test_saved_baselines_request_refresh_without_starting_jobs(
     output = callback(0, 0, 1, {"run_id": run.id}, 2, 32, 0, None, run.id)
     assert output[0]["status"] == "stale"
     assert output[1] == label
-    assert output[2] == "Refresh"
+    assert output[2] == "Compute"
     assert not queue.calls
 
 
@@ -252,19 +252,18 @@ def test_strength_profile_explains_next_strength_and_ranks_missing_groups(callba
     assert len(selector.options[0]["label"].children[1].children) == 1
     assert "Random reference:" not in label
     columns = selector.options[0]["label"].children
-    assert len(columns) == 7
-    assert columns[4].children == "Not computed"
-    assert columns[5].children == "2"
-    assert columns[6].children == "4,096"
-    assert "maximum strength t = 6" in columns[6].title
+    assert len(columns) == 6
+    assert columns[3].children == "Not computed"
+    assert columns[4].children == "2"
+    assert columns[5].children == "4,096"
+    assert "maximum strength t = 6" in columns[5].title
     assert visible_text(columns[2]).strip() == "98.8%"
-    assert "repetitions count once" in columns[5].title
+    assert "repetitions count once" in columns[4].title
     headers = profile.children[0].children[0]
     assert [column.children for column in headers.children] == [
         "Parameter resolution",
         "Achieved strength",
         "Coverage at next strength",
-        "Random trials to next strength (80%)",
         "Minimum trials to next strength",
         "Observed configurations",
         "Possible configurations",
@@ -345,9 +344,9 @@ def test_profile_counts_unique_full_configurations_at_each_binning_resolution():
     )
     profile = combinatorial_view(compute_combinatorial_coverage(data))
     options = profile.children[0].children[1].options
-    assert [option["label"].children[5].children for option in options] == ["2", "2", "3", "3"]
-    assert [option["label"].children[6].children for option in options] == ["4", "9", "16", "64"]
-    assert all(int(option["label"].children[5].children) <= data.count for option in options)
+    assert [option["label"].children[4].children for option in options] == ["2", "2", "3", "3"]
+    assert [option["label"].children[5].children for option in options] == ["4", "9", "16", "64"]
+    assert all(int(option["label"].children[4].children) <= data.count for option in options)
     assert "Nr. possible configurations (next strength)" not in visible_text(profile)
 
 
@@ -460,7 +459,7 @@ def test_shared_coverage_refresh_updates_measurement_and_baseline_in_one_job(
     event.triggered_id = suite._id("tick")
     completed = refresh(1, 0, 2, context, 2, 32, 0, started[4], run.id)
     assert completed[3] is False
-    assert completed[2] == "Refresh"
+    assert completed[2] == "Compute"
     assert completed[0]["result"]["observed"]["trials"] == 2
     assert completed[0]["result"]["designs"] == 2
     result, explanations = render(context, completed[0])
@@ -480,7 +479,7 @@ def test_strength_profile_distinguishes_complete_uncomputed_and_trial_limits(run
     result = suite.SearchSpaceCoverage.process(run, {"analysis": "combinatorial"})
     result["rows"] = [result["rows"][0]]
     columns = combinatorial_view(result).children[0].children[1].options[0]["label"].children
-    assert [column.children for column in columns[5:7]] == ["2", "4"]
+    assert [column.children for column in columns[4:6]] == ["2", "4"]
     assert "at least" in columns[2].title
     text = visible_text(combinatorial_resolution_detail(result, 2))
     assert "1 of 1 parameter group incomplete" in text
@@ -593,7 +592,7 @@ def test_missing_worker_does_not_hide_existing_results(tmp_path, run):
 
 
 def test_controls_invalidate_only_the_modules_that_use_them():
-    assert suite.analysis_options("pairwise", None, 32, 7) == {"reference_samples": 32, "seed": 7}
+    assert suite.analysis_options("pairwise", None, None, None) == {}
     assert suite.analysis_options("discrepancy", None, 32, 7) == {
         "reference_samples": 32,
         "seed": 7,
@@ -756,7 +755,7 @@ def test_refresh_computes_coverage_and_forecast_in_one_cached_job(
     event.triggered_id = suite._id("tick")
     finished = _coverage_refresh_call(refresh, run, n_clicks=1, previous=started[4])
     assert finished[0]["status"] == "completed" and finished[3] is False
-    assert finished[2] == "Refresh"
+    assert finished[2] == "Compute"
     saved = suite.CoverageJobs(tmp_path, queue).read(run.id, "combinatorial_baseline")
     result = saved["result"]
     assert result == finished[0]["result"]
@@ -1613,7 +1612,8 @@ def test_every_pairwise_metric_includes_continuous_integer_and_categorical_axes(
     entry = {"run_id": run.id, "version": suite.VERSION, "result": compute_pairwise_coverage(data)}
     callback = next(callback for callback in registered if callback.__name__ == "matrix")
     for metric in views.PAIR_METRICS:
-        figure = callback({"run_id": run.id}, entry, metric)
+        figure, title = callback({"run_id": run.id}, entry, metric)
+        assert ("percentage points" in title) == (metric in ("max_radius", "observed_dd"))
         assert set(figure.data[0].x) == {"rate", "depth", "kind"}
         assert all(
             value >= 0
@@ -1621,10 +1621,18 @@ def test_every_pairwise_metric_includes_continuous_integer_and_categorical_axes(
             for j, value in enumerate(row)
             if i != j
         )
+        if metric == "max_radius":
+            heatmap = figure.data[0]
+            for pair in entry["result"]["pairs"]:
+                i = list(heatmap.y).index(pair["y"])
+                j = list(heatmap.x).index(pair["x"])
+                assert heatmap.customdata[i][j] == pytest.approx(
+                    (pair["max_radius"] - pair["reference_max_radius"]) * 100
+                )
     assert not queue.calls
 
 
-def test_old_pairwise_metrics_are_not_relabelled_as_mmd(run):
+def test_old_pairwise_cache_preserves_only_current_metric_definitions(run):
     old = {"run_id": run.id, "version": suite.VERSION - 1, "result": {"pairs": []}}
     assert suite._pair_result(old, {"run_id": run.id}) is None
     current = {**old, "version": suite.VERSION}
@@ -1637,6 +1645,7 @@ def test_old_pairwise_metrics_are_not_relabelled_as_mmd(run):
                 "x": "x",
                 "y": "y",
                 "max_radius": 0.1,
+                "reference_max_radius": 0.05,
                 "radius_detail": "Deterministic approximation",
                 "occupancy": 0.25,
                 "mmd": 0.2,
@@ -1644,8 +1653,39 @@ def test_old_pairwise_metrics_are_not_relabelled_as_mmd(run):
         ],
     }
     assert suite._pair_result(current, {"run_id": run.id})["pairs"] == [
-        {"x": "x", "y": "y", "occupancy": 0.25, "mmd": 0.2}
+        {"x": "x", "y": "y", "occupancy": 0.25}
     ]
+    current["result"]["geometry_version"] = suite.PAIR_GEOMETRY_VERSION
+    assert suite._pair_result(current, {"run_id": run.id})["pairs"] == [
+        {
+            "x": "x",
+            "y": "y",
+            "occupancy": 0.25,
+            "max_radius": 0.1,
+            "reference_max_radius": 0.05,
+            "radius_detail": "Deterministic approximation",
+        }
+    ]
+
+
+def test_pairwise_stale_dd_cache_requests_recomputation(callbacks, run, tmp_path):
+    registered, queue, event = callbacks
+    jobs = suite.CoverageJobs(tmp_path, queue)
+    data = prepare_coverage(run)
+    result = compute_pairwise_coverage(data)
+    result.pop("dd_version")
+    jobs._write(
+        run.id,
+        "pairwise",
+        dict(result=result, fingerprint=data.fingerprint, version=suite.VERSION, options={}),
+    )
+    updates = [callback for callback in registered if callback.__name__ == "update"]
+    update = dict(zip(suite.UI_ANALYSES, updates))["pairwise"]
+    event.triggered_id = suite._id("tick")
+    state, label, *_ = _coverage_refresh_call(update, run)
+    assert state["status"] == "stale"
+    assert "Recompute to calculate Distribution Discrepancy" == label
+    assert not queue.calls
 
 
 def test_pairwise_summary_follows_selection(callbacks, run):
@@ -1654,34 +1694,79 @@ def test_pairwise_summary_follows_selection(callbacks, run):
     configs = [{"x": 0.25, "y": 0.75, "z": "b"}, {"x": 0.75, "y": 0.25, "z": "b"}]
     run.get_config = lambda index: configs[index]
     data = prepare_coverage(run)
-    result = compute_pairwise_coverage(data, bins=2, references=data)
-    entry = {"run_id": run.id, "version": suite.VERSION, "result": result}
+    result = compute_pairwise_coverage(data, bins=2)
+    entry = {
+        "run_id": run.id,
+        "version": suite.VERSION,
+        "fingerprint": data.fingerprint,
+        "result": result,
+    }
     summarize = next(callback for callback in registered if callback.__name__ == "summarize_pair")
     context = {"run_id": run.id}
 
     summary = summarize(context, "x", "y", entry)
-    assert summary.children[0].children == "Pairwise Coverage Summary · x × y"
-    figure = summary.children[1].figure
+    assert isinstance(summary, suite.dcc.Graph)
+    figure = summary.figure
     assert [a.text.split("</b>")[0] for a in figure.layout.annotations[:4]] == [
         "<b>Coverage Curve",
-        "<b>Max. Covering Radius",
+        "<b>Covering Radius",
         "<b>Average Distance",
-        "<b>MMD Distance",
+        "<b>DD",
     ]
     assert not any(trace.type == "heatmap" for trace in figure.data)
-    assert [trace.xaxis for trace in figure.data if trace.type == "bar"] == ["x2", "x3", "x4"]
+    assert figure.layout.xaxis.domain == (0, 0.44)
+    radius_bar, mean_bar, dd_bar = [trace for trace in figure.data if trace.type == "bar"]
+    assert [trace.xaxis for trace in (radius_bar, mean_bar, dd_bar)] == ["x2", "x3", "x4"]
     marker = next(t for t in figure.data if "Coverage at Ref. Radius" in (t.hovertemplate or ""))
     pair = next(pair for pair in result["pairs"] if {pair["x"], pair["y"]} == {"x", "y"})
-    assert figure.data[-3].x[0] == pair["max_radius"]
-    assert figure.data[-1].x[0] == pair["mmd"]
+    assert radius_bar.x[0] == pair["max_radius"]
+    assert radius_bar.text[0] == f"{pair['max_radius']:.2%}"
+    assert radius_bar.customdata[0] == f"{marker.x[0]:.2%}"
+    mean_reference = next(shape.x0 for shape in figure.layout.shapes if shape.xref == "x3")
+    assert mean_bar.text[0] == f"{mean_bar.x[0]:.2%}"
+    assert mean_bar.customdata[0] == f"{mean_reference:.2%}"
+    assert figure.layout.xaxis.tickformat == ".2%"
+    assert "Distribution Discrepancy (DD)" in figure.layout.annotations[3].hovertext
+    assert dd_bar.x[0] == pair["observed_dd"]
+    assert dd_bar.text[0] == f"{pair['observed_dd']:.2%}"
+    assert dd_bar.customdata[0] == f"{pair['reference_dd']:.2%}"
+    dd_reference = next(shape for shape in figure.layout.shapes if shape.xref == "x4")
+    assert dd_reference.x0 == dd_reference.x1 == pair["reference_dd"]
+    for bar, reference_value in (
+        (radius_bar, marker.x[0]),
+        (mean_bar, mean_reference),
+        (dd_bar, dd_reference.x0),
+    ):
+        bar_axis = figure.layout[f"xaxis{bar.xaxis[1:]}"]
+        assert bar_axis.range == pytest.approx((0, 3 * max(bar.x[0], reference_value)))
+    assert "Star Discrepancy" not in figure.to_json()
     assert marker.y[0] == pair["coverage_at_reference_radius"]
 
     changed = summarize(context, "z", "x", entry)
-    assert changed.children[0].children == "Pairwise Coverage Summary · z × x"
     changed_pair = next(pair for pair in result["pairs"] if {pair["x"], pair["y"]} == {"z", "x"})
-    assert changed.children[1].figure.data[-1].x[0] == changed_pair["mmd"]
+    assert changed.figure.data[-1].x[0] == changed_pair["observed_dd"]
+    assert summarize(context, "x", "y", None).figure.to_json() == figure.to_json()
     assert summarize(context, "x", "x", entry) == []
     assert not queue.calls
+
+
+def test_pairwise_dd_matrix_distinguishes_unavailable_and_unsupported_pairs():
+    matrix = views._pair_matrix(
+        {
+            "pairs": [
+                {"x": "x", "y": "y", "dd_detail": "No joint observations."},
+                {"x": "x", "y": "z", "dd_detail": "Continuous relation.", "dd_unsupported": True},
+                {"x": "y", "y": "z", "observed_dd": 0.1, "dd_detail": "No systematic reference."},
+            ]
+        },
+        "observed_dd",
+        ["x", "y", "z"],
+    )
+    heatmap, unsupported, unavailable = matrix.data
+    assert np.isnan(heatmap.customdata).all()
+    assert unsupported.marker.symbol == "x"
+    assert unavailable.marker.symbol == "circle-open"
+    assert list(unavailable.text) == ["No joint observations."] * 2 + ["No systematic reference."] * 2
 
 
 @pytest.mark.parametrize("complete", [False, True])
@@ -1689,7 +1774,7 @@ def test_pairwise_summary_draws_discrete_reference_at_zero_radius(complete):
     space = ConfigurationSpace(space={"x": (0, 1), "y": ["a", "b"]})
     configs = [{"x": x, "y": y} for x in (0, 1) for y in ("a", "b")]
     data = normalize_configurations(space, configs if complete else configs[:1] * 4)
-    figure = views._pair_summary(data, "x", "y", None).children[1].figure
+    figure = views._pair_summary(data, "x", "y", None).figure
 
     observed, reference, coverage = [trace for trace in figure.data if trace.xaxis == "x"]
     assert observed.line.shape == reference.line.shape == "hv"
@@ -1701,6 +1786,7 @@ def test_pairwise_summary_draws_discrete_reference_at_zero_radius(complete):
         "x",
         "x2",
         "x3",
+        "x4",
     }
 
 
@@ -1708,10 +1794,12 @@ def test_pairwise_summary_explains_unavailable_reference_for_split_rectangle():
     space = ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)})
     space.add(ForbiddenEqualsClause(space["x"], 0.25))
     data = normalize_configurations(space, [{"x": 0.5, "y": 0.5}])
-    figure = views._pair_summary(data, "x", "y", None).children[1].figure
+    figure = views._pair_summary(data, "x", "y", None).figure
 
     assert len([trace for trace in figure.data if trace.xaxis == "x"]) == 1
     assert "requires a single legal rectangle" in figure.layout.annotations[0].hovertext
+    assert "no systematic reference" in figure.layout.annotations[3].hovertext
+    assert not any(shape.xref == "x4" for shape in figure.layout.shapes)
 
 
 def test_pairwise_unsupported_geometry_has_tooltips_and_no_geometric_values(callbacks, run):
@@ -1721,27 +1809,31 @@ def test_pairwise_unsupported_geometry_has_tooltips_and_no_geometric_values(call
     configs = [{"x": 0.75, "y": 0.25}, {"x": 0.75, "y": 0.75}]
     run.get_config = lambda index: configs[index]
     data = prepare_coverage(run)
-    result = compute_pairwise_coverage(data, bins=2, references=data)
+    result = compute_pairwise_coverage(data, bins=2)
     entry = {"run_id": run.id, "version": suite.VERSION, "result": result}
     context = {"run_id": run.id}
     label = "Unsupported search space geometry"
 
     summarize = next(callback for callback in registered if callback.__name__ == "summarize_pair")
-    figure = summarize(context, "x", "y", entry).children[1].figure
+    figure = summarize(context, "x", "y", entry).figure
     status = next(annotation for annotation in figure.layout.annotations if annotation.text == label)
     assert "x &lt; y" in status.hovertext
-    assert all("x &lt; y" in a.hovertext for a in figure.layout.annotations[:3])
+    assert all("x &lt; y" in a.hovertext for a in figure.layout.annotations[:4])
     assert not any(trace.xaxis == "x" for trace in figure.data)
-    assert [trace.x[0] for trace in figure.data if trace.type == "bar"] == [None, None, 0.0]
+    assert [trace.x[0] for trace in figure.data if trace.type == "bar"] == [None, None, None]
 
     matrix = next(callback for callback in registered if callback.__name__ == "matrix")
-    radius = matrix(context, entry, "max_radius")
+    radius, _ = matrix(context, entry, "max_radius")
     heatmap, marker = radius.data
     assert np.isnan(heatmap.customdata[0][1])
     assert label in marker.hovertemplate
     assert all("x &lt; y" in reason for reason in marker.text)
-    assert np.isnan(matrix(context, entry, "coverage_at_reference_radius").data[0].customdata[0][1])
-    assert matrix(context, entry, "mmd").data[0].customdata[0][1] == 0.0
+    crr, _ = matrix(context, entry, "coverage_at_reference_radius")
+    assert np.isnan(crr.data[0].customdata[0][1])
+    dd, _ = matrix(context, entry, "observed_dd")
+    assert np.isnan(dd.data[0].customdata[0][1])
+    assert dd.data[1].marker.symbol == "x"
+    assert label in dd.data[1].hovertemplate
 
     assert not queue.calls
 
@@ -1751,7 +1843,7 @@ def test_pairwise_unsupported_geometry_has_tooltips_and_no_geometric_values(call
 @pytest.mark.parametrize("ideal_binning", [False, True])
 def test_scatter_without_cell_coloring_has_white_background(run, ideal_binning):
     data = prepare_coverage(run)
-    result = compute_pairwise_coverage(data, bins=2, references=data)
+    result = compute_pairwise_coverage(data, bins=2)
     figure = (
         views._scatter(data, "x", "y", result, cell_coloring="none", ideal_binning=ideal_binning)
         .children[1]
@@ -1776,12 +1868,9 @@ def test_scatter_cell_coloring_controls_empty_cell_highlighting(callbacks, run, 
     for trial, cost in zip(run.history, (0.5, 0.2)):
         trial.costs = [cost]
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
-    figure = (
-        callback({"run_id": run.id}, "x", "y", None, cell_coloring=cell_coloring)
-        .children[1]
-        .children[0]
-        .figure
-    )
+    panel, title = callback({"run_id": run.id}, "x", "y", None, cell_coloring=cell_coloring)
+    figure = panel.children[0].children[0].figure
+    assert title.children == "x × y"
     if cell_coloring == "none":
         assert not figure.layout.shapes
         assert figure.layout.plot_bgcolor == "#ffffff"
@@ -1839,8 +1928,8 @@ def test_elite_markers_show_only_elites_without_starting_jobs(callbacks, run, ce
     for trial, cost in zip(run.history, (0.5, 0.2)):
         trial.costs = [cost]
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
-    disabled = callback({"run_id": run.id}, "x", "y", None, cell_coloring=cell_coloring)
-    enabled = callback(
+    disabled, _ = callback({"run_id": run.id}, "x", "y", None, cell_coloring=cell_coloring)
+    enabled, title = callback(
         {"run_id": run.id},
         "x",
         "y",
@@ -1848,8 +1937,8 @@ def test_elite_markers_show_only_elites_without_starting_jobs(callbacks, run, ce
         cell_coloring=cell_coloring,
         trial_markers="elites",
     )
-    base = disabled.children[1].children[0].figure
-    highlighted = enabled.children[1].children[0].figure
+    base = disabled.children[0].children[0].figure
+    highlighted = enabled.children[0].children[0].figure
     assert len(base.data) == len(highlighted.data)
     assert list(highlighted.data[-1].x) == [0.75]
     assert list(highlighted.data[-1].y) == [0.25]
@@ -1859,7 +1948,7 @@ def test_elite_markers_show_only_elites_without_starting_jobs(callbacks, run, ce
     assert [shape.to_plotly_json() for shape in highlighted.layout.shapes] == [
         shape.to_plotly_json() for shape in base.layout.shapes
     ]
-    assert "best 10% (Loss)" in enabled.children[0].children
+    assert "best 10% (Loss)" in title.children
     assert not queue.calls
 
 
@@ -1888,18 +1977,10 @@ def test_cell_performance_aggregates_trials_and_preserves_scatter(
         )
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
     x, y = ("y", "x") if reverse else ("x", "y")
-    base = (
-        callback({"run_id": run.id}, x, y, None, cell_coloring="none")
-        .children[1]
-        .children[0]
-        .figure
-    )
-    enabled = (
-        callback({"run_id": run.id}, x, y, None, cell_coloring="performance")
-        .children[1]
-        .children[0]
-        .figure
-    )
+    base_panel, _ = callback({"run_id": run.id}, x, y, None, cell_coloring="none")
+    performance_panel, _ = callback({"run_id": run.id}, x, y, None, cell_coloring="performance")
+    base = base_panel.children[0].children[0].figure
+    enabled = performance_panel.children[0].children[0].figure
     performance, scatter = enabled.data
     first = 0 if optimize == "lower" else 2
     expected = [first, 2, 4] if reverse else [first, 4, 2]
@@ -1921,19 +2002,15 @@ def test_cell_performance_aggregates_trials_and_preserves_scatter(
     assert enabled.layout.height == base.layout.height
     assert enabled.layout.margin == base.layout.margin
     assert performance.marker.showscale is False
-    elite = (
-        callback(
-            {"run_id": run.id},
-            x,
-            y,
-            None,
-            cell_coloring="performance",
-            trial_markers="elites",
-        )
-        .children[1]
-        .children[0]
-        .figure
+    elite_panel, _ = callback(
+        {"run_id": run.id},
+        x,
+        y,
+        None,
+        cell_coloring="performance",
+        trial_markers="elites",
     )
+    elite = elite_panel.children[0].children[0].figure
     assert [trace.type for trace in elite.data] == ["scatter", "scattergl"]
     assert elite.data[1].marker.symbol == "diamond"
     assert not queue.calls
@@ -1942,7 +2019,7 @@ def test_cell_performance_aggregates_trials_and_preserves_scatter(
 @pytest.mark.parametrize("computed", [False, True])
 def test_pair_plot_reserves_the_same_space_in_every_view(run, computed):
     data = prepare_coverage(run)
-    result = compute_pairwise_coverage(data, bins=2, references=data) if computed else None
+    result = compute_pairwise_coverage(data, bins=2) if computed else None
     panels = [
         views._scatter(
             data,
@@ -2112,7 +2189,7 @@ def test_cell_performance_supports_grouped_categorical_and_integer_cells():
     )
     np.testing.assert_allclose(figure.data[0].customdata, [1, 7])
     assert figure.layout.xaxis.range == (-0.5, 2.5)
-    assert figure.layout.yaxis.range == (12, 18)
+    assert figure.layout.yaxis.range == (12.5, 18.5)
     assert list(figure.data[1].x) == ["a", "a", "b", "c"]
     assert figure.layout.xaxis.type == "category"
 
@@ -2144,9 +2221,9 @@ def test_density_layer_shows_legend_and_current_coverage(callbacks, run):
     entry = {"run_id": run.id, "version": suite.VERSION, "result": {"bins": 2, "pairs": []}}
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
     arguments = ({"run_id": run.id}, "x", "y", entry)
-    original = callback(*arguments, cell_coloring="none")
-    cells = callback(*arguments, trial_markers="none")
-    figure = cells.children[1].children[0].figure
+    original, _ = callback(*arguments, cell_coloring="none")
+    cells, _ = callback(*arguments, trial_markers="none")
+    figure = cells.children[0].children[0].figure
     assert [shape.fillcolor for shape in figure.layout.shapes] == [
         views.CELL_DENSITY_LEVELS[index][2] for index in [1, 2, 0, 3]
     ]
@@ -2155,14 +2232,15 @@ def test_density_layer_shows_legend_and_current_coverage(callbacks, run):
     np.testing.assert_array_equal(figure.data[0].customdata, [1, 2, 0, 4])
     assert len(figure.data) == 1
     assert "Trials per cell" in figure.data[0].hovertemplate
-    legend = visible_text(cells.children[1].children[1])
+    legend = visible_text(cells.children[0].children[1])
     for label in ["0 · Empty", "1 · Sparse", "2–3 · Moderate", "4+ · Dense"]:
         assert label in legend
-    base = original.children[1].children[0].figure
+    base = original.children[0].children[0].figure
     assert figure.layout.xaxis == base.layout.xaxis
     assert figure.layout.yaxis == base.layout.yaxis
     assert figure.layout.height == base.layout.height
-    restored = callback(*arguments, cell_coloring="none").children[1].children[0].figure
+    restored_panel, _ = callback(*arguments, cell_coloring="none")
+    restored = restored_panel.children[0].children[0].figure
     assert restored.to_plotly_json() == base.to_plotly_json()
     assert not queue.calls
 
@@ -2179,7 +2257,10 @@ def test_ideal_binning_uses_joint_trials_for_continuous_pairs(run):
     ] + [SimpleNamespace(config_id=1, status=Status.SUCCESS, budget=1, seed=0)]
     data = prepare_coverage(run)
     pairs = [
-        {"x": "x", "y": "y", "coverage_at_reference_radius": 0.4, "mmd": 0.1, "max_radius": 0.2}
+        {
+            "x": "x", "y": "y", "coverage_at_reference_radius": 0.4,
+            "observed_dd": 0.1, "max_radius": 0.2,
+        }
     ]
     result = {"bins": 2, "pairs": pairs}
 
@@ -2280,7 +2361,7 @@ def test_cell_layer_preserves_grouped_categorical_and_integer_axes():
     assert figure.layout.xaxis.type == "category"
     assert figure.layout.xaxis.categoryarray == ("a", "b", "c")
     assert figure.layout.xaxis.range == (-0.5, 2.5)
-    assert figure.layout.yaxis.range == (12, 18)
+    assert figure.layout.yaxis.range == (12.5, 18.5)
     assert "Trials per cell" in visible_text(tiles.children[1].children[1])
 
 
@@ -2299,12 +2380,8 @@ def test_cell_performance_explains_missing_objective(callbacks, run):
     registered, queue, _ = callbacks
     run.get_objectives = lambda: [SimpleNamespace(name="Time")]
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
-    figure = (
-        callback({"run_id": run.id}, "x", "y", None, cell_coloring="performance")
-        .children[1]
-        .children[0]
-        .figure
-    )
+    panel, _ = callback({"run_id": run.id}, "x", "y", None, cell_coloring="performance")
+    figure = panel.children[0].children[0].figure
     assert "No optimization objective" in figure.layout.annotations[0].text
     assert not queue.calls
 
@@ -2337,13 +2414,13 @@ def test_scatter_discrete_cell_boundaries_match_support_grouping(run, categorica
         else UniformIntegerHyperparameter("kind", 13, 17, meta={"step": 2})
     )
     run.configspace.add([parameter, UniformFloatHyperparameter("rate", 0, 1)])
-    values = ["a", "c"] if categorical else [13, 17]
+    values = ["b", "c"] if categorical else [15, 17]
     configs = [{"kind": values[0], "rate": 0.25}, {"kind": values[1], "rate": 0.75}]
     run.get_config = lambda index: configs[index]
     data = prepare_coverage(run)
-    result = compute_pairwise_coverage(data, bins=2, references=data)
+    result = compute_pairwise_coverage(data, bins=2)
     figure = views._scatter(data, "kind", "rate", result).children[1].children[0].figure
-    edges = [-0.5, 1.5, 2.5] if categorical else [12, 16, 18]
+    edges = [-0.5, 1.5, 2.5] if categorical else [12.5, 15.5, 18.5]
     density, trials = figure.data
     np.testing.assert_array_equal(density.customdata, [1, 0, 0, 1])
     centers = ["a", "a", "c", "c"] if categorical else [14, 14, 17, 17]
@@ -2356,6 +2433,7 @@ def test_scatter_discrete_cell_boundaries_match_support_grouping(run, categorica
         assert figure.layout.xaxis.categoryarray == ("a", "b", "c")
     else:
         assert figure.layout.xaxis.tickvals == (13, 15, 17)
+        assert edges[0] < trials.x[0] < edges[1] < trials.x[1] < edges[2]
 
 
 @pytest.mark.parametrize("metric", list(views.PAIR_METRICS))
@@ -2370,7 +2448,7 @@ def test_pairwise_figures_have_identical_vertical_domains_and_fixed_padding(run,
                     "y": "y",
                     "occupancy": 0.75,
                     "coverage_at_reference_radius": 0.75,
-                    "mmd": 0.01,
+                    "observed_dd": 0.01,
                     "max_radius": 0.1,
                 }
             ],
@@ -2380,7 +2458,7 @@ def test_pairwise_figures_have_identical_vertical_domains_and_fixed_padding(run,
     )
     matrix = views._pair_matrix(result, metric, ["x", "y"])
     scatter = views._scatter(data, "x", "y", result)
-    assert scatter.className == "coverage-pair-panel"
+    assert scatter.className == "coverage-pair-scatter-panel"
     plot_row = scatter.children[1]
     graph, legend = plot_row.children
     assert isinstance(legend, html.Aside)
@@ -2431,8 +2509,6 @@ def test_matrix_is_symmetric_and_baseline_reverses_occupancy_direction():
     [
         ("occupancy", 0.95, 0.6, [0.05, 0.4], "95%"),
         ("coverage_at_reference_radius", 0.95, 0.6, [0.05, 0.4], "95%"),
-        ("max_radius", 0.04, 0.09, [0.2, 0.3], "0.04"),
-        ("mmd", 0.012345, 0.09, np.sqrt(np.array([0.012345, 0.09]) / np.sqrt(2)), "0.012"),
     ],
 )
 def test_pairwise_concern_uses_metric_direction_and_fixed_domains(metric, good, bad, expected, label):
@@ -2458,6 +2534,33 @@ def test_pairwise_concern_uses_metric_direction_and_fixed_domains(metric, good, 
         {"pairs": [first, {"x": "x", "y": "z", metric: 1.0}]}, metric, ["z", "y", "x"]
     ).data[0]
     assert other.z[2][1] == heatmap.z[0][1]
+
+
+@pytest.mark.parametrize(
+    "metric,reference,power",
+    [("observed_dd", "reference_dd", 1.0), ("max_radius", "reference_max_radius", 0.5)],
+)
+def test_pairwise_matrix_shows_signed_differences_in_percentage_points(metric, reference, power):
+    pairs = [
+        {"x": "x", "y": "y", metric: 0.032, reference: 0.031},
+        {"x": "x", "y": "z", metric: 0.030, reference: 0.032},
+        {"x": "y", "y": "z", metric: 0.012, reference: 0.0},
+        {"x": "x", "y": "w", metric: 0.012},
+    ]
+    matrix = views._pair_matrix({"pairs": pairs}, metric, ["x", "y", "z", "w"])
+    heatmap, unavailable = matrix.data
+    np.testing.assert_allclose(heatmap.customdata[0][1:3], [0.1, -0.2])
+    assert heatmap.customdata[1][0] == heatmap.customdata[0][1]
+    np.testing.assert_allclose(heatmap.z[0][1:3], [0.001**power, 0])
+    assert heatmap.z[1][2] == pytest.approx(0.012**power)
+    assert np.isnan(heatmap.customdata[0][3])
+    assert unavailable.marker.symbol == "circle-open"
+    assert heatmap.hoverinfo == "none"
+    assert heatmap.hovertemplate is None
+    labels = {(a.x, a.y): a.text for a in matrix.layout.annotations}
+    assert labels[("y", "x")] == "+0.1"
+    assert labels[("z", "x")] == "-0.2"
+    assert labels[("z", "y")] == "+1.2"
 
 
 def test_pairwise_concern_endpoints_contrast_and_unavailable_pairs():
@@ -2651,8 +2754,8 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     refresh = next(
         c for c in components if getattr(c, "id", None) == suite._id("combinatorial_baseline-run")
     )
-    assert refresh.title == "Refresh coverage, random baseline and trial forecasts"
-    assert refresh.children == "Refresh"
+    assert refresh.title == "Compute coverage, random baseline and trial forecasts"
+    assert refresh.children == "Compute"
     assert suite._id("forecast-run") not in ids
     assert suite._id("combinatorial-profile-counts") not in ids
     assert suite._id("combinatorial-baseline-label") not in ids
@@ -2722,12 +2825,6 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     pairwise = next(
         c for c in components if getattr(c, "className", None) == "coverage-pair-diagnostic"
     )
-    pairwise_card = next(
-        c for c in components if getattr(c, "className", None) == "coverage-card coverage-pairwise"
-    )
-    assert pairwise_card.children[pairwise_card.children.index(pairwise) + 1].id == suite._id(
-        "pair-summary"
-    )
     matrix_column, scatter_column = pairwise.children
     assert matrix_column.children[0].className == "coverage-pair-controls"
     metric_control = next(
@@ -2735,19 +2832,24 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     )
     assert isinstance(metric_control, suite.dbc.RadioItems)
     assert metric_control.value == "coverage_at_reference_radius"
-    assert metric_control.options == [
+    assert metric_control.options[:2] == [
+        {"label": "Covering Radius\n(emp\u00a0-\u00a0ref)", "value": "max_radius"},
         {"label": "Coverage at Ref. Radius", "value": "coverage_at_reference_radius"},
-        {"label": "MMD distance", "value": "mmd"},
-        {"label": "Max. Covering Radius", "value": "max_radius"},
     ]
+    dd_option = metric_control.options[2]
+    assert dd_option["value"] == "observed_dd"
+    assert dd_option["label"] == "Distribution Discrepency\n(emp\u00a0-\u00a0ref)"
     selectors, scatter_slot = scatter_column.children
     assert selectors.className == "coverage-pair-selectors"
     assert [field.children[1].id for field in selectors.children] == [
         suite._id("x"),
         suite._id("y"),
     ]
-    assert scatter_slot.children[0].id == suite._id("scatter")
-    scatter_footer = scatter_slot.children[1]
+    assert scatter_slot.className == "coverage-pair-panel coverage-pair-slot"
+    title_slot, summary_slot, scatter_content, scatter_footer = scatter_slot.children
+    assert title_slot.id == suite._id("pair-title")
+    assert summary_slot.id == suite._id("pair-summary")
+    assert scatter_content.id == suite._id("scatter")
     assert scatter_footer.className == "coverage-pair-scatter-footer"
     cell_group, marker_group = scatter_footer.children
     cell_control = cell_group.children[1]
@@ -2794,6 +2896,14 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     elite_proportion = next(
         c for c in components if getattr(c, "id", None) == suite._id("elite-proportion")
     )
+    tabs, pair_controls = next(
+        c for c in components if getattr(c, "className", None) == "coverage-tabs"
+    ).children
+    job_controls, elite_controls = pair_controls.children
+    actions = job_controls.children[-1]
+    assert actions.children[0].id == suite._id("pairwise-run")
+    assert elite_controls.children[1] is elite_proportion
+    assert tabs.children[1].active_tab_class_name == "coverage-pair-tab-active"
     assert elite_proportion.value == 0.1
     assert [option["value"] for option in elite_proportion.options] == [0.2, 0.1, 0.05, 0.02, 0.01]
     settings = next(c for c in components if getattr(c, "id", None) == suite._id("settings"))
@@ -2860,6 +2970,10 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
     layout = client.get("/_dash-layout")
     assert layout.status_code == 200
     assert "Univariate Coverage" not in layout.get_data(as_text=True)
+    tab_bar = app.layout.children[-1].children[-1]
+    job_controls, elite_controls = tab_bar.children[1].children
+    assert job_controls.children[-1].children[0].id == suite._id("pairwise-run")
+    assert elite_controls.children[1].id == suite._id("elite-proportion")
 
     def post(first_output, values, changed):
         key, registered = next(
@@ -2923,18 +3037,36 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
     selectors = post(suite._id("x"), controls, suite._id("context") + ".data")
     assert selectors[suite._id("x")]["value"] == "x"
     summary_id = suite._id("pair-summary")
-    assert summary_id in layout.get_data(as_text=True)
+    title_id = suite._id("pair-title")
+    layout_html = layout.get_data(as_text=True)
+    assert '"active_tab_class_name":"coverage-pair-tab-active"' in layout_html
+    assert '"children":"Pairwise Coverage"' not in layout_html
+    metric_control = next(
+        component
+        for component in app.layout._traverse()
+        if getattr(component, "id", None) == suite._id("pair-metric")
+    )
+    assert [option["label"] for option in metric_control.options] == [
+        "Covering Radius\n(emp\u00a0-\u00a0ref)",
+        "Coverage at Ref. Radius",
+        "Distribution Discrepency\n(emp\u00a0-\u00a0ref)",
+    ]
+    assert layout_html.index(f'"id":"{title_id}"') < layout_html.index(f'"id":"{summary_id}"')
     for axis in ("x", "y"):
         controls[(suite._id(axis), "value")] = selectors[suite._id(axis)]["value"]
+    scatter = post(suite._id("scatter"), controls, suite._id("y") + ".value")
+    assert scatter[title_id]["children"]["props"]["children"] == "x × y"
     summary = post(summary_id, controls, suite._id("y") + ".value")
-    children = summary[summary_id]["children"]["props"]["children"]
-    assert children[0]["props"]["children"] == "Pairwise Coverage Summary · x × y"
-    assert children[1]["props"]["figure"]["data"][-1]["x"] == [None]
+    graph = summary[summary_id]["children"]
+    assert graph["type"] == "Graph"
+    dd_bar = graph["props"]["figure"]["data"][-1]
+    assert dd_bar["xaxis"] == "x4" and "Reference" in dd_bar["hovertemplate"]
     assert not queue.calls
     controls[(suite._id("pairwise-run"), "n_clicks")] = 1
     started = post(suite._id("pairwise-data"), controls, suite._id("pairwise-run") + ".n_clicks")
     assert started[suite._id("pairwise-run")]["disabled"] is True
     assert len(queue.calls) == 1
+    assert next(iter(queue.jobs.values())).args[-1] == {}
     queue.finish(next(iter(queue.jobs)))
     controls[(suite._id("pairwise-view"), "data")] = started[suite._id("pairwise-view")]["data"]
     completed = post(suite._id("pairwise-data"), controls, suite._id("tick") + ".n_intervals")
@@ -2943,12 +3075,14 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
     assert completed[suite._id("pairwise-run")]["disabled"] is False
     assert len(queue.calls) == 1
     controls[(suite._id("pairwise-data"), "data")] = completed[suite._id("pairwise-data")]["data"]
-    controls[(suite._id("pair-metric"), "value")] = "coverage_at_reference_radius"
+    controls[(suite._id("pair-metric"), "value")] = "observed_dd"
     matrix = post(suite._id("pair-matrix"), controls, suite._id("pairwise-data") + ".data")
-    assert matrix[suite._id("pair-matrix")]["figure"]["data"][0]["type"] == "heatmap"
+    heatmap = matrix[suite._id("pair-matrix")]["figure"]["data"][0]
+    assert heatmap["type"] == "heatmap" and heatmap["hoverinfo"] == "none"
+    assert "hovertemplate" not in heatmap
+    assert matrix[suite._id("pair-matrix-title")]["children"].endswith("(percentage points)")
     summary = post(summary_id, controls, suite._id("pairwise-data") + ".data")
-    children = summary[summary_id]["children"]["props"]["children"]
-    assert children[1]["props"]["figure"]["data"][-1]["x"][0] >= 0
+    assert summary[summary_id]["children"]["props"]["figure"]["data"][-1] == dd_bar
 
     controls.update(
         {
@@ -3015,7 +3149,7 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
         controls,
         suite._id("combinatorial_baseline-data") + ".data",
     )
-    assert "Random trials to next strength" in str(profile)
+    assert "Random trials to next strength" not in str(profile)
     assert "Next · t=2" not in visible_text(profile)
 
     # Dash can batch a button click with a timer tick or a control update. Recompute

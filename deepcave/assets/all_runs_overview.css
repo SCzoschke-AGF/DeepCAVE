@@ -235,6 +235,12 @@
     margin: 0;
 }
 
+#all-runs-table td[data-dash-column="lineage_expander"]:is(.cell--selected, .focused) {
+    background-color: var(--run-lineage-bg, var(--run-bg)) !important;
+    border: 0 !important;
+    border-bottom: 1px solid var(--run-divider) !important;
+}
+
 #all-runs-table tr:has(.all-runs-lineage-predecessor) td[data-dash-column="run"] {
     padding-left: 22px !important;
 }
@@ -301,12 +307,36 @@ body.all-runs-resizing * {
     white-space: nowrap;
 }
 
+#all-runs-table tr:has([data-lineage-color="0"]) {
+    --run-lineage-bg: light-dark(#e2effd, #263b51);
+}
+
+#all-runs-table tr:has([data-lineage-color="1"]) {
+    --run-lineage-bg: light-dark(#e0f3e8, #254138);
+}
+
+#all-runs-table tr:has([data-lineage-color="2"]) {
+    --run-lineage-bg: light-dark(#f3e7fb, #42334f);
+}
+
+#all-runs-table tr:has([data-lineage-color="3"]) {
+    --run-lineage-bg: light-dark(#fff0d6, #493a26);
+}
+
+#all-runs-table tr:has([data-lineage-color="4"]) {
+    --run-lineage-bg: light-dark(#fbe6eb, #4a303c);
+}
+
+#all-runs-table .dash-spreadsheet-inner tr:has([data-lineage-color]) td:not(:where(.cell--selected)) {
+    background-color: var(--run-lineage-bg) !important;
+}
+
 #all-runs-table .dash-spreadsheet-inner tr:hover td {
-    background-color: var(--run-hover) !important;
+    background-color: color-mix(in srgb, var(--run-hover), var(--run-lineage-bg, var(--run-hover)) 65%) !important;
 }
 
 #all-runs-table .dash-spreadsheet-inner tr:has(.dash-select-cell input:checked) td {
-    background-color: var(--run-selected) !important;
+    background-color: color-mix(in srgb, var(--run-selected), var(--run-lineage-bg, var(--run-selected)) 55%) !important;
 }
 
 #all-runs-table .column-header--sort,

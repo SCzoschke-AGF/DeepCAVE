@@ -156,9 +156,9 @@ def test_weighted_categories_and_inactive_parameters():
     assert np.isnan(data.points[2:, 1]).all()
     (pair,) = coverage.compute_pairwise_coverage(data)["pairs"]
     assert pair["active_trials"] == 2
-    assert pair["mmd"] >= 0
+    assert 0 <= pair["observed_dd"] <= 1
     assert 0 <= pair["max_radius"] <= 1
-    assert pair["reference_samples"] > 0
+    assert pair["dd_reference_trials"] == 2
 
 
 def test_integer_steps_and_missing_edge_runs():
@@ -411,7 +411,7 @@ def test_pairwise_grid_occupancy_and_ranking():
     assert results[0]["coverage_at_reference_radius"] == geometry["reference"]["coverage"]
     assert results[0]["max_radius"] > 0
     assert results[-1]["occupancy"] == 1
-    assert all(row["mmd"] >= 0 and row["max_radius"] >= 0 for row in results)
+    assert all(row["observed_dd"] >= 0 and row["max_radius"] >= 0 for row in results)
 
 
 @pytest.mark.parametrize(
@@ -447,15 +447,16 @@ def test_pairwise_distances_work_for_all_parameter_types(first, second):
     space = ConfigurationSpace()
     space.add([x, y])
     reference = coverage.normalize_configurations(space, [{"x": a, "y": b} for a in xs for b in ys])
-    (matching,) = coverage.compute_pairwise_coverage(reference, references=reference)["pairs"]
-    assert matching["mmd"] == pytest.approx(0, abs=1e-7)
+    (matching,) = coverage.compute_pairwise_coverage(reference)["pairs"]
+    assert 0 <= matching["observed_dd"] <= 1
+    assert 0 <= matching["reference_dd"] <= 1
     axis_gaps = {"float": 0.25, "integer": 0.5, "step": 0.5, "category": 0, "ordinal": 0}
     assert matching["max_radius"] == pytest.approx(
         np.hypot(axis_gaps[first], axis_gaps[second]) / np.sqrt(2)
     )
     concentrated = coverage.normalize_configurations(space, [reference.values[0]] * 4)
-    (uneven,) = coverage.compute_pairwise_coverage(concentrated, references=reference)["pairs"]
-    assert uneven["mmd"] > matching["mmd"]
+    (uneven,) = coverage.compute_pairwise_coverage(concentrated)["pairs"]
+    assert uneven["observed_dd"] > matching["observed_dd"]
     assert uneven["max_radius"] > matching["max_radius"]
 
     geometry = pair_geometry(reference, [0, 1], np.ones(reference.count, dtype=bool))
@@ -472,7 +473,7 @@ def test_pairwise_distances_work_for_all_parameter_types(first, second):
         )
 
 
-def test_mixed_pairwise_mmd_detects_dependence_and_is_independent_of_bins():
+def test_mixed_pairwise_dd_detects_dependence_and_is_independent_of_bins():
     space = ConfigurationSpace()
     space.add(
         [
@@ -480,18 +481,16 @@ def test_mixed_pairwise_mmd_detects_dependence_and_is_independent_of_bins():
             CategoricalHyperparameter("kind", ["a", "b"]),
         ]
     )
-    reference = coverage.normalize_configurations(
-        space, [{"depth": depth, "kind": kind} for depth in (13, 14) for kind in ("a", "b")]
-    )
     data = coverage.normalize_configurations(
         space, [{"depth": 13, "kind": "a"}, {"depth": 14, "kind": "b"}]
     )
-    (row,) = coverage.compute_pairwise_coverage(data, bins=2, references=reference)["pairs"]
-    expected = np.sqrt(0.25 * (1 - np.exp(-0.5 / coverage.PAIR_KERNEL_SCALE**2)))
-    assert row["mmd"] == pytest.approx(expected)
+    (row,) = coverage.compute_pairwise_coverage(data, bins=2)["pairs"]
+    assert row["observed_dd"] == 0.25
     assert row["max_radius"] == pytest.approx(np.sqrt(0.5))
-    (other,) = coverage.compute_pairwise_coverage(data, bins=20, references=reference)["pairs"]
-    assert row["mmd"] == other["mmd"] and row["max_radius"] == other["max_radius"]
+    (other,) = coverage.compute_pairwise_coverage(data, bins=20)["pairs"]
+    assert row["observed_dd"] == other["observed_dd"]
+    assert row["reference_dd"] == other["reference_dd"]
+    assert row["max_radius"] == other["max_radius"]
 
 
 def test_pairwise_category_distance_does_not_depend_on_category_order():
@@ -507,11 +506,8 @@ def test_pairwise_category_distance_does_not_depend_on_category_order():
         data = coverage.normalize_configurations(
             space, [{"kind": "a", "depth": 1}, {"kind": "b", "depth": 2}]
         )
-        reference = coverage.normalize_configurations(
-            space, [{"kind": kind, "depth": depth} for kind in ["a", "b", "c"] for depth in [1, 2]]
-        )
-        results.append(coverage.compute_pairwise_coverage(data, references=reference)["pairs"][0])
-    assert results[0]["mmd"] == pytest.approx(results[1]["mmd"])
+        results.append(coverage.compute_pairwise_coverage(data)["pairs"][0])
+    assert results[0]["observed_dd"] == pytest.approx(results[1]["observed_dd"])
     assert results[0]["max_radius"] == results[1]["max_radius"]
 
 
@@ -529,11 +525,11 @@ def test_pairwise_distances_use_legal_reference_support_with_forbidden_values():
     result = coverage.compute_pairwise_coverage(data)
     assert result == coverage.compute_pairwise_coverage(data)
     (row,) = result["pairs"]
-    assert row["mmd"] >= 0 and 0 <= row["max_radius"] <= 1
-    assert row["reference_samples"] == coverage.PAIR_REFERENCES
+    assert row["observed_dd"] >= 0 and 0 <= row["max_radius"] <= 1
+    assert row["dd_reference_trials"] == row["dd_trials"] == 32
 
 
-def test_pairwise_references_respect_explicit_integer_probabilities():
+def test_pairwise_dd_gives_equal_target_mass_to_discrete_values():
     space = ConfigurationSpace()
     space.add(
         [
@@ -546,7 +542,8 @@ def test_pairwise_references_respect_explicit_integer_probabilities():
     refs = coverage.sample_reference_design(space, 32, 7)
     assert all(config == {"depth": 5, "kind": "b"} for config in refs.values)
     (row,) = coverage.compute_pairwise_coverage(refs)["pairs"]
-    assert row["mmd"] == 0 and row["max_radius"] == 1
+    assert row["observed_dd"] == pytest.approx(2 / 3)
+    assert row["max_radius"] == 1
 
 
 def test_pairwise_no_joint_observations_has_an_explicit_reason():
@@ -556,36 +553,34 @@ def test_pairwise_no_joint_observations_has_an_explicit_reason():
     space.add([parent, child, EqualsCondition(child, parent, "on")])
     data = coverage.normalize_configurations(space, [{"kind": "off"}])
     (row,) = coverage.compute_pairwise_coverage(data)["pairs"]
-    assert row["mmd"] is None and row["max_radius"] is None
-    assert row["distance_reason"] == "No joint observations."
+    assert row["observed_dd"] is None and row["max_radius"] is None
+    assert not row["dd_unsupported"]
+    assert row["dd_detail"] == "No joint observations."
 
 
-def test_pairwise_mmd_has_a_reproducible_work_limit_for_large_histories():
+def test_pairwise_dd_uses_full_multiplicities_for_large_histories():
     space = ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)})
-    count = coverage.PAIR_MMD_MAX_TRIALS + 17
-    data = coverage.normalize_configurations(space, [{"x": 0.5, "y": 0.5}] * count)
-    reference = coverage.normalize_configurations(space, [{"x": 0.5, "y": 0.5}])
-    (row,) = coverage.compute_pairwise_coverage(data, references=reference)["pairs"]
-    assert row["active_trials"] == count
-    assert row["mmd_trials"] == coverage.PAIR_MMD_MAX_TRIALS
-    assert row["mmd"] == 0 and row["max_radius"] == 0.5
+    count = 1041
+    configs = [{"x": 0.5, "y": 0.5}] * (count - 1) + [{"x": 0.9, "y": 0.9}]
+    data = coverage.normalize_configurations(space, configs)
+    (row,) = coverage.compute_pairwise_coverage(data)["pairs"]
+    assert row["active_trials"] == row["dd_trials"] == row["dd_reference_trials"] == count
+    assert row["observed_dd"] == pytest.approx((count - 1) / count - 0.25)
 
 
-def test_pairwise_mmd_bounds_reference_work_independently_of_geometric_radius():
+def test_pairwise_dd_benchmarks_the_same_theoretical_target():
     space = ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)})
     data = coverage.normalize_configurations(space, [{"x": 0.5, "y": 0.5}])
-    refs = coverage.normalize_configurations(space, data.values * (coverage.PAIR_REFERENCES + 17))
-    (row,) = coverage.compute_pairwise_coverage(data, references=refs)["pairs"]
-    assert row["reference_samples"] == refs.count
-    assert row["mmd_reference_samples"] == coverage.PAIR_REFERENCES
-    assert row["mmd"] == 0 and row["max_radius"] == 0.5
+    (row,) = coverage.compute_pairwise_coverage(data)["pairs"]
+    assert row["dd_reference_trials"] == 1
+    assert row["observed_dd"] == row["reference_dd"] == 0.75
+    assert row["max_radius"] == 0.5
 
 
-def test_pairwise_radius_reaches_the_farthest_corner_independently_of_mmd_references():
+def test_pairwise_radius_reaches_the_farthest_corner():
     space = ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)})
     data = coverage.normalize_configurations(space, [{"x": 0, "y": 0}])
-    refs = coverage.normalize_configurations(space, data.values * 100)
-    (row,) = coverage.compute_pairwise_coverage(data, references=refs)["pairs"]
+    (row,) = coverage.compute_pairwise_coverage(data)["pairs"]
     assert row["max_radius"] == 1
     assert "p95_radius" not in row
 
@@ -759,11 +754,13 @@ def test_pairwise_continuous_relations_are_unsupported(mixed_conjunction):
     assert {"mean", "radii", "covered"}.isdisjoint(result)
 
     # Checking every pair covers the projection onto y and z with x hidden.
-    rows = coverage.compute_pairwise_coverage(data, bins=2, references=data)["pairs"]
+    rows = coverage.compute_pairwise_coverage(data, bins=2)["pairs"]
     for row in rows:
         assert row["radius_unsupported"] is True and row["max_radius"] is None
         assert row["radius_detail"] == result["detail"]
-        assert row["occupancy"] == 0.25 and row["mmd"] == 0.0
+        assert row["occupancy"] == 0.25 and row["observed_dd"] is None
+        assert row["reference_dd"] is None and row["dd_unsupported"]
+        assert row["dd_detail"] == result["detail"]
 
 
 def test_pairwise_large_discrete_grid_is_enumerated_across_distance_batches():

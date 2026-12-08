@@ -136,7 +136,7 @@ def test_model_cache_survives_geometry_settings_but_not_new_objectives(tmp_path,
     budget = scoring.score_coverage_candidates(
         run, 0, str(tmp_path), {**OPTIONS, "number_of_candidates": 27}
     )
-    assert len(calls) == 2 and len(budget["recommendations"]) == 27
+    assert len(calls) == 2 and len(budget["distance_candidates"]) == 27
     assert budget["full_space_candidates"] == first["full_space_candidates"]
     assert budget["stage_keys"] == first["stage_keys"]
     fitted = scoring.fit_candidate_kde(run, 0, str(tmp_path))
@@ -426,7 +426,7 @@ def test_global_scoring_without_holes_uses_one_fit_and_bounded_batches(tmp_path,
     assert result["candidates"] == result["holes"] == []
     assert result["supply"]["initial_count"] == 2050
     assert sum(batches) == len(result["full_space_candidates"])
-    assert len(result["recommendations"]) == 20
+    assert [c["bin"] for c in result["distance_candidates"]] == [1, 2, 3, 4, 5] * 4
     for candidate in result["full_space_candidates"]:
         assert candidate["kde_score"] == candidate["configuration"]["x"]
         assert candidate["relative_score"] == candidate["kde_score"] - 0.5
