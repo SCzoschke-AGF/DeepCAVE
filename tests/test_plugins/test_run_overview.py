@@ -1,3 +1,4 @@
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -161,7 +162,7 @@ def test_output_layout_keeps_full_figures_in_separate_graphs():
     assert performance.children[1].id == run_overview.GRAPH_ID
     assert isinstance(base, dcc.Store)
     assert base.id == "graph_base"
-    assert importance.children[0].children == "fANOVA Feature Importance"
+    assert importance.children[0].children == "Total Effect Importance"
     chart_column, legend_column = importance.children[1].children
     importance_graph, view_control = chart_column.children
     assert importance_graph.id == "objective_importance"
@@ -185,7 +186,7 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
 
     def importance(_run, rows, **kwargs):
         assert kwargs["objective_id"] == objective_id
-        samples.append(rows)
+        samples.append((rows, kwargs.get("total_effect", False)))
         return {"objective": {"x": 0.75}, "cost": {"x": 0.25}, "errors": {}}
 
     assert run_overview.calculate_importances is cost_efficiency.calculate_importances
@@ -195,8 +196,10 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
     outputs = run_overview.RunOverview.process(run, inputs)
     cost_inputs = {"objective_id": objective_id, "trials": "budget:1", "importance_view": 1}
     cost_outputs = cost_efficiency.CostEfficiency.process(run, cost_inputs)
-    assert samples[0] == samples[1]
-    assert [row["history_id"] for row in samples[0]] == [1, 2]
+    (overview_rows, overview_total_effect), (cost_rows, cost_total_effect) = samples
+    assert overview_total_effect and not cost_total_effect
+    assert overview_rows == cost_rows
+    assert [row["history_id"] for row in overview_rows] == [1, 2]
     rendered = run_overview.RunOverview.load_outputs(run, inputs, outputs)
     figure = rendered["graph"]["figure"]
     assert figure.layout.height == 500
@@ -246,12 +249,11 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
     assert figure.layout.xaxis.type == ("log" if duration == 0.01 else "linear")
     importance = rendered["objective_importance"]["figure"]
     reference = cost_efficiency.CostEfficiency.load_outputs(run, cost_inputs, cost_outputs)
-    # Compare the complete native figure, including labels, spacing, axes and typography.
-    assert importance.to_json() == reference["comparison"]["figure"].to_json()
+    assert reference["comparison"]["figure"].layout.xaxis.title.text == "Objective Importance"
     (bars,) = importance.data
     assert list(bars.x) == [0.75]
     assert list(bars.y) == ["x"]
-    assert importance.layout.xaxis.title.text == "Objective Importance"
+    assert importance.layout.xaxis.title.text == "Objective Total Effect Importance"
     assert importance.layout.annotations[0].text == "x"
     assert importance.layout.annotations[0].captureevents is True
     native = performance_cost.PerformanceCost.load_outputs(
@@ -388,8 +390,12 @@ def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
             "importances": outputs["importances"],
             "comparison": cost_efficiency.importance_comparison({"x": 0.25}, {"x": 0.75}),
         },
+        cost_label="Cost Total Effect Importance",
+        objective_label="Objective Total Effect Importance",
     )
-    objective = cost_efficiency.importance_bar_figure(run, {"x": 0.75}, "Objective Importance")
+    objective = cost_efficiency.importance_bar_figure(
+        run, {"x": 0.75}, "Objective Total Effect Importance"
+    )
     for view, expected in (("objective", objective), ("cost", cost), ("comparison", comparison)):
         rendered = run_overview.RunOverview.load_outputs(
             run, {**inputs, "importance_view": view}, outputs
@@ -406,6 +412,33 @@ def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
     assert len(calls) == 1
     assert list(comparison.data[0].x) == [0.25]
     assert list(comparison.data[0].y) == [0.75]
+
+
+def test_importance_includes_three_way_interactions_for_both_targets():
+    names = ("x", "y", "z")
+    study = DeepCAVERun(
+        "parity",
+        configspace=ConfigurationSpace(space={name: ["0", "1"] for name in names}),
+        objectives=[Objective("parity")],
+    )
+    for seed, values in product(range(25), product(range(2), repeat=3)):
+        parity = sum(values) % 2
+        study.add(
+            config={name: str(value) for name, value in zip(names, values)},
+            costs=[parity],
+            start_time=0,
+            end_time=1 + parity,
+            budget=1,
+            seed=seed,
+            status=Status.SUCCESS,
+        )
+
+    importances = run_overview.RunOverview.process(
+        study, {"objective_id": 0, "budget_id": 0}
+    )["importances"]
+    assert importances["errors"] == {}
+    for target in ("cost", "objective"):
+        assert importances[target] == pytest.approx(dict.fromkeys(names, 1.0))
 
 
 @pytest.mark.parametrize("view", ["objective", "cost", "comparison"])

@@ -48,11 +48,9 @@ from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
 from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
-    add_colorbar_label,
     analysis_graph,
     analysis_toolbar_item,
     bin_label,
-    horizontal_colorbar,
     style_analysis_panel,
 )
 from deepcave.utils.interaction_screening import get_cached_fanova, save_cached_fanova
@@ -89,8 +87,6 @@ PANEL_HEIGHT = 480
 TRIALS_PANEL_HEIGHT = PANEL_HEIGHT
 COVERAGE_PANEL_HEIGHT = PANEL_HEIGHT
 PANEL_BOTTOM_MARGIN = 94
-ENRICHMENT_TOP_MARGIN = 16
-ENRICHMENT_BOTTOM_MARGIN = 125
 MAX_ANNOTATED_X_BINS = 15
 MAX_ANNOTATED_Y_BINS = 6
 CACHE_SCHEMA_VERSION = 2
@@ -703,19 +699,14 @@ def _elite_enrichment_figure(
     elite_threshold: float,
     elite_proportion: float,
     threshold_unit: str = "",
-    *,
-    right_colorbar: bool = False,
 ) -> go.Figure:
     """Build the joint-bin elite-enrichment heatmap using the existing bins."""
-    colorbar = (
-        {
-            **RIGHT_COLORBAR,
-            "title": {"text": "Elite enrichment", "side": "right", "font": {"size": 11}},
-            "nticks": 6,
-        }
-        if right_colorbar
-        else horizontal_colorbar()
-    )
+    colorbar = {
+        **RIGHT_COLORBAR,
+        "title": {"text": "Elite enrichment", "side": "right", "font": {"size": 11}},
+        "nticks": 6,
+        "ticksuffix": "×",
+    }
     show_cell_text = len(x_labels) <= MAX_ANNOTATED_X_BINS and len(y_labels) <= MAX_ANNOTATED_Y_BINS
     observed_enrichments = [
         float(cell["elite_rate_pct"]) / 100 / elite_proportion
@@ -826,7 +817,7 @@ def _elite_enrichment_figure(
                 f"Elite threshold: {elite_threshold:.6g}{threshold_unit}<extra></extra>"
             ),
             showscale=True,
-            colorbar={**colorbar, "ticksuffix": "×"},
+            colorbar=colorbar,
             xgap=2,
             ygap=2,
         )
@@ -834,17 +825,13 @@ def _elite_enrichment_figure(
     style_analysis_panel(
         figure,
         height=PANEL_HEIGHT,
-        bottom=PANEL_BOTTOM_MARGIN if right_colorbar else ENRICHMENT_BOTTOM_MARGIN,
+        bottom=PANEL_BOTTOM_MARGIN,
         show_legend=False,
-        top=ENRICHMENT_TOP_MARGIN,
+        top=16,
         left=100,
         right=20,
     )
     figure.update_layout(annotations=annotations, plot_bgcolor="#eef1f5")
-    if not right_colorbar:
-        add_colorbar_label(
-            figure, "Elite enrichment", PANEL_HEIGHT, ENRICHMENT_BOTTOM_MARGIN, ENRICHMENT_TOP_MARGIN
-        )
     figure.update_xaxes(
         title_text=hyperparameter_name_1,
         type="category",
@@ -873,8 +860,6 @@ def _objective_median_figure(
     hyperparameter_name_2: str,
     objective_name: str,
     optimize: str,
-    *,
-    right_colorbar: bool = False,
 ) -> go.Figure:
     """Build the empirical median contour, retaining the categorical heatmap fallback."""
     x_labels = [axis["label"] for axis in axes_1]
@@ -892,15 +877,11 @@ def _objective_median_figure(
         "z": objective_medians,
         "colorscale": COLOR_SCALE,
         "reversescale": optimize == "lower",
-        "colorbar": (
-            {
-                **RIGHT_COLORBAR,
-                "title": {"text": objective_name, "side": "right", "font": {"size": 11}},
-                "nticks": 6,
-            }
-            if right_colorbar
-            else horizontal_colorbar()
-        ),
+        "colorbar": {
+            **RIGHT_COLORBAR,
+            "title": {"text": objective_name, "side": "right", "font": {"size": 11}},
+            "nticks": 6,
+        },
         "customdata": objective_customdata,
         "hovertemplate": (
             f"{hyperparameter_name_1} bin: %{{customdata[0]}}<br>"
@@ -975,10 +956,9 @@ def _objective_median_figure(
             categoryarray=y_labels,
         )
 
-    bottom = PANEL_BOTTOM_MARGIN if right_colorbar else 125
-    style_analysis_panel(figure, height=PANEL_HEIGHT, bottom=bottom, top=16, left=100, right=20)
-    if not right_colorbar:
-        add_colorbar_label(figure, objective_name, PANEL_HEIGHT, bottom=bottom, top=16)
+    style_analysis_panel(
+        figure, height=PANEL_HEIGHT, bottom=PANEL_BOTTOM_MARGIN, top=16, left=100, right=20
+    )
     figure.update_xaxes(
         title_text=hyperparameter_name_1,
         **_bin_axis_ticks(x_labels, x_tick_coordinates if use_contour else x_labels),
@@ -1231,7 +1211,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                 return _interaction_placeholder(no_durations), title
             panel = view if view in ("elite", "median") else "trials"
             figure = self._pair_analysis_figure(
-                run, inputs, outputs, DURATION_LABEL, "lower", panel, right_colorbar=True
+                run, inputs, outputs, DURATION_LABEL, "lower", panel
             )
             return figure, title
 
@@ -1731,8 +1711,6 @@ class TwoDimensionalAnalysis(DynamicPlugin):
         label: str,
         optimize: str,
         panel: str,
-        *,
-        right_colorbar: bool = False,
     ) -> go.Figure:
         """Render the selected empirical view for either analysis target."""
         hyperparameter_name_1 = inputs["hyperparameter_name_1"]
@@ -1763,7 +1741,6 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                 outputs["elite_threshold"],
                 float(inputs["elite_proportion"]),
                 " s" if label == DURATION_LABEL else "",
-                right_colorbar=right_colorbar,
             )
             revision_panel = "enrichment"
         else:
@@ -1777,7 +1754,6 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                 hyperparameter_name_2,
                 label,
                 optimize,
-                right_colorbar=right_colorbar,
             )
             revision_panel = "objective"
         analysis_revision = (

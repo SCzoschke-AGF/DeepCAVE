@@ -3194,11 +3194,11 @@ table.table.exclude-head tbody {
     left: calc(0.7rem + 1px);
     bottom: calc(0.7rem + 1px);
     right: calc(0.7rem + 1px);
-    height: 3.7rem;
+    height: 4.25rem;
     box-sizing: border-box;
     padding-left: var(--coverage-pair-control-indent);
     display: grid;
-    grid-template-columns: minmax(0, 220px) minmax(0, 200px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 360px) minmax(0, 200px) minmax(0, 1fr);
     grid-template-rows: auto 1px auto;
     gap: 0.25rem 0.875rem;
     align-content: center;
@@ -3212,7 +3212,7 @@ table.table.exclude-head tbody {
 }
 
 .coverage-pair-slot .coverage-pair-panel-footer {
-    min-height: 3.7rem;
+    min-height: 4.25rem;
     border-top: 0;
 }
 
@@ -3226,7 +3226,7 @@ table.table.exclude-head tbody {
 }
 
 .coverage-pair-cell-control .multi-metrics-segmented {
-    grid-template-columns: 0.7fr 1fr 1.4fr;
+    grid-template-columns: 0.65fr 0.9fr 1.25fr 1.8fr;
 }
 
 .coverage-pair-trial-control > * {
@@ -3247,7 +3247,10 @@ table.table.exclude-head tbody {
 }
 
 .coverage-pair-scatter-footer .multi-metrics-segmented .form-check-label {
-    padding: 0 0.35rem;
+    height: 100%;
+    min-height: 27px;
+    padding: 0.15rem 0.35rem;
+    line-height: 1.15;
     white-space: normal;
     text-align: center;
 }
@@ -3255,7 +3258,7 @@ table.table.exclude-head tbody {
 @container (max-width: 450px) {
     .coverage-pair-scatter-footer {
         --coverage-pair-control-indent: 0px;
-        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     }
 
     .coverage-pair-scatter-footer .multi-metrics-segmented .form-check-label {
@@ -3266,11 +3269,11 @@ table.table.exclude-head tbody {
 
 @container (max-width: 340px) {
     .coverage-pair-scatter-footer {
-        height: 7.4rem;
+        height: 9.5rem;
     }
 
     .coverage-pair-slot .coverage-pair-panel-footer {
-        min-height: 7.4rem;
+        min-height: 9.5rem;
     }
 
     .coverage-pair-scatter-footer .multi-metrics-segmented {

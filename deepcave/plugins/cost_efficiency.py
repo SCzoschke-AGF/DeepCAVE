@@ -57,7 +57,7 @@ def importance_bar_figure(
     *,
     selected_parameter: Optional[str] = None,
 ) -> go.Figure:
-    """Render reusable main-effect bars with selectable parameter labels."""
+    """Render importance bars with selectable parameter labels."""
     colors = {name: get_color(index) for index, name in enumerate(run.configspace.keys())}
     if values:
         names = sorted(values, key=lambda name: (-values[name], name))
@@ -105,14 +105,19 @@ def importance_bar_figure(
 
 
 def importance_figures(
-    run: AbstractRun, outputs: Dict[str, Any], parameter: Optional[str] = None
+    run: AbstractRun,
+    outputs: Dict[str, Any],
+    parameter: Optional[str] = None,
+    *,
+    cost_label: str = "Cost Importance",
+    objective_label: str = "Objective Importance",
 ) -> List[go.Figure]:
-    """Prepare horizontal cost main effects and the objective-versus-cost comparison."""
+    """Prepare horizontal cost importance bars and the objective-versus-cost comparison."""
     importance = outputs["importances"]
     colors = {name: get_color(index) for index, name in enumerate(run.configspace.keys())}
     cost, objective = importance["cost"], importance["objective"]
     cost_figure = importance_bar_figure(
-        run, cost, "Cost Importance", importance["errors"].get("cost")
+        run, cost, cost_label, importance["errors"].get("cost")
     )
 
     comparison = outputs["comparison"]
@@ -139,12 +144,12 @@ def importance_figures(
                 "color": "black",
                 "width": [2 if name == parameter else 0 for name in names],
             },
-            hovertemplate="%{text}<br>Cost Importance: %{x:.4f}"
-            "<br>Objective Importance: %{y:.4f}<extra></extra>",
+            hovertemplate=f"%{{text}}<br>{cost_label}: %{{x:.4f}}"
+            f"<br>{objective_label}: %{{y:.4f}}<extra></extra>",
         )
     )
     style_analysis(scatter, show_legend=False)
-    scatter.update_layout(xaxis_title="Cost Importance", yaxis_title="Objective Importance")
+    scatter.update_layout(xaxis_title=cost_label, yaxis_title=objective_label)
     return [cost_figure, scatter]
 
 

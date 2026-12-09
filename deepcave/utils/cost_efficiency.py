@@ -117,6 +117,8 @@ def calculate_importances(
     n_trees: int = 16,
     objective_id: int = 0,
     targets: Sequence[str] = ("cost", "objective"),
+    *,
+    total_effect: bool = False,
 ) -> Dict[str, Any]:
     """Reuse fANOVA on identical valid trial samples for duration and objective targets.
 
@@ -126,7 +128,8 @@ def calculate_importances(
     changes neither the source run nor its configurations, and assigns constants zero importance.
     Both targets use Objective.normalize before forest fitting. Objective bounds and direction
     match the Importances analysis; duration uses the sample range and is always minimized.
-    Undefined main effects (constant targets / zero forest variance) remain unavailable.
+    By default, report main effects. Set total_effect to include interactions of every order.
+    Constant targets and zero forest variance leave importance undefined.
     """
     names = list(run.configspace.keys())
     result: Dict[str, Any] = {"cost": {}, "objective": {}, "errors": {}}
@@ -181,16 +184,23 @@ def calculate_importances(
             # fANOVA reads only configspace and get_encoded_data from this read-only adapter.
             evaluator = fANOVA(adapter)  # type: ignore[arg-type]
             evaluator.calculate(objectives=[], budget=0, n_trees=n_trees, seed=0)
-            raw = evaluator.get_importances([name for name in names if name not in constants])
+            varying = [name for name in names if name not in constants]
+            if total_effect:
+                scores = evaluator.get_total_effect_importances(varying)
+            else:
+                scores = {
+                    name: effect[0] for name, effect in evaluator.get_importances(varying).items()
+                }
             result[target] = {
-                name: float(effect[0]) for name, effect in raw.items() if np.isfinite(effect[0])
+                name: float(score) for name, score in scores.items() if np.isfinite(score)
             }
             result[target].update({name: 0.0 for name in constants})
-            if not raw or len(result[target]) != len(names):
+            if not scores or len(result[target]) != len(names):
                 result[target] = {}
-                result["errors"][
-                    target
-                ] = "Insufficient variation to estimate finite fANOVA main effects."
+                effect_label = "total effects" if total_effect else "main effects"
+                result["errors"][target] = (
+                    f"Insufficient variation to estimate finite fANOVA {effect_label}."
+                )
         except (RuntimeError, ValueError, TypeError) as error:
             result["errors"][target] = f"fANOVA unavailable: {error}"
     return result

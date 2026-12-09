@@ -91,6 +91,12 @@ from deepcave.utils.global_objective import objective_display_name
 
 PREFIX = "search_space_coverage"
 PAIR_MATRIX_TITLE = "Pairwise Parameter Matrix"
+CELL_COLORING_OPTIONS = (
+    ("None", "none"),
+    ("Density", "density"),
+    ("Performance", "performance"),
+    ("Performance: Coverage Radius", "coverage-radius"),
+)
 
 ANALYSES = {
     "forecast": ("Trial forecast", "Forecast additional random trials to complete coverage."),
@@ -847,11 +853,7 @@ class SearchSpaceCoverage(Plugin):
                                                             id=_id("cell-coloring"),
                                                             options=[
                                                                 {"label": label, "value": value}
-                                                                for label, value in (
-                                                                    ("None", "none"),
-                                                                    ("Density", "density"),
-                                                                    ("Performance", "performance"),
-                                                                )
+                                                                for label, value in CELL_COLORING_OPTIONS
                                                             ],
                                                             value="density",
                                                             className="multi-metrics-segmented",
@@ -1080,6 +1082,7 @@ class SearchSpaceCoverage(Plugin):
                         [
                             dbc.Tabs(
                                 [
+                                    dbc.Tab(global_view, label="Global", tab_id="global"),
                                     dbc.Tab(
                                         html.Section(
                                             html.Div(id=_id("univariate-overview")),
@@ -1094,7 +1097,6 @@ class SearchSpaceCoverage(Plugin):
                                         tab_id="pairwise",
                                         active_tab_class_name="coverage-pair-tab-active",
                                     ),
-                                    dbc.Tab(global_view, label="Global", tab_id="global"),
                                 ],
                                 id=_id("tabs"),
                                 active_tab="univariate",
@@ -1394,11 +1396,7 @@ class SearchSpaceCoverage(Plugin):
                         "value": value,
                         "disabled": value == "none" and trial_markers == "none",
                     }
-                    for label, value in (
-                        ("None", "none"),
-                        ("Density", "density"),
-                        ("Performance", "performance"),
-                    )
+                    for label, value in CELL_COLORING_OPTIONS
                 ],
                 [
                     {
@@ -1441,13 +1439,21 @@ class SearchSpaceCoverage(Plugin):
                 _elite_trials(run, proportion) if trial_markers == "elites" else (None, None)
             )
             objective_values, objective_label, objective_optimize = (
-                _objective_values(run) if cell_coloring == "performance" else (None, None, "lower")
+                _objective_values(run)
+                if cell_coloring in ("performance", "coverage-radius")
+                else (None, None, "lower")
             )
+            result = _pair_result(entry, context)
+            if (
+                cell_coloring == "coverage-radius"
+                and _current(entry, context).get("fingerprint") != data.fingerprint
+            ):
+                result = None
             panel = _scatter(
                 data,
                 x,
                 y,
-                _pair_result(entry, context),
+                result,
                 elite_indices=elite_indices,
                 elite_label=elite_label,
                 objective_values=objective_values,

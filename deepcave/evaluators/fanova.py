@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import itertools as it
 
 import numpy as np
+from scipy.stats import qmc
 
 from deepcave.constants import COMBINED_COST_NAME
 from deepcave.evaluators.epm.fanova_forest import FanovaForest
@@ -120,6 +121,46 @@ class fANOVA:
         # Get model and train it
         self._model = FanovaForest(self.cs, n_trees=n_trees, seed=seed)
         self._model.train(X, Y)
+
+    def get_total_effect_importances(self, hp_names: List[str]) -> Dict[str, float]:
+        """Average each tree's normalized conditional variance over sampled contexts."""
+        if not hp_names:
+            return {}
+
+        forest = self._model
+        variances = forest.trees_total_variance
+        trees = [t for t, variance in enumerate(variances) if np.isfinite(variance) and variance > 0]
+        if not trees:
+            return dict.fromkeys(hp_names, float("nan"))
+
+        # Sample the same encoded product domain that fANOVA uses for integration.
+        contexts = qmc.Sobol(d=len(forest.bounds), scramble=True, seed=0).random_base2(8)
+        for i, (lower, upper) in enumerate(forest.bounds):
+            unit = contexts[:, i]
+            contexts[:, i] = (
+                np.floor(unit * lower) if np.isnan(upper) else lower + unit * (upper - lower)
+            )
+
+        marginal_stat = forest._model.marginal_prediction_stat_of_tree
+        importances = {}
+        for name in hp_names:
+            index = self.cs.index_of[name]
+            samples = contexts.copy()
+            samples[:, index] = np.nan
+            rows = samples.tolist()
+            effects = []
+            for tree in trees:
+                # A parameter with no split in this tree cannot affect its prediction.
+                if len(forest.all_midpoints[tree][index]) == 1:
+                    effects.append(0.0)
+                    continue
+                conditional_variances = [
+                    marginal_stat(tree, row).variance_population()
+                    for row in rows
+                ]
+                effects.append(np.mean(conditional_variances) / variances[tree])
+            importances[name] = float(np.clip(np.mean(effects), 0.0, 1.0))
+        return importances
 
     def screen_interactions(
         self, hp_names: Optional[List[str]] = None, top_k: int = 5

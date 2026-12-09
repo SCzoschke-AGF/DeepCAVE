@@ -2,7 +2,7 @@ Run Overview
 ============
 
 Summarizes the selected run and objective with Performance vs. Computational Cost
-and fANOVA Feature Importance.
+and Total Effect Importance from the fitted fANOVA forests.
 
 The main plot shows the objective of each successful trial against its duration in seconds.
 A narrow horizontal histogram on the right shows the distribution of these same trials,
@@ -27,10 +27,11 @@ The segmented Importance control below the importance plot switches between
 Objective Importance bars (the default),
 Cost Importance bars, and a scatterplot with Cost Importance on the x-axis and
 Objective Importance on the y-axis. Switching views reuses the calculated estimates.
-Feature importance estimates main effects for the objective and trial duration using valid
-trials at the overview's selected budget.
+For each parameter, the total effect includes its main effect and every interaction involving
+it. Effects can sum to more than 100% because parameters share interactions. The estimate
+uses valid trials at the selected budget and averages over 256 Sobol samples in the encoded
+fANOVA search space.
 Both targets are normalized before forest fitting: the objective uses its bounds and
 optimization direction, matching the Importances analysis; duration uses the selected trial
 range and is minimized. The plotted trial values remain in their original units.
-The native importance figures are reused with their original labels and styling.
 Unavailable importance estimates are explained in the plot.

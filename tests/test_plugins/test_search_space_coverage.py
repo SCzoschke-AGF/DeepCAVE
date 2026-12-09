@@ -2092,15 +2092,83 @@ def test_scatter_layers_are_independent_and_cannot_both_be_disabled(run, colorin
 
 
 @pytest.mark.parametrize(
-    "coloring,markers", [("density", "all"), ("none", "all"), ("density", "none")]
+    "coloring,markers",
+    [("density", "all"), ("none", "all"), ("density", "none"), ("coverage-radius", "none")],
 )
 def test_toolbar_disables_only_the_empty_combination(callbacks, coloring, markers):
     registered, queue, _ = callbacks
     callback = next(callback for callback in registered if callback.__name__ == "scatter_options")
     cells, trials = callback(coloring, markers)
-    assert [option["disabled"] for option in cells] == [markers == "none", False, False]
+    assert [option["disabled"] for option in cells] == [markers == "none", False, False, False]
+    assert cells[-1]["label"] == "Performance: Coverage Radius"
+    assert cells[-1]["value"] == "coverage-radius"
     assert [option["disabled"] for option in trials] == [coloring == "none", False, False]
     assert not queue.calls
+
+
+@pytest.mark.parametrize("optimize", ["lower", "upper"])
+def test_coverage_radius_colors_overlaps_by_best_trial(callbacks, run, monkeypatch, optimize):
+    registered, queue, _ = callbacks
+    run.get_objectives = lambda: [SimpleNamespace(name="Score", optimize=optimize)]
+    run.get_objective_id = lambda _: 0
+    for trial, cost in zip(run.history, [1.0, 3.0]):
+        trial.costs = [cost]
+
+    def reject_grid(*args, **kwargs):
+        pytest.fail("Radius mode drew a grid")
+
+    monkeypatch.setattr(views, "_pair_grid", reject_grid)
+    callback = next(callback for callback in registered if callback.__name__ == "scatter")
+    panel, _ = callback(
+        {"run_id": run.id}, "y", "x", None, cell_coloring="coverage-radius", trial_markers="none"
+    )
+    graph, legend = panel.children[0].children
+    figure = graph.figure
+    assert figure.layout.yaxis.scaleanchor == "x"
+    assert not figure.layout.xaxis.showgrid
+    assert "Reference coverage radius" in visible_text(legend)
+    assert "Score" in visible_text(legend)
+    assert "Trials per cell" not in visible_text(legend)
+    (trace,) = figure.data
+    expected_order = [3.0, 1.0] if optimize == "lower" else [1.0, 3.0]
+    assert list(trace.marker.color) == expected_order
+    assert list(trace.marker.opacity) == [0, 0]
+    assert len(figure.layout.shapes) == 2
+    for shape, cx, cy in zip(figure.layout.shapes, trace.x, trace.y):
+        assert shape.type == "circle"
+        # Two reference sites are at (0.25, 0.5) and (0.75, 0.5) in the unit square.
+        radius = np.hypot(0.25, 0.5)
+        assert (shape.x0, shape.x1, shape.y0, shape.y1) == pytest.approx(
+            (cx - radius, cx + radius, cy - radius, cy + radius)
+        )
+    color_scale = "Viridis_r" if optimize == "lower" else "Viridis"
+    positions = [1, 0] if optimize == "lower" else [0, 1]
+    assert [shape.fillcolor for shape in figure.layout.shapes] == views.sample_colorscale(
+        color_scale, positions
+    )
+    assert not queue.calls
+
+
+def test_coverage_radius_represents_zero_radius_as_points():
+    space = ConfigurationSpace(space={"x": ["a", "b"], "y": (0, 1)})
+    data = normalize_configurations(
+        space, [{"x": x, "y": y} for x in ("a", "b") for y in (0, 1)]
+    )
+    panel = views._scatter(
+        data,
+        "x",
+        "y",
+        objective_values=[1, None, 2, 3],
+        cell_coloring="coverage-radius",
+        trial_markers="none",
+    )
+    graph, legend = panel.children[1].children
+    assert "0.00%" in visible_text(legend)
+    assert not graph.figure.layout.shapes
+    (trace,) = graph.figure.data
+    assert list(trace.marker.color) == [3, 2, 1]
+    assert list(trace.marker.opacity) == [1, 1, 1]
+    assert tuple(graph.figure.layout.xaxis.ticktext) == ("a", "b")
 
 
 @pytest.mark.parametrize("indices", [[], [99]])
@@ -2742,9 +2810,9 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     assert not any("update-button" in name for name in ids)
     tabs = next(c for c in components if getattr(c, "id", None) == suite._id("tabs"))
     assert [tab.label for tab in tabs.children] == [
+        "Global",
         "Univariate",
         "Pairwise",
-        "Global",
     ]
     assert tabs.active_tab == "univariate"
     assert suite._id("overview") not in ids
@@ -2862,6 +2930,7 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         {"label": "None", "value": "none"},
         {"label": "Density", "value": "density"},
         {"label": "Performance", "value": "performance"},
+        {"label": "Performance: Coverage Radius", "value": "coverage-radius"},
     ]
     assert marker_control.id == suite._id("trial-markers")
     assert marker_control.value == "all"

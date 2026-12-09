@@ -444,6 +444,10 @@ def test_cost_callbacks_show_duration_of_best_trial(monkeypatch, tmp_path):
         figure, title = render_pair_view("run", "x", "y", 4, 0, 0.25, mode)
         assert title == heading
         assert figure.data[0].type == "heatmap"
+        colorbar = figure.data[0].colorbar
+        assert colorbar.orientation == "v"
+        assert colorbar.x == 1
+        assert colorbar.title.side == "right"
     assert [call.args[-1] for call in render_figure.call_args_list] == ["elite", "median"]
 
     evaluator = SimpleNamespace(
@@ -495,7 +499,7 @@ def test_dense_empirical_axes_match_coverage_label_style():
     for figure in figures:
         assert figure.layout.margin.l == 100
         assert figure.layout.margin.r == 20
-        assert figure.layout.margin.b == 125
+        assert figure.layout.margin.b == analysis.PANEL_BOTTOM_MARGIN
         for axis in (figure.layout.xaxis, figure.layout.yaxis):
             assert len(axis.tickvals) == 5
             assert all("<br>" in label for label in axis.ticktext)
@@ -1121,8 +1125,7 @@ def test_numeric_outputs_use_contour_and_preserve_missing_cells(monkeypatch):
     assert "Elite enrichment: %{z:.2f}×" in elite_rate_figure.data[0].hovertemplate
     assert "Elite rate: %{customdata[2]:.1f}%" in elite_rate_figure.data[0].hovertemplate
     assert elite_rate_figure.data[0].showscale is True
-    assert elite_rate_figure.data[0].colorbar.orientation == "h"
-    assert elite_rate_figure.layout.annotations[-1].text == "Elite enrichment"
+    assert elite_rate_figure.data[0].colorbar.title.text == "Elite enrichment"
     assert elite_rate_figure.data[0].colorbar.ticksuffix == "×"
     assert objective_figure.data[0].type == "contour"
     assert objective_figure.data[0].connectgaps is False
@@ -1139,12 +1142,15 @@ def test_numeric_outputs_use_contour_and_preserve_missing_cells(monkeypatch):
     assert trials_colorbar.ypad == 0
     assert trials_colorbar.title.side == "right"
     assert trials_figure.layout.height == analysis.TRIALS_PANEL_HEIGHT
-    assert objective_figure.data[0].colorbar.orientation == "h"
+    for figure in (elite_rate_figure, objective_figure):
+        colorbar = figure.data[0].colorbar
+        assert colorbar.orientation == "v"
+        assert colorbar.x == 1
+        assert colorbar.title.side == "right"
     assert trials_colorbar.title.text == "Accuracy"
     assert trials_figure.layout.annotations == ()
-    (colorbar_label,) = objective_figure.layout.annotations
-    assert colorbar_label.text == "Accuracy"
-    assert colorbar_label.y < 0
+    assert objective_figure.data[0].colorbar.title.text == "Accuracy"
+    assert objective_figure.layout.annotations == ()
     assert all(
         figure.layout.title.text is None
         for figure in (trials_figure, elite_rate_figure, objective_figure)
@@ -1281,9 +1287,8 @@ def test_enrichment_distinguishes_observed_zero_from_an_empty_bin():
     assert figure.layout.xaxis.scaleanchor is None
     assert all("<br>" not in label for label in figure.layout.xaxis.ticktext)
     assert figure.layout.xaxis.title.standoff == 10
-    assert figure.layout.margin.b == analysis.ENRICHMENT_BOTTOM_MARGIN
-    assert figure.layout.annotations[-1].text == "Elite enrichment"
-    assert figure.layout.annotations[-1].y < 0
+    assert figure.layout.margin.b == analysis.PANEL_BOTTOM_MARGIN
+    assert "Elite enrichment" not in annotation_text
 
     figure_with_twenty_percent_elite = analysis._elite_enrichment_figure(
         cells,

@@ -1,4 +1,4 @@
-"""Single-run objective summary with trial duration and fANOVA main effects."""
+"""Single-run objective summary with trial duration and fANOVA total effects."""
 
 from typing import Any, Callable, Dict, List, Optional
 
@@ -35,13 +35,15 @@ IMPORTANCE_OPTIONS = [
 GRAPH_ID = "run_overview-graph-output"
 HIGHLIGHT_ID = "run_overview-highlight_mode-input"
 TOP_PERCENT_ID = "run_overview-top_percent-input"
+COST_IMPORTANCE_LABEL = "Cost Total Effect Importance"
+OBJECTIVE_IMPORTANCE_LABEL = "Objective Total Effect Importance"
 
 
 class RunOverview(CostOverTime):
     """Summarize the globally selected run without additional comparison runs."""
 
     id = "run_overview"
-    processing_version = 1
+    processing_version = 2
     name = "Run Overview"
     activate_run_selection = True
     allow_additional_runs = False
@@ -180,12 +182,14 @@ class RunOverview(CostOverTime):
 
     @staticmethod
     def process(run: AbstractRun, inputs: Dict[str, Any]) -> Dict[str, Any]:
-        """Reuse computational-cost data and objective importance samples."""
+        """Estimate objective and duration total effects from the selected trials."""
         outputs = {"performance_cost": performance_cost_data(run, inputs)}
         rows = [dict(row) for row in outputs["performance_cost"]["trials"]]
         for row in rows:
             row["configuration"] = dict(run.get_config(row["config_id"]))
-        outputs["importances"] = calculate_importances(run, rows, objective_id=inputs["objective_id"])
+        outputs["importances"] = calculate_importances(
+            run, rows, objective_id=inputs["objective_id"], total_effect=True
+        )
         return outputs
 
     @staticmethod
@@ -210,7 +214,7 @@ class RunOverview(CostOverTime):
                     analysis_graph(GRAPH_ID, 500, config.FIGURE_DOWNLOAD_SCALE),
                 ),
                 analysis_card(
-                    "fANOVA Feature Importance",
+                    "Total Effect Importance",
                     dbc.Row(
                         [
                             dbc.Col(
@@ -258,13 +262,15 @@ class RunOverview(CostOverTime):
                         importance["cost"], importance["objective"]
                     ),
                 },
+                cost_label=COST_IMPORTANCE_LABEL,
+                objective_label=OBJECTIVE_IMPORTANCE_LABEL,
             )
         else:
             target = "cost" if importance_view == "cost" else "objective"
             importance_figure = importance_bar_figure(
                 run,
                 importance[target],
-                "Cost Importance" if target == "cost" else "Objective Importance",
+                COST_IMPORTANCE_LABEL if target == "cost" else OBJECTIVE_IMPORTANCE_LABEL,
                 importance["errors"].get(target),
             )
         legend = []

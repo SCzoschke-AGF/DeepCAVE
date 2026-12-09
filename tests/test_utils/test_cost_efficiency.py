@@ -117,7 +117,8 @@ def test_elite_summary_and_zero_duration_ratio_are_json_safe():
     assert elite_summary([{"duration": 0}, {"duration": 1}])["ratio"] is None
 
 
-def test_fanova_adapter_preserves_constant_parent_conditions_and_source_run():
+@pytest.mark.parametrize("total_effect", [False, True])
+def test_fanova_adapter_preserves_constant_parent_conditions_and_source_run(total_effect):
     cs = ConfigurationSpace(space={"fixed": Constant("fixed", "on"), "x": (0.0, 1.0)})
     cs.add(EqualsCondition(cs["x"], cs["fixed"], "on"))
     run = DeepCAVERun("importance", configspace=cs, objectives=[Objective("score")])
@@ -130,7 +131,7 @@ def test_fanova_adapter_preserves_constant_parent_conditions_and_source_run():
         }
         for index in range(30)
     ]
-    results = calculate_importances(run, rows, n_trees=4)
+    results = calculate_importances(run, rows, n_trees=4, total_effect=total_effect)
     assert results["errors"] == {}
     for target in ("cost", "objective"):
         assert results[target]["x"] == pytest.approx(1)

@@ -12,7 +12,13 @@ from dash.dash_table.Format import Format, Scheme
 from plotly.colors import sample_colorscale, unlabel_rgb
 from scipy.stats import kstest
 
-from deepcave.evaluators.coverage import DEFAULT_BINS, CoverageData, _pair_grid
+from deepcave.evaluators.coverage import (
+    DEFAULT_BINS,
+    CoverageAxis,
+    CoverageData,
+    _pair_grid,
+    _pair_projection,
+)
 from deepcave.evaluators.pairwise_geometry import pair_geometry
 from deepcave.runs.group import Group
 from deepcave.utils.sampling import mapped_method
@@ -1766,14 +1772,23 @@ def _cell_legend(
     coloring: str,
     highlight_empty: bool,
     performance_trace: Optional[go.Scatter] = None,
+    reference_radius: Optional[float] = None,
 ) -> Any:
     """Build the legend for the selected cell coloring."""
     if coloring == "none":
         return html.Div(className="coverage-cell-legend", **{"aria-hidden": "true"})
     levels = CELL_DENSITY_LEVELS
     scale = []
-    if coloring == "performance":
-        levels = [CELL_DENSITY_LEVELS[0]]
+    heading = "Trials per cell"
+    if coloring in ("performance", "coverage-radius"):
+        if coloring == "performance":
+            heading = "Cell performance"
+            levels = [CELL_DENSITY_LEVELS[0]]
+        else:
+            heading = "Reference coverage radius"
+            if reference_radius is not None:
+                heading += f" · {reference_radius:.2%}"
+            levels = []
         if performance_trace is not None:
             marker = performance_trace.marker
             low, high = marker.cmin, marker.cmax
@@ -1795,7 +1810,7 @@ def _cell_legend(
             ]
     return html.Aside(
         [
-            html.H5("Cell performance" if coloring == "performance" else "Trials per cell"),
+            html.H5(heading),
             *scale,
             html.Div(
                 [
@@ -1879,6 +1894,138 @@ def _performance_cells(
     return trace, shapes
 
 
+def _radius_axis(axis: CoverageAxis) -> Dict[str, Any]:
+    """Label an axis using its coordinates in the pairwise distance metric."""
+    options: Dict[str, Any] = dict(
+        type="linear", range=[0, 1], constrain="domain", showgrid=False, zeroline=False
+    )
+    if axis.size is not None:
+        ranks = np.unique(np.linspace(0, axis.size - 1, min(axis.size, 6), dtype=int))
+        ticks = ranks / max(1, axis.size - 1)
+        if axis.kind == "categorical":
+            ticks = ranks
+            options["range"] = [-0.5, axis.size - 0.5]
+        options.update(
+            tickmode="array", tickvals=ticks, ticktext=list(map(str, axis.values_at(ranks)))
+        )
+    return options
+
+
+def _radius_performance_figure(
+    data: CoverageData,
+    columns: List[int],
+    result: Optional[Dict],
+    objective_values: Optional[List[Any]],
+    objective_label: Optional[str],
+    optimize: str,
+    trial_markers: str,
+    elite_indices: Optional[List[int]],
+) -> tuple:
+    """Draw objective-colored disks at the reference radius in the pair projection."""
+    x, y = [data.axes[column] for column in columns]
+    figure = _pair_figure(go.Figure(), x.name, y.name)
+    figure.update_xaxes(**_radius_axis(x))
+    figure.update_yaxes(**_radius_axis(y), scaleanchor="x", scaleratio=1)
+    pair = next(
+        (
+            row
+            for row in (result or {}).get("pairs", [])
+            if {row["x"], row["y"]} == {x.name, y.name}
+        ),
+        {},
+    )
+    active = np.isfinite(data.points[:, columns]).all(axis=1)
+    radius = pair.get("reference_max_radius")
+    if "reference_max_radius" not in pair:
+        reference = pair_geometry(data, columns, active).get("reference")
+        radius = reference["radius"] if reference else None
+
+    costs = np.asarray(objective_values, dtype=float)
+    if objective_values:
+        active &= np.isfinite(costs)
+    if not objective_values or not active.any():
+        figure.add_annotation(
+            text="No finite objective values for this parameter pair.",
+            showarrow=False,
+            x=0.5,
+            y=0.5,
+            xref="paper",
+            yref="paper",
+        )
+        return figure, None, radius
+
+    indices = np.flatnonzero(active)
+    order = np.argsort(costs[indices] * (-1 if optimize == "lower" else 1), kind="stable")
+    indices = indices[order]
+    costs = costs[indices]
+    points = _pair_projection(data, columns, active).points[order]
+    low, high = float(costs.min()), float(costs.max())
+    if low == high:
+        low, high = low - 0.5, high + 0.5
+    scale = "Viridis_r" if optimize == "lower" else "Viridis"
+    colors = sample_colorscale(scale, ((costs - low) / (high - low)).tolist())
+    if radius is None:
+        figure.add_annotation(
+            text="Reference coverage radius is unavailable for this pair.",
+            showarrow=False,
+            x=0.5,
+            y=1,
+            xref="paper",
+            yref="paper",
+            yanchor="top",
+            bgcolor="rgba(255,255,255,0.9)",
+        )
+    elif radius > 0:
+        # The reported pair radius is normalized by the unit-square diagonal.
+        r = float(radius * np.sqrt(2))
+        figure.update_layout(
+            shapes=[
+                dict(
+                    type="circle",
+                    x0=cx - r,
+                    x1=cx + r,
+                    y0=cy - r,
+                    y1=cy + r,
+                    fillcolor=color,
+                    line=dict(width=0),
+                    layer="below",
+                )
+                for (cx, cy), color in zip(points, colors)
+            ]
+        )
+
+    elites = set(elite_indices or [])
+    trace = go.Scatter(
+        x=points[:, 0],
+        y=points[:, 1],
+        mode="markers",
+        name=objective_label or "Objective",
+        marker=dict(
+            size=7,
+            color=costs,
+            colorscale=scale,
+            cmin=low,
+            cmax=high,
+            showscale=False,
+            line=dict(color="white", width=1),
+            opacity=[
+                1 if radius == 0 or trial_markers == "all" or index in elites else 0
+                for index in indices
+            ],
+        ),
+        customdata=[
+            [str(data.values[index][x.name]), str(data.values[index][y.name]), cost]
+            for index, cost in zip(indices, costs)
+        ],
+        hovertemplate=(
+            f"{escape(x.name)}: %{{customdata[0]}}<br>{escape(y.name)}: %{{customdata[1]}}<br>"
+            f"{escape(objective_label or 'Objective')}: %{{customdata[2]:.4g}}<extra></extra>"
+        ),
+    )
+    figure.add_trace(trace)
+    return figure, trace, radius
+
+
 def _pair_supports_ideal_binning(data: CoverageData, x: str, y: str) -> bool:
     """Offer ideal binning for distinct axes with continuous support."""
     continuous = {axis.name for axis in data.axes if axis.size is None}
@@ -1911,6 +2058,34 @@ def _scatter(
         )
     i, j = names.index(x), names.index(y)
     columns = [i, j]
+    if cell_coloring == "coverage-radius":
+        figure, trace, radius = _radius_performance_figure(
+            data,
+            columns,
+            result,
+            objective_values,
+            objective_label,
+            objective_optimize,
+            trial_markers,
+            elite_indices,
+        )
+        legend = _cell_legend(cell_coloring, False, trace, radius)
+        if radius and any(
+            data.axes[column].kind == "categorical" and (data.axes[column].size or 0) > 2
+            for column in columns
+        ):
+            legend.children.append(
+                html.Small(
+                    "Circles use category positions as a visual guide. "
+                    "All category mismatches have the same distance."
+                )
+            )
+        return _pair_panel(
+            f"{x} × {y}" + (f" · {elite_label}" if elite_label else ""),
+            None,
+            html.Div([_pair_graph(figure), legend], className="coverage-pair-scatter"),
+            class_name="coverage-pair-scatter-panel",
+        )
     indices = (
         np.flatnonzero(np.isfinite(data.points[:, columns]).all(axis=1))
         if ideal_binning and _pair_supports_ideal_binning(data, x, y)
