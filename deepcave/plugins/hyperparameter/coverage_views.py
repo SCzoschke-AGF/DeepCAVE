@@ -1964,6 +1964,9 @@ def _radius_performance_figure(
         low, high = low - 0.5, high + 0.5
     scale = "Viridis_r" if optimize == "lower" else "Viridis"
     colors = sample_colorscale(scale, ((costs - low) / (high - low)).tolist())
+    elites = set(elite_indices or [])
+    if trial_markers == "elites":
+        colors = [color if index in elites else "#b8b8b8" for index, color in zip(indices, colors)]
     if radius is None:
         figure.add_annotation(
             text="Reference coverage radius is unavailable for this pair.",
@@ -1994,7 +1997,6 @@ def _radius_performance_figure(
             ]
         )
 
-    elites = set(elite_indices or [])
     trace = go.Scatter(
         x=points[:, 0],
         y=points[:, 1],
@@ -2002,7 +2004,7 @@ def _radius_performance_figure(
         name=objective_label or "Objective",
         marker=dict(
             size=7,
-            color=costs,
+            color=colors if radius == 0 and trial_markers == "elites" else costs,
             colorscale=scale,
             cmin=low,
             cmax=high,

@@ -2107,7 +2107,8 @@ def test_toolbar_disables_only_the_empty_combination(callbacks, coloring, marker
 
 
 @pytest.mark.parametrize("optimize", ["lower", "upper"])
-def test_coverage_radius_colors_overlaps_by_best_trial(callbacks, run, monkeypatch, optimize):
+@pytest.mark.parametrize("markers", ["none", "elites"])
+def test_coverage_radius_colors_overlaps_by_best_trial(callbacks, run, monkeypatch, optimize, markers):
     registered, queue, _ = callbacks
     run.get_objectives = lambda: [SimpleNamespace(name="Score", optimize=optimize)]
     run.get_objective_id = lambda _: 0
@@ -2120,7 +2121,7 @@ def test_coverage_radius_colors_overlaps_by_best_trial(callbacks, run, monkeypat
     monkeypatch.setattr(views, "_pair_grid", reject_grid)
     callback = next(callback for callback in registered if callback.__name__ == "scatter")
     panel, _ = callback(
-        {"run_id": run.id}, "y", "x", None, cell_coloring="coverage-radius", trial_markers="none"
+        {"run_id": run.id}, "y", "x", None, cell_coloring="coverage-radius", trial_markers=markers
     )
     graph, legend = panel.children[0].children
     figure = graph.figure
@@ -2132,7 +2133,7 @@ def test_coverage_radius_colors_overlaps_by_best_trial(callbacks, run, monkeypat
     (trace,) = figure.data
     expected_order = [3.0, 1.0] if optimize == "lower" else [1.0, 3.0]
     assert list(trace.marker.color) == expected_order
-    assert list(trace.marker.opacity) == [0, 0]
+    assert list(trace.marker.opacity) == [0, 1 if markers == "elites" else 0]
     assert len(figure.layout.shapes) == 2
     for shape, cx, cy in zip(figure.layout.shapes, trace.x, trace.y):
         assert shape.type == "circle"
@@ -2143,13 +2144,15 @@ def test_coverage_radius_colors_overlaps_by_best_trial(callbacks, run, monkeypat
         )
     color_scale = "Viridis_r" if optimize == "lower" else "Viridis"
     positions = [1, 0] if optimize == "lower" else [0, 1]
-    assert [shape.fillcolor for shape in figure.layout.shapes] == views.sample_colorscale(
-        color_scale, positions
-    )
+    expected_colors = views.sample_colorscale(color_scale, positions)
+    if markers == "elites":
+        expected_colors[0] = "#b8b8b8"
+    assert [shape.fillcolor for shape in figure.layout.shapes] == expected_colors
     assert not queue.calls
 
 
-def test_coverage_radius_represents_zero_radius_as_points():
+@pytest.mark.parametrize("markers", ["none", "elites"])
+def test_coverage_radius_represents_zero_radius_as_points(markers):
     space = ConfigurationSpace(space={"x": ["a", "b"], "y": (0, 1)})
     data = normalize_configurations(
         space, [{"x": x, "y": y} for x in ("a", "b") for y in (0, 1)]
@@ -2160,13 +2163,18 @@ def test_coverage_radius_represents_zero_radius_as_points():
         "y",
         objective_values=[1, None, 2, 3],
         cell_coloring="coverage-radius",
-        trial_markers="none",
+        trial_markers=markers,
+        elite_indices=[0] if markers == "elites" else None,
     )
     graph, legend = panel.children[1].children
     assert "0.00%" in visible_text(legend)
     assert not graph.figure.layout.shapes
     (trace,) = graph.figure.data
-    assert list(trace.marker.color) == [3, 2, 1]
+    if markers == "elites":
+        (elite_color,) = views.sample_colorscale("Viridis_r", [0])
+        assert list(trace.marker.color) == ["#b8b8b8", "#b8b8b8", elite_color]
+    else:
+        assert list(trace.marker.color) == [3, 2, 1]
     assert list(trace.marker.opacity) == [1, 1, 1]
     assert tuple(graph.figure.layout.xaxis.ticktext) == ("a", "b")
 
