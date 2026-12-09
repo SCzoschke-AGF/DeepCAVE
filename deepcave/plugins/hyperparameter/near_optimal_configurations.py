@@ -26,7 +26,7 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 from ConfigSpace.hyperparameters import CategoricalHyperparameter, Constant
-from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
+from dash import Input, Output, State, dash_table, dcc, html
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 from scipy.cluster.hierarchy import dendrogram, linkage
@@ -53,30 +53,22 @@ from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
 from deepcave.utils.global_objective import objective_display_name
-from deepcave.utils.analysis_layout import analysis_graph, style_analysis_panel
+from deepcave.utils.analysis_layout import analysis_graph, analysis_toolbar_item, style_analysis_panel
 from deepcave.utils.configspace import normalized_configuration_matrix
 from deepcave.utils.hash import string_to_hash
-from deepcave.utils.layout import get_select_options, help_button
+from deepcave.utils.layout import get_select_options
 
 ANALYSIS_DATA_ID = "near-optimal-analysis-data"
 HEATMAP_ID = "near-optimal-heatmap"
 DIVERSITY_ID = "near-optimal-diversity"
 HEATMAP_ORDER_ID = "near-optimal-heatmap-order"
-IMPORTANCE_ID = "near-optimal-importance"
 CONSTRAINTS_ID = "near-optimal-constraints"
 CLUSTER_DETAIL_ID = "near-optimal-cluster-detail"
 CLUSTER_COORDINATES_ID = "near-optimal-cluster-coordinates"
 CLUSTER_COORDINATES_MODE_ID = "near-optimal-cluster-coordinates-mode"
-PARAMETER_STORE_ID = "near-optimal-parameter"
 TRIAL_TABLE_ID = "near-optimal-trials"
-TRIAL_SEARCH_ID = "near-optimal-trial-search"
-TOP_CRITERION_PANEL_ID = "near-optimal-top-criterion-panel"
-ABSOLUTE_CRITERION_PANEL_ID = "near-optimal-absolute-criterion-panel"
-RELATIVE_CRITERION_PANEL_ID = "near-optimal-relative-criterion-panel"
-SELECTION_COUNT_ID = "near-optimal-selection-count"
-SELECTION_SHARE_ID = "near-optimal-selection-share"
 DIVERSITY_PERCENT_PRESETS = (*TOP_PERCENT_PRESETS, 50, 75, 100)
-SELECTION_RANGE_ID = "near-optimal-selection-range"
+DEFAULT_TOP_PERCENT = "5"
 
 HEATMAP_LIMIT = 100
 PRIMARY_GRAPH_HEIGHT = 396
@@ -208,48 +200,12 @@ def _criterion_label(criterion: str, value: float) -> str:
     return f"Within relative Δ {value:g}%"
 
 
-def _selection_preview(
-    run: AbstractRun,
-    objective_id: int,
-    criterion: str,
-    criterion_value: float,
-) -> Dict[str, Any]:
-    """Build the inexpensive selection summary shown above the full analysis."""
-    objective = run.get_objective(objective_id)
-    if objective is None:
-        raise ValueError("The selected objective is not available.")
-
-    values = []
-    trial_ids = []
-    for history_index, trial in enumerate(run.history):
-        value = trial.costs[objective_id]
-        if (
-            trial.status != Status.SUCCESS
-            or value is None
-            or not np.isfinite(value)
-        ):
-            continue
-        values.append(float(value))
-        trial_ids.append(int(trial.additional.get("optuna_trial_number", history_index)))
-
-    if not values:
-        return {"selected": 0, "eligible": 0, "share": 0.0, "minimum": None, "maximum": None}
-
-    selected_indices = select_near_optimal_indices(
-        values,
-        trial_ids,
-        objective.optimize,
-        criterion,
-        criterion_value,
-    )
-    selected_values = np.asarray([values[index] for index in selected_indices], dtype=float)
-    return {
-        "selected": len(selected_indices),
-        "eligible": len(values),
-        "share": len(selected_indices) / len(values),
-        "minimum": float(np.min(selected_values)),
-        "maximum": float(np.max(selected_values)),
-    }
+def _parse_top_percent(value: Any) -> Optional[float]:
+    try:
+        percent = float(str(value).replace(",", "."))
+    except ValueError:
+        return None
+    return percent if 0 < percent <= 100 else None
 
 
 def _profile_value(values: Sequence[Any], categorical: bool) -> str:
@@ -1656,25 +1612,16 @@ def _page_layout(data: Dict[str, Any]) -> Component:
     warnings = []
     if data["metric_warning"]:
         warnings.append(dbc.Alert(data["metric_warning"], color="warning", className="py-2"))
-    constraints_height = _constraints_panel_height(data)
     analysis_token = _cache_analysis_data(data)
     return html.Div(
         [
             dcc.Store(id=ANALYSIS_DATA_ID, data=analysis_token),
-            dcc.Store(
-                id=PARAMETER_STORE_ID,
-                data=(
-                    data["profile_parameters"][0]
-                    if data["profile_parameters"]
-                    else data["parameters"][0]
-                ),
-            ),
             html.Div(
                 [
                     html.Span("Rashomon Set Analysis", className="near-optimal-subtitle__name"),
                     html.Span(
-                        "Explore how many different hyperparameter configurations achieve "
-                        "similar observed performance."
+                        "Explore how many different hyperparameter configuration families achieve "
+                        "a similar objective performance."
                     ),
                 ],
                 className="near-optimal-subtitle",
@@ -1787,59 +1734,6 @@ def _page_layout(data: Dict[str, Any]) -> Component:
                 ],
                 className="analysis-card near-optimal-primary-card near-optimal-distance-card",
             ),
-            html.Div(
-                [
-                    html.Div(
-                        "Distinct Good Configuration Regimes", className="analysis-card__header"
-                    ),
-                    _cluster_detail(data),
-                ],
-                className="analysis-card near-optimal-regimes",
-            ),
-            html.Div(
-                [
-                    html.Div(
-                        [
-                            html.Div(
-                                "Hyperparameter Constraints", className="analysis-card__header"
-                            ),
-                            _constraints_table(data),
-                        ],
-                        className="analysis-card near-optimal-secondary-card",
-                    ),
-                    html.Div(
-                        [
-                            html.Div(
-                                "Parameter Importance vs. Near-Optimal Coverage",
-                                className="analysis-card__header",
-                            ),
-                            analysis_graph(
-                                IMPORTANCE_ID, constraints_height, config.FIGURE_DOWNLOAD_SCALE
-                            ),
-                        ],
-                        className=(
-                            "analysis-card near-optimal-secondary-card "
-                            "near-optimal-importance-card"
-                        ),
-                    ),
-                ],
-                className="near-optimal-secondary-grid",
-            ),
-            html.Div(
-                [
-                    html.Div(
-                        "Trials in Selected Near-Optimal Set", className="analysis-card__header"
-                    ),
-                    dbc.Input(
-                        id=TRIAL_SEARCH_ID,
-                        placeholder="Search trials...",
-                        size="sm",
-                        className="mb-2",
-                    ),
-                    _trial_table(data),
-                ],
-                className="analysis-card near-optimal-trials",
-            ),
         ]
     )
 
@@ -1861,231 +1755,31 @@ class NearOptimalConfigurations(StaticPlugin):
 
     @staticmethod
     def get_input_layout(register: Callable) -> List[Component]:
+        elite_input_id = register("top_percent", "value", type=str)
+        distance_metric_id = register("distance_metric", ["value", "options"])
+        clusters_id = register("cluster_count", ["value", "options"])
         return [
-            html.Section(
+            html.Div(
                 [
-                    html.Div(
-                        [
-                            html.Div(
-                                html.I(className="fas fa-bullseye"),
-                                className="near-optimal-control-icon",
-                            ),
-                            html.Div(
-                                [
-                                    html.H2("Define near-optimal set"),
-                                    html.P(
-                                        "Select how to define the set of near-optimal "
-                                        "configurations based on objective values."
-                                    ),
-                                ]
-                            ),
-                        ],
-                        className="near-optimal-control-heading",
+                    analysis_toolbar_item(
+                        html.Label("Elite (%)", htmlFor=elite_input_id, className="mb-0"),
+                        dbc.Input(id=elite_input_id, type="text", inputMode="decimal", debounce=True),
+                        width="8rem",
                     ),
-                    html.Div(
-                        [
-                            html.Div(
-                                [
-                                    dbc.RadioItems(
-                                        id=register("criterion", "value"),
-                                        options=[
-                                            {"label": "Top %", "value": "top_percent"},
-                                            {"label": "Absolute Δ", "value": "absolute"},
-                                            {"label": "Relative Δ", "value": "relative"},
-                                        ],
-                                        className="near-optimal-segmented",
-                                    ),
-                                    html.Div(
-                                        [
-                                            html.Div(
-                                                [
-                                                    html.Div(
-                                                        [
-                                                            dbc.Label("Top percentage"),
-                                                            help_button(
-                                                                "Select exactly ceil(p × n) of the "
-                                                                "best eligible trials."
-                                                            ),
-                                                        ],
-                                                        className="near-optimal-field-label",
-                                                    ),
-                                                    dbc.RadioItems(
-                                                        id=register(
-                                                            "top_percent",
-                                                            ["value", "options", "disabled"],
-                                                            type=float,
-                                                        ),
-                                                        className="near-optimal-presets",
-                                                    ),
-                                                ],
-                                                id=TOP_CRITERION_PANEL_ID,
-                                            ),
-                                            html.Div(
-                                                [
-                                                    dbc.Label(
-                                                        "Maximum absolute distance from best"
-                                                    ),
-                                                    dbc.Input(
-                                                        id=register(
-                                                            "absolute_delta",
-                                                            ["value", "disabled"],
-                                                            type=float,
-                                                        ),
-                                                        type="number",
-                                                        min=0,
-                                                        step="any",
-                                                    ),
-                                                ],
-                                                id=ABSOLUTE_CRITERION_PANEL_ID,
-                                                style={"display": "none"},
-                                            ),
-                                            html.Div(
-                                                [
-                                                    dbc.Label(
-                                                        "Maximum relative distance from best (%)"
-                                                    ),
-                                                    dbc.Input(
-                                                        id=register(
-                                                            "relative_delta",
-                                                            ["value", "disabled"],
-                                                            type=float,
-                                                        ),
-                                                        type="number",
-                                                        min=0,
-                                                        step="any",
-                                                    ),
-                                                ],
-                                                id=RELATIVE_CRITERION_PANEL_ID,
-                                                style={"display": "none"},
-                                            ),
-                                        ],
-                                        className="near-optimal-criterion-value",
-                                    ),
-                                ],
-                                className="near-optimal-definition-controls",
-                            ),
-                            html.Aside(
-                                [
-                                    html.Div(
-                                        [
-                                            html.I(className="fas fa-chart-bar"),
-                                            html.Strong("Selected near-optimal set"),
-                                        ],
-                                        className="near-optimal-preview-title",
-                                    ),
-                                    html.Div(
-                                        [
-                                            html.I(className="fas fa-database"),
-                                            html.Span("Select a study to preview the trial set."),
-                                        ],
-                                        id=SELECTION_COUNT_ID,
-                                        className="near-optimal-preview-row",
-                                    ),
-                                    html.Div(
-                                        [
-                                            html.I(className="fas fa-chart-pie"),
-                                            html.Span("— of completed trials"),
-                                        ],
-                                        id=SELECTION_SHARE_ID,
-                                        className="near-optimal-preview-row",
-                                    ),
-                                    html.Div(
-                                        [
-                                            html.I(className="fas fa-chart-line"),
-                                            html.Span("Objective range: —"),
-                                        ],
-                                        id=SELECTION_RANGE_ID,
-                                        className="near-optimal-preview-row",
-                                    ),
-                                ],
-                                className="near-optimal-selection-preview",
-                            ),
-                        ],
-                        className="near-optimal-definition-grid",
+                    analysis_toolbar_item(
+                        html.Label("Distance metric", htmlFor=distance_metric_id, className="mb-0"),
+                        dbc.Select(id=distance_metric_id),
+                        width="20rem",
+                        help_text="Importance weighting uses cached global fANOVA main effects.",
+                    ),
+                    analysis_toolbar_item(
+                        html.Label("Clusters", htmlFor=clusters_id, className="mb-0"),
+                        dbc.Select(id=clusters_id),
+                        width="16rem",
+                        help_text="Choose automatic hierarchical clustering or 1–8 clusters.",
                     ),
                 ],
-                className="near-optimal-control-card near-optimal-definition-card",
-            ),
-            html.Details(
-                [
-                    html.Summary(
-                        html.Div(
-                            [
-                                html.Div(
-                                    html.I(className="fas fa-cog"),
-                                    className="near-optimal-control-icon",
-                                ),
-                                html.Div(
-                                    [
-                                        html.H2("Analysis settings"),
-                                    ]
-                                ),
-                            ],
-                            className="near-optimal-control-heading",
-                        )
-                    ),
-                    html.Div(
-                        [
-                            html.Div(
-                                [
-                                    html.Div(
-                                        [
-                                            dbc.Label("Distance metric"),
-                                            help_button(
-                                                "Importance weighting uses cached global fANOVA "
-                                                "main effects."
-                                            ),
-                                        ],
-                                        className="near-optimal-field-label",
-                                    ),
-                                    dbc.Select(
-                                        id=register("distance_metric", ["value", "options"])
-                                    ),
-                                ],
-                                className="near-optimal-setting-field",
-                            ),
-                            html.Div(
-                                [
-                                    html.Div(
-                                        [
-                                            dbc.Label("Clusters"),
-                                            help_button(
-                                                "Choose automatic hierarchical clustering or "
-                                                "1–8 clusters."
-                                            ),
-                                        ],
-                                        className="near-optimal-field-label",
-                                    ),
-                                    dbc.Select(id=register("cluster_count", ["value", "options"])),
-                                ],
-                                className="near-optimal-setting-field",
-                            ),
-                            html.Div(
-                                [
-                                    html.Div(
-                                        [
-                                            dbc.Label("Parameters"),
-                                            help_button(
-                                                "Choose the hyperparameters included in distance "
-                                                "and spread calculations."
-                                            ),
-                                        ],
-                                        className="near-optimal-field-label",
-                                    ),
-                                    dcc.Dropdown(
-                                        id=register("parameter_names", ["value", "options"]),
-                                        multi=True,
-                                        placeholder="All parameters",
-                                    ),
-                                ],
-                                className="near-optimal-setting-field",
-                            ),
-                        ],
-                        className="near-optimal-settings-grid",
-                    ),
-                ],
-                open=True,
-                className="near-optimal-control-card near-optimal-settings-card",
+                className="analysis-toolbar d-flex flex-wrap align-items-center gap-2",
             ),
         ]
 
@@ -2096,16 +1790,7 @@ class NearOptimalConfigurations(StaticPlugin):
     def load_inputs(self) -> Dict[str, Dict[str, Any]]:
         return {
             "objective_id": {"options": [], "value": None},
-            "criterion": {"value": "top_percent"},
-            "top_percent": {
-                "options": [
-                    {"label": f"{percent}%", "value": percent} for percent in TOP_PERCENT_PRESETS
-                ],
-                "value": 5,
-                "disabled": False,
-            },
-            "absolute_delta": {"value": 0.0, "disabled": True},
-            "relative_delta": {"value": 2.0, "disabled": True},
+            "top_percent": {"value": DEFAULT_TOP_PERCENT},
             "distance_metric": {
                 "options": get_select_options(
                     ["Normalized configuration distance", "Importance-weighted distance"],
@@ -2119,7 +1804,6 @@ class NearOptimalConfigurations(StaticPlugin):
                 ),
                 "value": "auto",
             },
-            "parameter_names": {"options": [], "value": []},
         }
 
     def load_dependency_inputs(
@@ -2128,23 +1812,9 @@ class NearOptimalConfigurations(StaticPlugin):
         previous_inputs: Dict[str, Any],
         inputs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        names = list(run.configspace.keys())
-        previous_run_id = previous_inputs.get("run", {}).get("value")
-        run_changed = previous_run_id is not None and previous_run_id != run.id
-
-        criterion = inputs.get("criterion", {}).get("value")
-        if criterion not in ("top_percent", "absolute", "relative"):
-            criterion = "top_percent"
-
         top_percent = inputs.get("top_percent", {}).get("value")
-        if top_percent not in TOP_PERCENT_PRESETS:
-            top_percent = 5
-        absolute_delta = inputs.get("absolute_delta", {}).get("value")
-        if absolute_delta is None or not np.isfinite(absolute_delta) or absolute_delta < 0:
-            absolute_delta = 0.0
-        relative_delta = inputs.get("relative_delta", {}).get("value")
-        if relative_delta is None or not np.isfinite(relative_delta) or relative_delta < 0:
-            relative_delta = 2.0
+        if _parse_top_percent(top_percent) is None:
+            top_percent = DEFAULT_TOP_PERCENT
 
         distance_metric = inputs.get("distance_metric", {}).get("value")
         if distance_metric not in ("normalized", "importance_weighted"):
@@ -2154,29 +1824,8 @@ class NearOptimalConfigurations(StaticPlugin):
         if cluster_count not in valid_cluster_counts:
             cluster_count = "auto"
 
-        selected = inputs.get("parameter_names", {}).get("value") or names
-        if run_changed:
-            selected = names
-        selected = [name for name in selected if name in names]
-        if not selected:
-            selected = names
         return {
-            "criterion": {"value": criterion},
-            "top_percent": {
-                "options": [
-                    {"label": f"{percent}%", "value": percent} for percent in TOP_PERCENT_PRESETS
-                ],
-                "value": top_percent,
-                "disabled": criterion != "top_percent",
-            },
-            "absolute_delta": {
-                "value": absolute_delta,
-                "disabled": criterion != "absolute",
-            },
-            "relative_delta": {
-                "value": relative_delta,
-                "disabled": criterion != "relative",
-            },
+            "top_percent": {"value": top_percent},
             "distance_metric": {
                 "options": get_select_options(
                     ["Normalized configuration distance", "Importance-weighted distance"],
@@ -2190,35 +1839,24 @@ class NearOptimalConfigurations(StaticPlugin):
                 ),
                 "value": cluster_count,
             },
-            "parameter_names": {"options": get_select_options(names), "value": selected},
         }
 
     @staticmethod
     def process(run: AbstractRun, inputs: Dict[str, Any]) -> Dict[str, Any]:
-        criterion = inputs.get("criterion")
-        if criterion not in ("top_percent", "absolute", "relative"):
-            criterion = "top_percent"
-        criterion_value = {
-            "top_percent": inputs.get("top_percent"),
-            "absolute": inputs.get("absolute_delta"),
-            "relative": inputs.get("relative_delta"),
-        }[criterion]
-        if criterion_value is None:
-            criterion_value = {"top_percent": 5.0, "absolute": 0.0, "relative": 2.0}[criterion]
+        top_percent = _parse_top_percent(inputs.get("top_percent"))
         cluster_value = inputs.get("cluster_count") or "auto"
         cluster_count = None if cluster_value == "auto" else int(cluster_value)
         objective_id = inputs.get("objective_id")
         if objective_id is None:
             objective_id = 0
-        parameter_names = inputs.get("parameter_names") or list(run.configspace.keys())
         return build_near_optimal_analysis(
             run,
             int(objective_id),
-            criterion,
-            float(criterion_value),
+            "top_percent",
+            top_percent if top_percent is not None else float(DEFAULT_TOP_PERCENT),
             inputs.get("distance_metric") or "importance_weighted",
             cluster_count,
-            parameter_names,
+            list(run.configspace.keys()),
         )
 
     @staticmethod
@@ -2236,13 +1874,6 @@ class NearOptimalConfigurations(StaticPlugin):
                 component.figure = diversity_figure(outputs)
             elif component_id == HEATMAP_ID:
                 component.figure = heatmap_figure(outputs)
-            elif component_id == IMPORTANCE_ID:
-                parameter = (
-                    outputs["profile_parameters"][0]
-                    if outputs["profile_parameters"]
-                    else outputs["parameters"][0]
-                )
-                component.figure = importance_figure(outputs, parameter)
             elif component_id == CLUSTER_COORDINATES_ID:
                 component.figure = cluster_coordinates_figure(outputs)
         return page
@@ -2250,84 +1881,7 @@ class NearOptimalConfigurations(StaticPlugin):
     @interactive
     def register_callbacks(self) -> None:
         super().register_callbacks()
-        from deepcave import app, run_handler
-
-        @app.callback(
-            [
-                Output(TOP_CRITERION_PANEL_ID, "style"),
-                Output(ABSOLUTE_CRITERION_PANEL_ID, "style"),
-                Output(RELATIVE_CRITERION_PANEL_ID, "style"),
-                Output(SELECTION_COUNT_ID, "children"),
-                Output(SELECTION_SHARE_ID, "children"),
-                Output(SELECTION_RANGE_ID, "children"),
-            ],
-            [
-                Input(self.get_internal_input_id("criterion"), "value"),
-                Input(self.get_internal_input_id("top_percent"), "value"),
-                Input(self.get_internal_input_id("absolute_delta"), "value"),
-                Input(self.get_internal_input_id("relative_delta"), "value"),
-                Input(self.get_internal_input_id("objective_id"), "value"),
-                Input("global-run-selector", "value"),
-            ],
-        )
-        def update_selection_preview(
-            criterion: str,
-            top_percent: Any,
-            absolute_delta: Any,
-            relative_delta: Any,
-            objective_id: Any,
-            run_id: Any,
-        ) -> Any:
-            criterion = criterion or "top_percent"
-            panel_styles = [
-                {} if criterion == "top_percent" else {"display": "none"},
-                {} if criterion == "absolute" else {"display": "none"},
-                {} if criterion == "relative" else {"display": "none"},
-            ]
-            placeholder = [
-                html.I(className="fas fa-database"),
-                html.Span("Select a study to preview the trial set."),
-            ]
-            if run_id is None or objective_id is None:
-                return [*panel_styles, placeholder, placeholder, placeholder]
-
-            criterion_value = {
-                "top_percent": top_percent,
-                "absolute": absolute_delta,
-                "relative": relative_delta,
-            }.get(criterion)
-            if criterion_value is None:
-                return [*panel_styles, placeholder, placeholder, placeholder]
-
-            try:
-                preview = _selection_preview(
-                    run_handler.get_run(run_id),
-                    int(objective_id),
-                    criterion,
-                    float(criterion_value),
-                )
-            except (IndexError, KeyError, RuntimeError, TypeError, ValueError):
-                return [*panel_styles, placeholder, placeholder, placeholder]
-
-            selected = preview["selected"]
-            eligible = preview["eligible"]
-            count = [
-                html.I(className="fas fa-database"),
-                html.Span([html.Strong(f"{selected:,}"), f" of {eligible:,} completed trials"]),
-            ]
-            share = [
-                html.I(className="fas fa-chart-pie"),
-                html.Span([html.Strong(f"{preview['share']:.1%}"), " of completed trials"]),
-            ]
-            if preview["minimum"] is None:
-                objective_range = "—"
-            else:
-                objective_range = f"{preview['minimum']:.4g} – {preview['maximum']:.4g}"
-            value_range = [
-                html.I(className="fas fa-chart-line"),
-                html.Span(["Objective range: ", html.Strong(objective_range)]),
-            ]
-            return [*panel_styles, count, share, value_range]
+        from deepcave import app
 
         @app.callback(
             Output(HEATMAP_ID, "figure"),
@@ -2353,54 +1907,6 @@ class NearOptimalConfigurations(StaticPlugin):
                 raise PreventUpdate
             return cluster_coordinates_figure(data, mode or "summary")
 
-        @app.callback(
-            Output(PARAMETER_STORE_ID, "data"),
-            [
-                Input({"type": "near-optimal-constraint-row", "parameter": ALL}, "n_clicks"),
-                Input(IMPORTANCE_ID, "clickData"),
-            ],
-            State(PARAMETER_STORE_ID, "data"),
-            prevent_initial_call=True,
-        )
-        def select_parameter(_row_clicks: Any, click_data: Any, current: str) -> Any:
-            if ctx.triggered_id == IMPORTANCE_ID and click_data:
-                customdata = click_data["points"][0]["customdata"]
-                return str(customdata[0] if isinstance(customdata, (list, tuple)) else customdata)
-            if isinstance(ctx.triggered_id, dict):
-                return str(ctx.triggered_id["parameter"])
-            return current or no_update
-
-        @app.callback(
-            Output(IMPORTANCE_ID, "figure"),
-            Input(PARAMETER_STORE_ID, "data"),
-            State(ANALYSIS_DATA_ID, "data"),
-            prevent_initial_call=True,
-        )
-        def highlight_selected_parameter(parameter: str, analysis_token: str) -> Any:
-            data = _get_analysis_data(analysis_token)
-            if not data:
-                raise PreventUpdate
-            return importance_figure(data, parameter)
-
-        @app.callback(
-            Output(TRIAL_TABLE_ID, "data"),
-            Input(TRIAL_SEARCH_ID, "value"),
-            State(ANALYSIS_DATA_ID, "data"),
-            prevent_initial_call=True,
-        )
-        def filter_trials(search: Any, analysis_token: str) -> Any:
-            data = _get_analysis_data(analysis_token)
-            if not data:
-                raise PreventUpdate
-            rows = data["trials"]
-            query = str(search or "").strip().lower()
-            if not query:
-                return rows
-            return [
-                row
-                for row in rows
-                if query in " ".join(str(value).lower() for value in row.values())
-            ]
 
 
 def _walk_components(component: Component) -> Any:

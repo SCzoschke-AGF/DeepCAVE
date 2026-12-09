@@ -125,69 +125,26 @@ def test_plugin_is_optuna_only():
 def test_defaults_match_primary_rashomon_workflow():
     defaults = near_optimal.NearOptimalConfigurations().load_inputs()
     assert defaults["objective_id"]["value"] is None
-    assert defaults["criterion"]["value"] == "top_percent"
-    assert defaults["top_percent"]["value"] == 5
+    assert defaults["top_percent"] == {"value": "5"}
     assert defaults["distance_metric"]["value"] == "importance_weighted"
     assert defaults["cluster_count"]["value"] == "auto"
-    assert [option["label"] for option in defaults["top_percent"]["options"]] == [
-        "1%",
-        "2%",
-        "5%",
-        "10%",
-        "20%",
-    ]
 
 
-def test_input_layout_matches_the_two_card_control_panel():
-    layout = near_optimal.NearOptimalConfigurations.get_input_layout(
+def test_input_layout_places_all_controls_in_one_toolbar():
+    [toolbar] = near_optimal.NearOptimalConfigurations.get_input_layout(
         lambda name, *_args, **_kwargs: f"test-{name}"
     )
-    components = [component for root in layout for component in near_optimal._walk_components(root)]
-    classes = {getattr(component, "className", None) for component in components}
-    ids = {getattr(component, "id", None) for component in components}
-
-    assert "near-optimal-definition-card" in " ".join(value or "" for value in classes)
-    assert "near-optimal-settings-card" in " ".join(value or "" for value in classes)
-    assert near_optimal.TOP_CRITERION_PANEL_ID in ids
-    assert near_optimal.SELECTION_COUNT_ID in ids
+    assert "analysis-toolbar" in toolbar.className.split()
+    assert "flex-wrap" in toolbar.className.split()
+    fields = [item.children[0].children for item in toolbar.children]
+    assert [(label.children.children, control.id) for label, control in fields] == [
+        ("Elite (%)", "test-top_percent"),
+        ("Distance metric", "test-distance_metric"),
+        ("Clusters", "test-cluster_count"),
+    ]
+    assert all(label.children.htmlFor == control.id for label, control in fields)
+    assert fields[0][1].inputMode == "decimal"
     assert near_optimal.NearOptimalConfigurations.button_caption == "Run analysis"
-
-
-def test_selection_preview_uses_current_criterion():
-    objective = SimpleNamespace(optimize="upper")
-    run = SimpleNamespace(
-        history=[
-            SimpleNamespace(
-                costs=[0.8],
-                status=Status.SUCCESS,
-                end_time=1.0,
-                additional={"optuna_trial_number": 3},
-            ),
-            SimpleNamespace(
-                costs=[0.9],
-                status=Status.SUCCESS,
-                end_time=2.0,
-                additional={"optuna_trial_number": 8},
-            ),
-            SimpleNamespace(
-                costs=[0.95],
-                status=Status.CRASHED,
-                end_time=3.0,
-                additional={"optuna_trial_number": 9},
-            ),
-        ],
-        get_objective=lambda objective_id: objective if objective_id == 0 else None,
-    )
-
-    preview = near_optimal._selection_preview(run, 0, "top_percent", 50)
-
-    assert preview == {
-        "selected": 1,
-        "eligible": 2,
-        "share": 0.5,
-        "minimum": 0.9,
-        "maximum": 0.9,
-    }
 
 
 def test_study_change_repopulates_every_dependent_control():
@@ -200,13 +157,9 @@ def test_study_change_repopulates_every_dependent_control():
         ],
     )
     empty_inputs = {
-        "criterion": {"value": None},
         "top_percent": {"value": None},
-        "absolute_delta": {"value": None},
-        "relative_delta": {"value": None},
         "distance_metric": {"value": None},
         "cluster_count": {"value": None},
-        "parameter_names": {"value": ["old_parameter"]},
     }
 
     populated = near_optimal.NearOptimalConfigurations().load_dependency_inputs(
@@ -215,15 +168,18 @@ def test_study_change_repopulates_every_dependent_control():
         empty_inputs,
     )
 
-    assert populated["criterion"]["value"] == "top_percent"
-    assert populated["top_percent"]["value"] == 5
-    assert len(populated["top_percent"]["options"]) == 5
+    assert populated["top_percent"] == {"value": "5"}
     assert populated["distance_metric"]["value"] == "importance_weighted"
     assert populated["cluster_count"]["value"] == "auto"
-    assert populated["parameter_names"]["value"] == ["depth", "learning_rate"]
 
 
-def test_process_recovers_safe_defaults_from_an_incomplete_panel(monkeypatch):
+@pytest.mark.parametrize(
+    ("top_percent", "expected_percent"),
+    [(None, 5.0), ("0,1", 0.1), ("2.5", 2.5), ("100", 100.0), ("101", 5.0)],
+)
+def test_process_uses_the_elite_percentage_and_all_parameters(
+    monkeypatch, top_percent, expected_percent
+):
     captured = {}
 
     def build(*args):
@@ -232,7 +188,7 @@ def test_process_recovers_safe_defaults_from_an_incomplete_panel(monkeypatch):
 
     monkeypatch.setattr(near_optimal, "build_near_optimal_analysis", build)
     run = SimpleNamespace(
-        configspace={"depth": object()},
+        configspace={"depth": object(), "learning_rate": object()},
         history=[SimpleNamespace(status=Status.SUCCESS, end_time=4.0)],
     )
 
@@ -240,11 +196,10 @@ def test_process_recovers_safe_defaults_from_an_incomplete_panel(monkeypatch):
         run,
         {
             "objective_id": None,
-            "criterion": None,
-            "top_percent": None,
+            "top_percent": top_percent,
             "cluster_count": None,
             "distance_metric": None,
-            "parameter_names": None,
+            "parameter_names": ["depth"],
         },
     )
 
@@ -252,14 +207,14 @@ def test_process_recovers_safe_defaults_from_an_incomplete_panel(monkeypatch):
     assert captured["args"][1:] == (
         0,
         "top_percent",
-        5.0,
+        expected_percent,
         "importance_weighted",
         None,
-        ["depth"],
+        ["depth", "learning_rate"],
     )
 
 
-def test_page_contains_all_analysis_panels_and_stores():
+def test_page_ends_with_the_parallel_coordinates_plot():
     payload = _payload()
     page = near_optimal._page_layout(payload)
     ids = {
@@ -272,13 +227,9 @@ def test_page_contains_all_analysis_panels_and_stores():
         near_optimal.DIVERSITY_ID,
         near_optimal.HEATMAP_ID,
         near_optimal.HEATMAP_ORDER_ID,
-        near_optimal.CONSTRAINTS_ID,
-        near_optimal.IMPORTANCE_ID,
-        near_optimal.CLUSTER_DETAIL_ID,
         near_optimal.CLUSTER_COORDINATES_ID,
         near_optimal.CLUSTER_COORDINATES_MODE_ID,
-        near_optimal.TRIAL_TABLE_ID,
-    }.issubset(ids)
+    } == ids
     assert any(
         isinstance(component, dcc.Store) for component in near_optimal._walk_components(page)
     )
@@ -310,9 +261,8 @@ def test_page_contains_all_analysis_panels_and_stores():
     }
     assert near_optimal.CLUSTER_COORDINATES_ID in distance_ids
     assert near_optimal.CLUSTER_COORDINATES_MODE_ID in distance_ids
-    assert classes.index("analysis-card near-optimal-regimes") < classes.index(
-        "near-optimal-secondary-grid"
-    )
+    assert page.children[-1] is distance_card
+    assert distance_card.children[-1].children[-1].id == near_optimal.CLUSTER_COORDINATES_ID
 
 
 def test_analysis_data_cache_uses_stable_tokens_and_can_be_cleared():
