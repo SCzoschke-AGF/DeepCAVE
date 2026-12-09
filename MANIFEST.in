@@ -7,6 +7,7 @@ include deepcave/assets/custom.css
 include deepcave/assets/average_distance.png
 include deepcave/assets/covering_radius.png
 include deepcave/assets/distribution_discrepancy.png
+include deepcave/assets/silhouette_plot.png
 include deepcave/assets/coverage_tooltip.js
 include deepcave/assets/hpo_planning_markers.js
 include deepcave/assets/hpo_planning_overlays.js

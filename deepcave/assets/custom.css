@@ -2086,38 +2086,55 @@ table.table.exclude-head tbody {
 
 .near-optimal-heatmap-body {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 9.2rem;
-    align-items: start;
-    gap: 0.5rem;
-    padding-right: 0.65rem;
+    grid-template-columns: minmax(0, 2fr) minmax(9.5rem, 1fr) clamp(14rem, 25%, 18rem);
+    gap: 0.6rem;
+    margin: 0 0.65rem;
+    padding: 0.6rem;
+    background: #f1f3f6;
+    border-radius: 0.5rem;
 }
 
 .near-optimal-distance-card {
     margin-bottom: 0.75rem;
 }
 
-.near-optimal-heatmap-body > .dash-graph {
+.near-optimal-heatmap-panel {
     min-width: 0;
+    padding: 0.65rem 0.75rem 0;
+    background: #fff;
+    border: 1px solid #d6deea;
+    border-radius: 0.45rem;
+}
+
+.near-optimal-heatmap-matrix {
+    padding-right: 0;
+}
+
+.near-optimal-silhouette-panel {
+    padding-left: 0;
+}
+
+.near-optimal-silhouette-panel > .near-optimal-heatmap-panel__title {
+    padding-left: 0.75rem;
+}
+
+.near-optimal-silhouette-popover {
+    width: calc(453px + 0.5rem + 2px);
+    max-width: calc(100vw - 2rem);
 }
 
 .near-optimal-heatmap-sidebar {
-    min-height: 20.9rem;
-    max-height: 23.5rem;
-    overflow-y: auto;
-    margin-top: 0.5rem;
-    padding: 0.75rem 0.6rem;
-    border: 1px solid #e8edf5;
-    border-radius: 0.375rem;
+    padding-bottom: 0.75rem;
     color: #303a64;
     font-family: Arial, sans-serif;
     font-size: 0.68rem;
 }
 
-.near-optimal-heatmap-sidebar__title,
+.near-optimal-heatmap-panel__title,
 .near-optimal-heatmap-order label {
-    color: #161f59;
+    color: #283452;
     font-size: 0.75rem;
-    font-weight: 700;
+    font-weight: 600;
 }
 
 .near-optimal-cluster-legend {
@@ -2144,10 +2161,59 @@ table.table.exclude-head tbody {
     white-space: nowrap;
 }
 
+.near-optimal-cluster-distances {
+    margin-top: 0.8rem;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 2px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.near-optimal-cluster-distances caption {
+    caption-side: top;
+    padding: 0 0 0.3rem;
+    color: #283452;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.near-optimal-cluster-distances thead td {
+    width: 1.25rem;
+}
+
+.near-optimal-distance-row {
+    white-space: nowrap;
+}
+
+.near-optimal-distance-row::before {
+    display: inline-block;
+    width: 0.45rem;
+    height: 0.45rem;
+    margin-inline-end: 0.25rem;
+    border-radius: 50%;
+    background: var(--cluster-color);
+    vertical-align: middle;
+    content: "";
+}
+
+.near-optimal-cluster-distances td span {
+    display: grid;
+    aspect-ratio: 1;
+    place-items: center;
+    border-radius: 0.2rem;
+    background: #f1f3f6;
+    color: #101827;
+    font-size: 0.58rem;
+    font-weight: 600;
+}
+
 .near-optimal-heatmap-order {
-    margin-top: 1.75rem;
-    padding-top: 1rem;
-    border-top: 1px solid #e1e8f2;
+    margin-top: 0.9rem;
+    padding-top: 0.7rem;
+    border-top: 1px solid #dfe5ef;
 }
 
 .near-optimal-heatmap-order label {
@@ -2366,6 +2432,37 @@ table.table.exclude-head tbody {
     padding: 0.75rem;
 }
 
+.near-optimal-regime-panel {
+    width: 50%;
+}
+
+#near-optimal-regime-stability .node-rect[style*="fill-opacity: 0;"] {
+    visibility: hidden;
+}
+
+/* Show only the end of each newcomer link, beside the receiving regime bar. */
+#near-optimal-regime-stability .sankey-link[style*="fill: rgb(168, 178, 193);"] {
+    clip-path: inset(0 0 0 calc(100% - 8px)) fill-box;
+    fill-opacity: 1 !important;
+    stroke: none !important;
+    pointer-events: none;
+}
+
+.near-optimal-regime-legend {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    font-size: 0.75rem;
+}
+
+.near-optimal-regime-legend::before {
+    width: 0.625rem;
+    height: 0.625rem;
+    background: #a8b2c1;
+    content: "";
+}
+
 .near-optimal-cluster-plot-toolbar {
     display: flex;
     align-items: center;
@@ -2392,16 +2489,23 @@ table.table.exclude-head tbody {
     }
 }
 
-@media (max-width: 620px) {
+@media (max-width: 900px) {
     .near-optimal-heatmap-body {
-        grid-template-columns: minmax(0, 1fr);
-        padding-right: 0;
+        grid-template-columns: minmax(0, 3fr) minmax(9.5rem, 1fr);
+    }
+
+    .near-optimal-regime-panel {
+        width: 100%;
     }
 
     .near-optimal-heatmap-sidebar {
-        min-height: 0;
-        max-height: none;
-        margin: 0 0.75rem 0.75rem;
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 620px) {
+    .near-optimal-heatmap-body {
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .near-optimal-cluster-plot-toolbar {

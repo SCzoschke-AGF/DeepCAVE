@@ -13,8 +13,10 @@ from ConfigSpace.hyperparameters import (
     UniformIntegerHyperparameter,
 )
 from plotly.utils import PlotlyJSONEncoder
+from sklearn.feature_selection import mutual_info_regression
 
 from deepcave import config
+from deepcave.evaluators import parameter_dependencies as evaluator
 from deepcave.evaluators.parameter_dependencies import (
     conditional_effect,
     encode_parameter,
@@ -112,7 +114,9 @@ def test_expected_counts_and_relative_deviations_explain_same_joint_table():
     "counts", [np.zeros((2, 2)), np.array([[1, 0], [0, 0]]), np.array([[3, 2]])]
 )
 def test_empty_single_observation_and_constant_marginal_are_unavailable(counts):
-    assert sampling_dependency(counts)["score"] is None
+    result = sampling_dependency(counts)
+    assert result["score"] is None
+    assert result["mi_nats"] is None
 
 
 @pytest.mark.parametrize(
@@ -241,45 +245,159 @@ def test_sampling_includes_failures_repeats_and_missing_objectives_and_is_object
     json.dumps(first, allow_nan=False)
 
 
-def test_matrix_and_sorted_ranking_clicks_select_same_pair_and_diagonal_is_ignored():
-    assert analysis.selection_updates(
-        {"matrix_click": {"points": [{"x": "category", "y": "x"}]}}
-    ) == {"target": {"value": "x"}, "conditioning": {"value": "category"}}
-    assert analysis.selection_updates({"ranking_cell": {"row": 999, "row_id": "category"}}) == {
-        "conditioning": {"value": "category"}
+def test_dependency_heatmaps_use_the_expected_type_specific_scores():
+    run = _run()
+    run.configspace.add(
+        [
+            CategoricalHyperparameter("group", ["left", "right"]),
+            UniformFloatHyperparameter("y", 0, 1),
+        ]
+    )
+    values = np.linspace(0.01, 0.99, 24)
+    levels = (values >= 0.35).astype(int)
+    run.configs = {
+        i: {"x": x, "y": x, "category": level, "group": level, "fixed": 1}
+        for i, (x, level) in enumerate(zip(values, np.where(levels, "right", "left")))
     }
-    assert analysis.selection_updates({"matrix_click": {"points": [{"x": "x", "y": "x"}]}}) == {}
+    active_singleton = len(values)
+    run.configs[active_singleton] = {
+        "x": 0.05, "y": None, "category": "never sampled", "group": None, "fixed": 1
+    }
+    run.configs[active_singleton + 1] = {
+        "x": None, "y": None, "category": "left", "group": None, "fixed": 1
+    }
+    run.history = [
+        Trial(i, 0, -1, [1.0, 0.8], 0, i, i + 1, Status.SUCCESS, {})
+        for i in run.configs
+    ]
+    continuous_bits = mutual_info_regression(values[:, None], values, random_state=0)[0] / np.log(2)
+    mixed_mi = mutual_info_regression(
+        levels[:, None], values, discrete_features=True, random_state=0
+    )[0]
+    probabilities = np.bincount(levels) / len(levels)
+    entropy = -np.sum(probabilities * np.log(probabilities))
+
+    for n_bins in (2, 8):
+        outputs = analysis.ParameterDependencies.process(run, dict(_inputs(), n_bins=n_bins))
+        continuous, mixed, categorical = (
+            analysis.matrix_figure(outputs, matrix).data[0]
+            for matrix, _ in analysis.DEPENDENCY_HEATMAPS
+        )
+        assert continuous.x == continuous.y == ("x", "y")
+        assert mixed.y == continuous.y
+        assert mixed.x == categorical.x == categorical.y == ("category", "fixed", "group")
+        assert np.isnan(continuous.z.diagonal()).all()
+        assert np.isnan(categorical.z.diagonal()).all()
+        assert continuous.z[0, 1] == continuous.z[1, 0] == pytest.approx(continuous_bits)
+        assert mixed.z[0, 0] == pytest.approx(np.clip(mixed_mi / entropy, 0, 1))
+        assert np.isnan(mixed.z[0, 1])
+        assert categorical.z[0, 2] == categorical.z[2, 0] == pytest.approx(1)
+        assert (continuous.zmin, continuous.zmax) == pytest.approx((0, continuous_bits))
+        assert continuous.colorbar.title.text == "MI (bits)"
+        for heatmap in (mixed, categorical):
+            assert heatmap.colorscale == continuous.colorscale
+            assert (heatmap.zmin, heatmap.zmax) == (0, 1)
+            assert "MI (bits): %{customdata[0]" in heatmap.hovertemplate
+        assert mixed.customdata[0, 0] == pytest.approx((mixed_mi / np.log(2), len(values) + 1))
+        assert categorical.customdata[0, 2] == pytest.approx((entropy / np.log(2), len(values)))
+        assert continuous.customdata[0, 1] == pytest.approx((continuous_bits, len(values)))
 
 
-def test_dependency_controls_retain_target_and_choose_distinct_valid_conditioner():
+def test_zero_continuous_mi_has_a_single_tick_and_is_distinct_from_unavailable():
+    outputs = {
+        "names": ["x", "y", "z"],
+        "continuous_names": ["x", "y", "z"],
+        "pairs": {
+            key: {
+                "dependency": {"n": 2},
+                "continuous_dependency": {"score": score, "mi_nats": score},
+            }
+            for key, score in (("0:1", 0.0), ("0:2", None), ("1:2", None))
+        },
+    }
+    figure = analysis.matrix_figure(outputs, "continuous_matrix")
+    heatmap = figure.data[0]
+    assert heatmap.zmax == heatmap.zmin == heatmap.z[0, 1] == 0
+    assert heatmap.colorbar.tickvals == (0,)
+    assert np.isnan(heatmap.z[0, 2])
+    assert {(a.x, a.y, a.text) for a in figure.layout.annotations} == {
+        ("z", "x", "N/A"), ("z", "y", "N/A"), ("x", "z", "N/A"), ("y", "z", "N/A")
+    }
+
+
+def test_mixed_score_clips_estimate_to_one_and_rejects_insufficient_samples(monkeypatch):
+    monkeypatch.setattr(
+        evaluator, "mutual_info_regression", lambda *args, **kwargs: np.array([2.0])
+    )
+    target = pd.Series([0.1, 0.2, 0.3, 0.4])
+    assert evaluator.continuous_dependency(pd.Series(list("aabb")), target, True) == (2.0, 1.0)
+    assert evaluator.continuous_dependency(pd.Series(list("aabc")), target, True) == (None, None)
+    assert evaluator.continuous_dependency(target[:1], target[:1], False) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "matrix,x,y",
+    [
+        ("continuous_matrix", "y", "x"),
+        ("mixed_matrix", "category", "x"),
+        ("categorical_matrix", "category", "group"),
+    ],
+)
+def test_heatmap_clicks_select_the_pair(matrix, x, y):
+    assert analysis.selection_updates(
+        {f"{matrix}_click": {"points": [{"x": x, "y": y}]}}
+    ) == {"target": {"value": y}, "conditioning": {"value": x}}
+
+
+def test_heatmap_diagonal_click_is_ignored():
+    assert analysis.selection_updates(
+        {"continuous_matrix_click": {"points": [{"x": "x", "y": "x"}]}}
+    ) == {}
+
+
+def test_dependency_controls_require_a_valid_pair_from_a_heatmap_click():
     plugin = analysis.ParameterDependencies()
     inputs = plugin.load_inputs()
     inputs["target"]["value"] = "x"
     inputs["conditioning"]["value"] = "x"
     result = plugin.load_dependency_inputs(_run(), {}, inputs)
-    assert result["target"]["value"] == "x"
-    assert result["conditioning"]["value"] != "x"
+    assert result["target"]["value"] is None
+    assert result["conditioning"]["value"] is None
     assert result["objective_id"]["value"] == 0
+    inputs.update(
+        plugin.load_input_updates(
+            {"mixed_matrix_click": {"points": [{"x": "category", "y": "x"}]}}
+        )
+    )
+    result = plugin.load_dependency_inputs(_run(), {}, inputs)
+    assert result["target"]["value"] == "x"
+    assert result["conditioning"]["value"] == "category"
 
 
 def test_registered_output_order_matches_rendered_content_and_display_filters_reuse_cache():
     plugin = analysis.ParameterDependencies()
     assert plugin.outputs == [
-        ("matrix", "figure"),
+        ("continuous_matrix", "figure"),
+        ("mixed_matrix", "figure"),
+        ("categorical_matrix", "figure"),
         ("pair_title", "children"),
-        ("joint", "figure"),
-        ("deviation", "figure"),
-        ("ranking", "data"),
-        ("diagnostics", "children"),
-        ("conditional", "figure"),
         ("support", "figure"),
+        ("deviation", "figure"),
+        ("conditional", "figure"),
     ]
     run, inputs = _run(), _inputs()
     outputs = plugin.process(run, inputs)
+    initial = plugin.load_outputs(run, dict(inputs, target=None, conditioning=None), outputs)
+    assert len(initial) == len(plugin.outputs)
+    assert initial[1].data
+    assert initial[3] == "Click a heatmap cell to select a parameter pair."
+    assert not initial[4].data
+    assert not initial[5].data
     rendered = plugin.load_outputs(run, inputs, outputs)
     assert len(rendered) == len(plugin.outputs)
-    assert rendered[1] == "x × category"
-    assert {row["id"] for row in rendered[4]} == {"category", "fixed"}
+    assert not rendered[0].data
+    assert rendered[0].layout.annotations[0].text == "No parameter pairs of this type."
+    assert rendered[3] == "x × category"
     # Rendering must be serializable even for missing objectives and constant parameters.
     json.dumps(rendered, cls=PlotlyJSONEncoder)
     nested = {key: {"value": value} for key, value in inputs.items()}

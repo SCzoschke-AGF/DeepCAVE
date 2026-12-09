@@ -259,8 +259,6 @@ def test_variance_plots_are_rendered_after_button_click(monkeypatch):
         trials_figure,
         cost_figure,
         duration_figure,
-        coverage_figure,
-        _,
     ) = analysis.OneDimensionalAnalysis.load_outputs(run, base_inputs, outputs)
     assert variance_calls == []
 
@@ -281,7 +279,6 @@ def test_variance_plots_are_rendered_after_button_click(monkeypatch):
             "x": None,
         }
     assert "No valid completed trials" in duration_figure.layout.annotations[0].text
-    assert not coverage_figure.layout.annotations
     assert [trace.type for trace in trials_figure.data] == ["scatter"] * 7
     assert trials_figure.data[0].marker.color == importance_figure.data[0].marker.color[0]
     assert trials_figure.data[0].marker.colorscale is None
@@ -545,23 +542,19 @@ def test_output_layout_keeps_variance_control_in_objective_plot():
         lambda name, *_args, **_kwargs: registered.append(name) or name
     )
 
-    objective, cost, coverage_row, importance_selection = layout
+    objective, cost, importance_selection = layout
     assert importance_selection.id == analysis.IMPORTANCE_SELECTION_ID
-    (coverage_section,) = coverage_row.children
-    sections = [objective, cost, coverage_section]
+    sections = [objective, cost]
     assert [section.children[0].children for section in sections] == [
         "Objective",
         "Cost",
-        "Coverage",
     ]
-    objective_grid, cost_grid, coverage = [section.children[1] for section in sections]
+    objective_grid, cost_grid = [section.children[1] for section in sections]
     assert registered == [
         "importance_graph",
         "trials_graph",
         "cost_importance",
         "parameter_duration",
-        "coverage_graph",
-        "coverage_metrics",
     ]
     for grid, graph_ids in ((objective_grid, registered[:2]), (cost_grid, registered[2:4])):
         assert grid.className == "analysis-grid analysis-grid--one-dimensional"
@@ -575,12 +568,6 @@ def test_output_layout_keeps_variance_control_in_objective_plot():
             assert graph.className == "one-dimensional-primary-graph"
             assert "height" not in graph.style
             assert "minHeight" not in graph.style
-    assert coverage_row.className == objective_grid.className
-    graph, metrics = coverage.children
-    assert [graph.id, metrics.id] == registered[4:]
-    assert coverage.className == "analysis-card"
-    assert graph.style["width"] == "100%"
-    assert "flex-wrap" in metrics.className.split()
     trials_graph, footer = objective_grid.children[1].children
     assert "one-dimensional-trials-card" in objective_grid.children[1].className.split()
     assert trials_graph.id == "trials_graph"
@@ -692,7 +679,7 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
 
     analysis.clear_one_dimensional_figure_cache()
     cached = {key: value for key, value in first.items() if key != "importances"}
-    importance, trials, cost, duration, coverage, metrics = (
+    importance, trials, cost, duration = (
         analysis.OneDimensionalAnalysis.load_outputs(run, inputs, cached)
     )
     assert importance.data[0].x is not None
@@ -704,14 +691,6 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert [trace.name for trace in duration.data[1:]] == [
         "25th–75th percentile",
         "Binned median",
-    ]
-    assert coverage.data[0].type == "bar"
-    assert sum(coverage.data[0].y) == 12
-    assert any(label.text == "<b>Largest gap · 8.33%</b>" for label in coverage.layout.annotations)
-    assert [tuple(item.children for item in metric.children[:2]) for metric in metrics] == [
-        ("Largest Gap", "8.33%"),
-        ("Equidistant Gap (Ref)", "7.69%"),
-        ("Gap Ratio", "1.1×"),
     ]
     assert calls == [1, 1]
 
@@ -729,7 +708,7 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert changed_parameter_variance.data[0].name == "x"
     assert changed_elite_variance == variance
 
-    _, marked_trials, _, marked_duration, _, _ = analysis.OneDimensionalAnalysis.load_outputs(
+    _, marked_trials, _, marked_duration = analysis.OneDimensionalAnalysis.load_outputs(
         run, {**inputs, "mark_elite": True}, cached
     )
     for unmarked, marked in ((trials, marked_trials), (duration, marked_duration)):
@@ -742,16 +721,11 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert calls == [1, 1]
 
     analysis.clear_one_dimensional_figure_cache()
-    _, _, _, duration, coverage, metrics = analysis.OneDimensionalAnalysis.load_outputs(
+    _, _, _, duration = analysis.OneDimensionalAnalysis.load_outputs(
         run, {**inputs, "hyperparameter_name": "kind"}, second
     )
     assert duration.layout.xaxis.title.text == "kind"
     assert duration.data[0].type == "box"
-    assert list(coverage.data[0].x) == ["a", "b"]
-    assert [tuple(item.children for item in metric.children[:2]) for metric in metrics] == [
-        ("Values Observed", "2 / 2"),
-        ("Unseen Values", 0),
-    ]
     assert calls == [1, 1]
 
 
@@ -792,7 +766,7 @@ def test_plot_callbacks_can_respond_while_objective_importance_is_running(monkey
     assert selection_callback["clientside_function"]
     assert selection_callback["inputs"] == [
         {"id": plugin.get_internal_output_id(name), "property": "figure"}
-        for name in ("trials_graph", "parameter_duration", "coverage_graph")
+        for name in ("trials_graph", "parameter_duration")
     ]
 
     importance_started = Event()
@@ -850,7 +824,7 @@ def test_plot_callbacks_can_respond_while_objective_importance_is_running(monkey
         objective_importance = executor.submit(request_plot, "importance_graph")
         try:
             assert importance_started.wait(timeout=5)
-            for plot in ("trials_graph", "parameter_duration", "coverage_graph", "cost_importance"):
+            for plot in ("trials_graph", "parameter_duration", "cost_importance"):
                 result = executor.submit(request_plot, plot).result(timeout=5)
                 assert result[plugin.get_internal_output_id(plot)]["figure"]["data"]
             assert not objective_importance.done()

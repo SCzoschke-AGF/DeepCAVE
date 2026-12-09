@@ -19,17 +19,19 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import copy
 import json
 from collections import Counter, OrderedDict
+from itertools import groupby
 from threading import RLock
 
 import dash_bootstrap_components as dbc
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
-from ConfigSpace.hyperparameters import CategoricalHyperparameter, Constant
-from dash import Input, Output, State, dash_table, dcc, html
+from ConfigSpace.hyperparameters import CategoricalHyperparameter, Constant, NumericalHyperparameter
+from dash import Input, Output, State, dash_table, dcc, get_asset_url, html
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 from scipy.cluster.hierarchy import dendrogram, linkage
+from scipy.optimize import linear_sum_assignment
 from sklearn.metrics import silhouette_samples
 
 from deepcave import config, interactive
@@ -49,6 +51,7 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
     _get_trial_table,
     get_normalized_trials,
 )
+from deepcave.plugins.hyperparameter.search_space_state import categorical_choices
 from deepcave.plugins.static import StaticPlugin
 from deepcave.runs import AbstractRun
 from deepcave.runs.status import Status
@@ -57,26 +60,35 @@ from deepcave.utils.analysis_layout import analysis_graph, analysis_toolbar_item
 from deepcave.utils.configspace import normalized_configuration_matrix
 from deepcave.utils.hash import string_to_hash
 from deepcave.utils.layout import get_select_options
+from deepcave.utils.performance_cost import extract_trial_duration
 
 ANALYSIS_DATA_ID = "near-optimal-analysis-data"
 HEATMAP_ID = "near-optimal-heatmap"
+SILHOUETTE_ID = "near-optimal-silhouette"
+SILHOUETTE_INFO_ID = "near-optimal-silhouette-info"
 DIVERSITY_ID = "near-optimal-diversity"
 HEATMAP_ORDER_ID = "near-optimal-heatmap-order"
 CONSTRAINTS_ID = "near-optimal-constraints"
 CLUSTER_DETAIL_ID = "near-optimal-cluster-detail"
 CLUSTER_COORDINATES_ID = "near-optimal-cluster-coordinates"
 CLUSTER_COORDINATES_MODE_ID = "near-optimal-cluster-coordinates-mode"
+CLUSTER_COORDINATES_METRICS_ID = "near-optimal-cluster-coordinates-metrics"
+CLUSTER_COORDINATES_RANGE_ID = "near-optimal-cluster-coordinates-range"
+REGIME_STABILITY_ID = "near-optimal-regime-stability"
 TRIAL_TABLE_ID = "near-optimal-trials"
 DIVERSITY_PERCENT_PRESETS = (*TOP_PERCENT_PRESETS, 50, 75, 100)
+REGIME_STABILITY_FRACTIONS = (5, 10, 20)
+REGIME_STABILITY_HEIGHT = 260
 DEFAULT_TOP_PERCENT = "5"
 
 HEATMAP_LIMIT = 100
-PRIMARY_GRAPH_HEIGHT = 396
+PRIMARY_GRAPH_HEIGHT = 340
 DIVERSITY_GRAPH_HEIGHT = 280
 CLUSTER_COLORS = ("#4169FF", "#439653", "#F2AA16", "#CC3450")
 FANOVA_CACHE_SIZE = 8
 ANALYSIS_CACHE_SIZE = 32
 HEATMAP_DISPLAY_DECIMALS = 6
+DISTANCE_COLORSCALE = [[0, "#292759"], [0.25, "#526E99"], [0.65, "#869FBD"], [1, "#D7E2EE"]]
 
 _FANOVA_CACHE: "OrderedDict[Tuple[str, str, int], Dict[str, Any]]" = OrderedDict()
 _FANOVA_CACHE_LOCK = RLock()
@@ -334,6 +346,69 @@ def _distribution_payload(
     return payload
 
 
+def _mean_cluster_distances(
+    distances: np.ndarray, labels: Sequence[int]
+) -> List[List[Optional[float]]]:
+    """Average distinct trial pairs in each block, in sorted cluster order."""
+    _, cluster_indices, sizes = np.unique(labels, return_inverse=True, return_counts=True)
+    sums = np.zeros((len(sizes), len(sizes)))
+    start = 0
+    for index, cluster in enumerate(cluster_indices[:-1]):
+        end = start + len(labels) - index - 1
+        sums[cluster] += np.bincount(
+            cluster_indices[index + 1 :], weights=distances[start:end], minlength=len(sizes)
+        )
+        start = end
+    # Each condensed pair contributes to both cluster orders, including on the diagonal.
+    counts = np.outer(sizes, sizes) - np.diag(sizes)
+    return [
+        [float(total / count) if count else None for total, count in zip(row, pair_counts)]
+        for row, pair_counts in zip(sums + sums.T, counts)
+    ]
+
+
+def _regime_stability(labels_by_fraction: Mapping[int, Sequence[int]]) -> List[Dict[str, Any]]:
+    """Match reclustered regimes by maximum overlap of the nested, best-first trial lists."""
+    stages = []
+    previous: List[int] = []
+    next_id = 1
+    for percent, labels in labels_by_fraction.items():
+        cluster_ids = sorted(set(labels))
+        previous_ids = sorted(set(previous))
+        overlap = Counter(zip(previous, labels))
+        regime_ids = {}
+        if previous_ids:
+            counts = np.asarray(
+                [[overlap[old, new] for new in cluster_ids] for old in previous_ids]
+            )
+            rows, columns = linear_sum_assignment(counts, maximize=True)
+            regime_ids = {
+                cluster_ids[column]: previous_ids[row]
+                for row, column in zip(rows, columns)
+                if counts[row, column] > 0
+            }
+        for cluster in cluster_ids:
+            if cluster not in regime_ids:
+                regime_ids[cluster] = next_id
+                next_id += 1
+        current = [regime_ids[label] for label in labels]
+        transitions = Counter(zip(previous, current))
+        if stages:
+            transitions.update((0, regime) for regime in current[len(previous) :])
+        stages.append(
+            {
+                "percent": percent,
+                "count": len(current),
+                "regimes": sorted(Counter(current).items()),
+                "transitions": [
+                    (source, target, count) for (source, target), count in transitions.items()
+                ],
+            }
+        )
+        previous = current
+    return stages
+
+
 def build_near_optimal_analysis(
     run: AbstractRun,
     objective_id: int,
@@ -411,22 +486,31 @@ def build_near_optimal_analysis(
         seed=0,
     )
 
-    diversity_curve = []
-    for percent in DIVERSITY_PERCENT_PRESETS:
-        indices = select_near_optimal_indices(
-            objectives, trial_ids, objective.optimize, "top_percent", percent
-        )
-        curve_summary = diversity_summary(
-            subset_condensed_distances(all_distances, len(records), indices)
-        )
-        diversity_curve.append({"percent": percent, "count": len(indices), **curve_summary})
-
     clusters = cluster_configurations(
         selected_distances,
         len(selected_indices),
         requested_clusters=cluster_count,
     )
     labels = clusters["labels"]
+    labels_by_size = {len(selected_indices): labels} if criterion == "top_percent" else {}
+    stability_labels = {}
+    diversity_curve = []
+    for percent in DIVERSITY_PERCENT_PRESETS:
+        indices = select_near_optimal_indices(
+            objectives, trial_ids, objective.optimize, "top_percent", percent
+        )
+        distances = subset_condensed_distances(all_distances, len(records), indices)
+        curve_summary = diversity_summary(distances)
+        diversity_curve.append({"percent": percent, "count": len(indices), **curve_summary})
+        if percent in REGIME_STABILITY_FRACTIONS:
+            count = len(indices)
+            if count not in labels_by_size:
+                labels_by_size[count] = cluster_configurations(
+                    distances, count, requested_clusters=cluster_count
+                )["labels"]
+            stability_labels[percent] = labels_by_size[count]
+        del distances  # Release the condensed array before allocating the next fraction.
+
     for record, label in zip(selected_records, labels):
         record["cluster"] = int(label)
 
@@ -526,11 +610,13 @@ def build_near_optimal_analysis(
         },
         "baseline": baseline,
         "diversity_curve": diversity_curve,
+        "regime_stability": _regime_stability(stability_labels),
         "spreads": spreads,
         "clusters": {
             "count": clusters["n_clusters"],
             "profiles": profiles,
             "parameter_distinctness": parameter_distinctness,
+            "mean_distances": _mean_cluster_distances(selected_distances, labels),
         },
         "heatmap": {
             "matrix": np.round(heatmap_matrix, HEATMAP_DISPLAY_DECIMALS).tolist(),
@@ -629,6 +715,7 @@ def diversity_figure(data: Dict[str, Any]) -> go.Figure:
         title_text="Performance tolerance (Top X% of trials)",
         categoryorder="array",
         categoryarray=labels[::-1],
+        showgrid=False,
         showline=True,
         linecolor="#9AA4B6",
         tickfont_size=11,
@@ -653,8 +740,10 @@ def _cluster_color(cluster: int) -> str:
     return palette[(cluster - 1) % len(palette)]
 
 
-def heatmap_figure(data: Dict[str, Any], ordering: str = "hierarchical") -> go.Figure:
-    """Build a distance matrix with aligned dendrograms, cluster strips, and silhouettes."""
+def heatmap_figures(
+    data: Dict[str, Any], ordering: str = "hierarchical"
+) -> Tuple[go.Figure, go.Figure]:
+    """Build separate distance and silhouette plots with the same trial order."""
     heatmap = data["heatmap"]
     matrix = np.asarray(heatmap["matrix"], dtype=float)
     trial_ids = heatmap["trial_ids"]
@@ -667,11 +756,18 @@ def heatmap_figure(data: Dict[str, Any], ordering: str = "hierarchical") -> go.F
             silhouettes = silhouette_samples(matrix, clusters, metric="precomputed").tolist()
         else:
             silhouettes = [0.0] * len(trial_ids)
+    figure = go.Figure()
+    silhouette_figure = go.Figure()
+    for panel, left, right in ((figure, 16, 0), (silhouette_figure, 0, 16)):
+        style_analysis_panel(
+            panel, height=PRIMARY_GRAPH_HEIGHT, bottom=48, top=4, left=left, right=right
+        )
+        panel.update_layout(font_color="#303A64")
     if matrix.size == 0:
-        figure = go.Figure()
         figure.add_annotation(text="No pairwise distances available.", showarrow=False)
-        style_analysis_panel(figure, height=PRIMARY_GRAPH_HEIGHT, bottom=55, top=10)
-        return figure
+        silhouette_figure.update_xaxes(visible=False)
+        silhouette_figure.update_yaxes(visible=False)
+        return figure, silhouette_figure
 
     order = list(range(len(trial_ids)))
     dendro = None
@@ -687,7 +783,6 @@ def heatmap_figure(data: Dict[str, Any], ordering: str = "hierarchical") -> go.F
     clusters = [clusters[index] for index in order]
     silhouettes = [silhouettes[index] for index in order]
     positions = [5 + 10 * index for index in range(len(trial_ids))]
-    figure = go.Figure()
     if dendro is not None:
         dendrogram_x: List[Optional[float]] = []
         dendrogram_y: List[Optional[float]] = []
@@ -735,7 +830,7 @@ def heatmap_figure(data: Dict[str, Any], ordering: str = "hierarchical") -> go.F
             customdata=customdata,
             zmin=0,
             zmax=1,
-            colorscale=[[0, "#243775"], [0.25, "#4D8FC5"], [0.6, "#B3D3EC"], [1, "#F3F8FC"]],
+            colorscale=DISTANCE_COLORSCALE,
             showscale=False,
             xgap=0.4,
             ygap=0.4,
@@ -772,16 +867,42 @@ def heatmap_figure(data: Dict[str, Any], ordering: str = "hierarchical") -> go.F
                 hovertemplate="Trial %{customdata[1]}<br>Cluster %{customdata[0]}<extra></extra>",
             )
         )
-    figure.add_trace(
+    # Continue each silhouette band to the facing edge of the heatmap tile.
+    matrix_right = 0.975
+    row_start = 0
+    for cluster, rows in groupby(clusters):
+        row_end = row_start + sum(1 for _ in rows)
+        top, bottom = 10 * row_start + 0.5, 10 * row_end - 0.5
+        radius = min(len(trial_ids) / 5, (bottom - top) / 2)
+        band_style = {
+            "xref": "paper",
+            "yref": "y",
+            "fillcolor": _cluster_color(cluster),
+            "opacity": 0.11,
+            "line_width": 0,
+            "layer": "below",
+        }
+        figure.add_shape(
+            type="rect", x0=matrix_right, x1=1, y0=top, y1=bottom, **band_style
+        )
+        silhouette_figure.add_shape(
+            type="path",
+            path=(
+                f"M 0,{top} H 0.975 Q 1,{top} 1,{top + radius} "
+                f"V {bottom - radius} Q 1,{bottom} 0.975,{bottom} H 0 Z"
+            ),
+            **band_style,
+        )
+        row_start = row_end
+
+    silhouette_figure.add_trace(
         go.Bar(
             x=silhouettes,
             y=positions,
-            width=8,
+            width=7,
             orientation="h",
             marker={"color": [_cluster_color(cluster) for cluster in clusters]},
             customdata=[[trial, cluster] for trial, cluster in zip(trial_ids, clusters)],
-            xaxis="x4",
-            yaxis="y",
             hovertemplate=(
                 "Trial %{customdata[0]}<br>Cluster %{customdata[1]}"
                 "<br>Silhouette: %{x:.4g}<extra></extra>"
@@ -803,77 +924,74 @@ def heatmap_figure(data: Dict[str, Any], ordering: str = "hierarchical") -> go.F
         "fixedrange": True,
     }
     extent = 10 * len(trial_ids)
-    style_analysis_panel(
-        figure,
-        height=PRIMARY_GRAPH_HEIGHT,
-        bottom=64,
-        top=4,
-        left=8,
-        right=8,
-    )
+    row_axis = {
+        "domain": [0, 0.81],
+        "range": [extent, 0],
+        "visible": False,
+        "fixedrange": True,
+    }
     figure.update_layout(
-        font_color="#303A64",
         xaxis={
             **ticks,
-            "domain": [0.13, 0.73],
+            "domain": [0.10, matrix_right],
             "range": [0, extent],
             "anchor": "y",
-            "tickangle": -90,
+            "tickangle": -55,
         },
-        yaxis={
-            **ticks,
-            "domain": [0, 0.84],
-            "range": [extent, 0],
-            "anchor": "free",
-            "position": 0.108,
-            "ticklabelposition": "outside left",
-        },
+        yaxis=row_axis,
         yaxis2={
-            "domain": [0.885, 1],
+            "domain": [0.855, 1],
             "anchor": "x",
             "visible": False,
             "rangemode": "tozero",
             "fixedrange": True,
         },
         xaxis2={
-            "domain": [0, 0.065],
+            "domain": [0, 0.071],
             "anchor": "y",
             "visible": False,
             "autorange": "reversed",
             "fixedrange": True,
         },
         xaxis3={
-            "domain": [0.108, 0.122],
+            "domain": [0.078, 0.094],
             "anchor": "y",
             "visible": False,
             "range": [-0.5, 0.5],
             "fixedrange": True,
         },
-        xaxis4={
-            "domain": [0.75, 0.94],
-            "anchor": "y",
-            "range": [-1, 1],
-            "tickmode": "array",
-            "tickvals": [-1, 0, 1],
-            "ticktext": ["−1", "0", "+1"],
-            "tickfont": {"size": 9},
-            "title": {"text": "Silhouette coefficient", "font": {"size": 10}},
-            "showgrid": False,
-            "showline": False,
-            "zeroline": True,
-            "zerolinecolor": "#cbd5e1",
-            "zerolinewidth": 1,
-            "fixedrange": True,
-        },
         yaxis3={
-            "domain": [0.853, 0.88],
+            "domain": [0.821, 0.85],
             "anchor": "x",
             "visible": False,
             "range": [-0.5, 0.5],
             "fixedrange": True,
         },
     )
-    return figure
+    silhouette_figure.update_layout(
+        yaxis=row_axis,
+        xaxis={
+            "anchor": "y",
+            "domain": [0.07, 1],
+            "range": [-1, 1],
+            "tickmode": "array",
+            "tickvals": [-1, 0, 1],
+            "ticktext": ["−1", "0", "+1"],
+            "tickfont": {"size": 9},
+            "title": {"text": "Silhouette coefficient", "font": {"size": 10}, "standoff": 4},
+            "showgrid": False,
+            "showline": True,
+            "linecolor": "#b9c9f0",
+            "ticks": "outside",
+            "ticklen": 3,
+            "tickcolor": "#b9c9f0",
+            "zeroline": True,
+            "zerolinecolor": "#cbd5e1",
+            "zerolinewidth": 1,
+            "fixedrange": True,
+        },
+    )
+    return figure, silhouette_figure
 
 
 def importance_figure(data: Dict[str, Any], selected_parameter: Optional[str] = None) -> go.Figure:
@@ -1083,15 +1201,22 @@ def distribution_figure(data: Dict[str, Any], parameter: str, cluster: int) -> g
 
 
 def _cluster_coordinate_axes(
-    data: Dict[str, Any], values_by_parameter: Mapping[str, Sequence[Any]]
+    data: Dict[str, Any],
+    values_by_axis: Mapping[str, Mapping[str, Sequence[Any]]],
+    scale: str,
 ) -> Dict[str, Dict[str, Any]]:
     """Build independent normalized axes for the cluster profile plot."""
-    kind_by_parameter = {row["parameter"]: row["kind"] for row in data["spreads"]}
+    kind_by_axis = {f"hp::{row['parameter']}": row["kind"] for row in data["spreads"]}
+    full_ranges = data.get("axis_ranges", {}) if scale == "full" else {}
     axes = {}
-    for parameter in data["profile_parameters"]:
-        values = list(values_by_parameter[parameter])
+    for axis, clusters in values_by_axis.items():
+        values = [value for cluster in clusters.values() for value in cluster]
         active = [value for value in values if value is not None]
-        categorical = kind_by_parameter.get(parameter) == "categorical"
+        is_parameter = axis.startswith("hp::")
+        axis_range = full_ranges.get(axis, {})
+        missing = "inactive" if is_parameter else "unavailable"
+        choices = axis_range.get("choices")
+        categorical = choices is not None or kind_by_axis.get(axis) == "categorical"
         if not categorical:
             try:
                 [float(value) for value in active]
@@ -1099,24 +1224,30 @@ def _cluster_coordinate_axes(
                 categorical = True
 
         if categorical:
-            categories = list(dict.fromkeys(active))
-            if len(active) < len(values):
+            categories = list(choices) if choices is not None else list(dict.fromkeys(active))
+            if len(active) < len(values) and None not in categories:
                 categories.append(None)
             denominator = max(1, len(categories) - 1)
             encoding = {value: index / denominator for index, value in enumerate(categories)}
-            axes[parameter] = {
+            axes[axis] = {
                 "categorical": True,
                 "encoding": encoding,
+                "missing": missing,
                 "ticks": [
-                    (position, "inactive" if value is None else str(value))
+                    (position, missing if value is None else str(value))
                     for value, position in encoding.items()
                 ],
             }
         else:
-            numbers = np.asarray(active, dtype=float)
-            minimum = float(np.min(numbers)) if numbers.size else 0.0
-            maximum = float(np.max(numbers)) if numbers.size else 1.0
-            if minimum == maximum:
+            if "bounds" in axis_range:
+                minimum, maximum = axis_range["bounds"]
+            else:
+                numbers = np.asarray(active, dtype=float)
+                minimum = float(np.min(numbers)) if numbers.size else 0.0
+                maximum = float(np.max(numbers)) if numbers.size else 1.0
+            if not active and not is_parameter and "bounds" not in axis_range:
+                ticks = []
+            elif minimum == maximum:
                 ticks = [(0.5, _format_number(minimum))]
             else:
                 raw_ticks = np.linspace(minimum, maximum, 5)
@@ -1127,12 +1258,13 @@ def _cluster_coordinate_axes(
                     )
                     for value in raw_ticks
                 ]
-            if len(active) < len(values):
-                ticks.insert(0, (-0.1, "inactive"))
-            axes[parameter] = {
+            if not ticks or len(active) < len(values):
+                ticks.insert(0, (-0.1, missing))
+            axes[axis] = {
                 "categorical": False,
                 "minimum": minimum,
                 "maximum": maximum,
+                "missing": missing,
                 "ticks": ticks,
             }
     return axes
@@ -1159,57 +1291,150 @@ def _cluster_fill_color(color: str, opacity: float) -> str:
     )
 
 
+def _regime_stability_figure(data: Dict[str, Any]) -> go.Figure:
+    """Show actual trial overlap and additions between successive elite fractions."""
+    stages = data.get("regime_stability", [])
+    figure = go.Figure()
+    style_analysis_panel(figure, height=REGIME_STABILITY_HEIGHT, top=50, bottom=8, left=12, right=12)
+    if not stages:
+        figure.update_xaxes(visible=False)
+        figure.update_yaxes(visible=False)
+        figure.add_annotation(text="No regime stability data available.", showarrow=False)
+        return figure
+
+    node_indices = {}
+    node_text = []
+    node_colors = []
+    transparent = "rgba(0,0,0,0)"
+    newcomer_link = "rgba(168, 178, 193, 0)"
+    sources, targets, values, link_colors = [], [], [], []
+    previous_percent = stages[0]["percent"]
+    for index, stage in enumerate(stages):
+        percent = stage["percent"]
+        # Invisible incoming links keep each regime bar sized to its full trial count.
+        if any(source == 0 for source, _, _ in stage["transitions"]):
+            node_indices[previous_percent, 0] = len(node_text)
+            node_text.append("")
+            node_colors.append(transparent)
+        for regime, count in stage["regimes"]:
+            node_indices[percent, regime] = len(node_text)
+            node_text.append(f"Top {percent}% · Regime {regime}<br>{count} trials")
+            node_colors.append(_cluster_color(regime))
+        for source, target, count in stage["transitions"]:
+            sources.append(node_indices[previous_percent, source])
+            targets.append(node_indices[percent, target])
+            values.append(count)
+            link_colors.append(
+                _cluster_fill_color(_cluster_color(source), 0.24) if source else newcomer_link
+            )
+        figure.add_annotation(
+            x=0.1 + 0.8 * index / (len(stages) - 1),
+            y=1,
+            xref="paper",
+            yref="paper",
+            text=f"<b>Top {percent}%</b><br>{stage['count']} trials",
+            xanchor="center",
+            yanchor="bottom",
+            yshift=10,
+            showarrow=False,
+            align="center",
+            font={"size": 13, "color": "#283452"},
+        )
+        previous_percent = percent
+
+    figure.add_trace(
+        go.Sankey(
+            domain={"x": [0.1, 0.9]},
+            arrangement="fixed",
+            node={
+                "align": "right",
+                "pad": 8,
+                "thickness": 20,
+                "label": [""] * len(node_text),
+                "customdata": node_text,
+                "color": node_colors,
+                "line": {"width": [0 if color == transparent else 0.5 for color in node_colors]},
+                "hovertemplate": "%{customdata}<extra></extra>",
+            },
+            link={
+                "source": sources,
+                "target": targets,
+                "value": values,
+                "color": link_colors,
+                "hovertemplate": "%{value} trials<extra></extra>",
+            },
+        )
+    )
+    return figure
+
+
 def _cluster_parameter_label(parameter: str) -> str:
-    """Wrap long underscored parameter names without rotating them."""
-    parts = parameter.split("_")
-    if len(parameter) <= 14 or len(parts) == 1:
+    """Format underscored axis labels and wrap long labels at a word boundary."""
+    if "_" not in parameter:
         return parameter
-    split = (len(parts) + 1) // 2
-    return f"{'_'.join(parts[:split])}<br>{'_'.join(parts[split:])}"
+    label = " ".join(parameter.replace("_", " ").split())
+    if not label:
+        return parameter
+    label = label[:1].upper() + label[1:]
+    if len(label) <= 14 or " " not in label:
+        return label
+    midpoint = len(label) / 2
+    split = min(
+        (index for index, char in enumerate(label) if char == " "),
+        key=lambda index: abs(index - midpoint),
+    )
+    return f"{label[:split]}<br>{label[split + 1:]}"
 
 
-def cluster_coordinates_figure(data: Dict[str, Any], mode: str = "summary") -> go.Figure:
+def cluster_coordinates_figure(
+    data: Dict[str, Any], mode: str = "summary", metrics: Sequence[str] = (), scale: str = "elite"
+) -> go.Figure:
     """Compare cluster trials or cluster medians and interquartile ranges."""
-    profiles = data["clusters"]["profiles"]
-    parameters = data["profile_parameters"]
-    cluster_ids = [profile["cluster"] for profile in profiles]
+    cluster_ids = [profile["cluster"] for profile in data["clusters"]["profiles"]]
     distributions = data["distributions"]
-    values_by_parameter = {
-        parameter: [
-            value
-            for cluster in cluster_ids
-            for value in distributions[parameter]["clusters"].get(str(cluster), [])
-        ]
-        for parameter in parameters
+    axis_labels = {f"hp::{name}": name for name in data["profile_parameters"]}
+    first_metric_index = len(axis_labels)
+    values_by_axis = {
+        axis: distributions[parameter]["clusters"] for axis, parameter in axis_labels.items()
     }
-    axes = _cluster_coordinate_axes(data, values_by_parameter)
-    x_values = list(range(len(parameters)))
+    for metric, label in (
+        ("duration", "Trial duration (s)"),
+        ("objective", objective_display_name(data["objective_name"])),
+    ):
+        if metric in metrics:
+            axis_labels[metric] = label
+            metric_values: Dict[str, List[Any]] = {str(cluster): [] for cluster in cluster_ids}
+            for row in data["trials"]:
+                metric_values[str(row["cluster"])].append(row.get(metric))
+            values_by_axis[metric] = metric_values
+    axes = _cluster_coordinate_axes(data, values_by_axis, scale)
+    x_values = list(range(len(axes)))
     figure = go.Figure()
 
     if mode == "trials":
         for cluster in cluster_ids:
             cluster_values = {
-                parameter: distributions[parameter]["clusters"].get(str(cluster), [])
-                for parameter in parameters
+                axis: values.get(str(cluster), []) for axis, values in values_by_axis.items()
             }
             trial_count = max((len(values) for values in cluster_values.values()), default=0)
             trace_x: List[Optional[int]] = []
             trace_y: List[Optional[float]] = []
             hover_values: List[Optional[List[str]]] = []
             for trial_index in range(trial_count):
-                for x, parameter in zip(x_values, parameters):
-                    values = cluster_values[parameter]
+                for x, axis_key in zip(x_values, axes):
+                    axis = axes[axis_key]
+                    values = cluster_values[axis_key]
                     value = values[trial_index] if trial_index < len(values) else None
                     trace_x.append(x)
-                    trace_y.append(_encode_cluster_coordinate(axes[parameter], value))
+                    trace_y.append(_encode_cluster_coordinate(axis, value))
                     hover_values.append(
                         [
-                            parameter,
+                            axis_labels[axis_key],
                             (
-                                "inactive"
+                                axis["missing"]
                                 if value is None
                                 else str(value)
-                                if axes[parameter]["categorical"]
+                                if axis["categorical"]
                                 else _format_number(float(value))
                             ),
                         ]
@@ -1238,10 +1463,9 @@ def cluster_coordinates_figure(data: Dict[str, Any], mode: str = "summary") -> g
             median_values = []
             upper_values = []
             hover_values = []
-            for parameter in parameters:
-                values = distributions[parameter]["clusters"].get(str(cluster), [])
+            for axis_key, axis in axes.items():
+                values = values_by_axis[axis_key].get(str(cluster), [])
                 active = [value for value in values if value is not None]
-                axis = axes[parameter]
                 if axis["categorical"]:
                     center = Counter(active).most_common(1)[0][0] if active else None
                     lower = upper = center
@@ -1255,15 +1479,15 @@ def cluster_coordinates_figure(data: Dict[str, Any], mode: str = "summary") -> g
                 median_values.append(_encode_cluster_coordinate(axis, center))
                 upper_values.append(_encode_cluster_coordinate(axis, upper))
                 if axis["categorical"]:
-                    summary = "inactive" if center is None else str(center)
+                    summary = axis["missing"] if center is None else str(center)
                 else:
                     summary = (
-                        "inactive"
+                        axis["missing"]
                         if center is None
                         else f"{_format_number(center)} "
                         f"[{_format_number(lower)} – {_format_number(upper)}]"
                     )
-                hover_values.append([parameter, summary])
+                hover_values.append([axis_labels[axis_key], summary])
 
             color = _cluster_color(cluster)
             figure.add_trace(
@@ -1300,10 +1524,28 @@ def cluster_coordinates_figure(data: Dict[str, Any], mode: str = "summary") -> g
                 )
             )
 
+    x_min, x_max = -0.08, max(0, len(axes) - 1) + 0.08
     shapes = []
+    if first_metric_index < len(axes):
+        x_min = -0.5 if first_metric_index == 0 else x_min
+        x_max = len(axes) - 0.5
+        shapes.append(
+            {
+                "type": "rect",
+                "xref": "paper",
+                "yref": "paper",
+                "x0": (first_metric_index - 0.5 - x_min) / (x_max - x_min),
+                "x1": 1,
+                "y0": 0.035,
+                "y1": 1.19,
+                "fillcolor": "#f1f3f6",
+                "line": {"width": 0},
+                "layer": "below",
+            }
+        )
     annotations = []
-    for x, parameter in zip(x_values, parameters):
-        ticks = axes[parameter]["ticks"]
+    for x, axis in zip(x_values, axes.values()):
+        ticks = axis["ticks"]
         shapes.append(
             {
                 "type": "line",
@@ -1332,24 +1574,25 @@ def cluster_coordinates_figure(data: Dict[str, Any], mode: str = "summary") -> g
         shapes=shapes,
         annotations=annotations,
         height=390,
-        margin={"t": 70, "b": 35, "l": 70, "r": 115},
+        margin={"t": 70, "b": 65, "l": 70, "r": 30},
         font={"size": config.FIGURE_FONT_SIZE},
         hovermode="closest",
         legend={
-            "title": {"text": "Clusters"},
-            "x": 1.02,
-            "xanchor": "left",
-            "y": 1,
+            "orientation": "h",
+            "x": 0.5,
+            "xanchor": "center",
+            "y": -0.12,
             "yanchor": "top",
         },
         paper_bgcolor="white",
         plot_bgcolor="white",
     )
     figure.update_xaxes(
-        range=[-0.08, max(0, len(parameters) - 1) + 0.08],
+        range=[x_min, x_max],
         tickmode="array",
         tickvals=x_values,
-        ticktext=[_cluster_parameter_label(parameter) for parameter in parameters],
+        ticktext=[_cluster_parameter_label(label) for label in axis_labels.values()],
+        tickfont={"size": 14},
         side="top",
         ticks="",
         showgrid=False,
@@ -1552,10 +1795,74 @@ def _cluster_detail(data: Dict[str, Any]) -> Component:
     )
 
 
+def _cluster_distance_table(
+    profiles: List[Dict[str, Any]], distances: List[List[Optional[float]]]
+) -> Component:
+    """Render a compact distance matrix with dark text on a light blue scale."""
+    cluster_ids = [profile["cluster"] for profile in profiles]
+    return html.Table(
+        [
+            html.Caption("Intra- & Inter-Cluster Distance"),
+            html.Thead(
+                html.Tr(
+                    [html.Td()]
+                    + [
+                        html.Th(
+                            cluster,
+                            scope="col",
+                            **{"aria-label": f"Cluster {cluster}"},
+                        )
+                        for cluster in cluster_ids
+                    ]
+                )
+            ),
+            html.Tbody(
+                [
+                    html.Tr(
+                        [
+                            html.Th(
+                                cluster,
+                                scope="row",
+                                className="near-optimal-distance-row",
+                                style={"--cluster-color": _cluster_color(cluster)},
+                                **{"aria-label": f"Cluster {cluster}"},
+                            )
+                        ]
+                        + [
+                            html.Td(
+                                html.Span(
+                                    "—" if value is None else f"{value:.2f}",
+                                    title=(
+                                        "No trial pairs" if value is None else _format_number(value)
+                                    ),
+                                    style=(
+                                        {}
+                                        if value is None
+                                        else {
+                                            "backgroundColor": px.colors.sample_colorscale(
+                                                ["#EDF3FC", "#819BC7"], [value]
+                                            )[0],
+                                        }
+                                    ),
+                                )
+                            )
+                            for value in row
+                        ]
+                    )
+                    for cluster, row in zip(cluster_ids, distances)
+                ]
+            ),
+        ],
+        className="near-optimal-cluster-distances",
+        style={"width": f"min(100%, {1.25 + 2.65 * len(cluster_ids):g}rem)"},
+    )
+
+
 def _heatmap_sidebar(data: Dict[str, Any]) -> Component:
-    """Show cluster membership counts and the matrix ordering control."""
+    """Show cluster counts, matrix ordering, and average cluster distances."""
+    profiles = data["clusters"]["profiles"]
     children = [
-        html.Div("Cluster assignment", className="near-optimal-heatmap-sidebar__title"),
+        html.Div("Cluster assignment", className="near-optimal-heatmap-panel__title"),
         html.Div(
             [
                 html.Div(
@@ -1572,7 +1879,7 @@ def _heatmap_sidebar(data: Dict[str, Any]) -> Component:
                     ],
                     className="near-optimal-cluster-legend-row",
                 )
-                for profile in data["clusters"]["profiles"]
+                for profile in profiles
             ],
             className="near-optimal-cluster-legend",
         ),
@@ -1583,7 +1890,7 @@ def _heatmap_sidebar(data: Dict[str, Any]) -> Component:
                     id=HEATMAP_ORDER_ID,
                     value="hierarchical",
                     options=[
-                        {"label": "Hierarchical clustering", "value": "hierarchical"},
+                        {"label": "Dendogr. sorted", "value": "hierarchical"},
                         {"label": "Cluster assignment", "value": "cluster"},
                         {"label": "Trial number", "value": "trial"},
                     ],
@@ -1593,6 +1900,8 @@ def _heatmap_sidebar(data: Dict[str, Any]) -> Component:
             className="near-optimal-heatmap-order",
         ),
     ]
+    if data["clusters"].get("mean_distances"):
+        children.append(_cluster_distance_table(profiles, data["clusters"]["mean_distances"]))
     if data["heatmap"]["shown"] < data["heatmap"]["total"]:
         children.append(
             html.P(
@@ -1601,7 +1910,7 @@ def _heatmap_sidebar(data: Dict[str, Any]) -> Component:
                 className="near-optimal-heatmap-note",
             )
         )
-    return html.Aside(children, className="near-optimal-heatmap-sidebar")
+    return html.Aside(children, className="near-optimal-heatmap-panel near-optimal-heatmap-sidebar")
 
 
 def _page_layout(data: Dict[str, Any]) -> Component:
@@ -1613,6 +1922,10 @@ def _page_layout(data: Dict[str, Any]) -> Component:
     if data["metric_warning"]:
         warnings.append(dbc.Alert(data["metric_warning"], color="warning", className="py-2"))
     analysis_token = _cache_analysis_data(data)
+    heatmap = analysis_graph(HEATMAP_ID, PRIMARY_GRAPH_HEIGHT, config.FIGURE_DOWNLOAD_SCALE)
+    heatmap.config["displayModeBar"] = False
+    silhouette = analysis_graph(SILHOUETTE_ID, PRIMARY_GRAPH_HEIGHT, config.FIGURE_DOWNLOAD_SCALE)
+    silhouette.config["displayModeBar"] = False
     return html.Div(
         [
             dcc.Store(id=ANALYSIS_DATA_ID, data=analysis_token),
@@ -1620,8 +1933,8 @@ def _page_layout(data: Dict[str, Any]) -> Component:
                 [
                     html.Span("Rashomon Set Analysis", className="near-optimal-subtitle__name"),
                     html.Span(
-                        "Explore how many different hyperparameter configuration families achieve "
-                        "a similar objective performance."
+                        "Explore different hyperparameter configuration families that achieve "
+                        "similar objective performances"
                     ),
                 ],
                 className="near-optimal-subtitle",
@@ -1666,7 +1979,7 @@ def _page_layout(data: Dict[str, Any]) -> Component:
                                         **{"aria-hidden": "true"},
                                     ),
                                     html.Span(
-                                        "Configuration Diversity (median pairwise distance)"
+                                        "Configuration Dissimilarity (median pairwise distance)"
                                     ),
                                 ],
                                 className="analysis-card__header",
@@ -1685,21 +1998,62 @@ def _page_layout(data: Dict[str, Any]) -> Component:
             html.Div(
                 [
                     html.Div(
-                        [
-                            html.I(className="fas fa-th-large", **{"aria-hidden": "true"}),
-                            html.Span(
-                                "Pairwise Configuration Distance (Near-Optimal Set) "
-                                "with Silhouette Plot"
-                            ),
-                        ],
+                        "Pairwise Configuration Distance (Elite Trials) with Silhouette Plot",
                         className="analysis-card__header",
                     ),
                     html.Div(
                         [
-                            analysis_graph(
-                                HEATMAP_ID,
-                                PRIMARY_GRAPH_HEIGHT,
-                                config.FIGURE_DOWNLOAD_SCALE,
+                            html.Div(
+                                [
+                                    html.Div(
+                                        "Configuration distance",
+                                        className="near-optimal-heatmap-panel__title",
+                                    ),
+                                    heatmap,
+                                ],
+                                className="near-optimal-heatmap-panel near-optimal-heatmap-matrix",
+                            ),
+                            html.Div(
+                                [
+                                    html.Div(
+                                        [
+                                            html.Span("Silhouette plot"),
+                                            html.Button(
+                                                html.I(
+                                                    className="fas fa-info-circle",
+                                                    **{"aria-hidden": "true"},
+                                                ),
+                                                id=SILHOUETTE_INFO_ID,
+                                                type="button",
+                                                className="p-0 border-0 bg-transparent text-reset",
+                                                **{"aria-label": "About the silhouette plot"},
+                                            ),
+                                            dbc.Popover(
+                                                html.Img(
+                                                    src=get_asset_url("silhouette_plot.png"),
+                                                    alt=(
+                                                        "Silhouette examples comparing average "
+                                                        "distance to the own cluster (a) and the "
+                                                        "nearest other cluster (b). Well assigned: "
+                                                        "+0.77. Ambiguous: 0.00. Poorly assigned: "
+                                                        "−0.77."
+                                                    ),
+                                                    className="d-block w-100",
+                                                ),
+                                                target=SILHOUETTE_INFO_ID,
+                                                trigger="hover focus",
+                                                placement="bottom",
+                                                class_name="near-optimal-silhouette-popover p-1",
+                                            ),
+                                        ],
+                                        className=(
+                                            "near-optimal-heatmap-panel__title d-flex "
+                                            "align-items-center gap-2"
+                                        ),
+                                    ),
+                                    silhouette,
+                                ],
+                                className="near-optimal-heatmap-panel near-optimal-silhouette-panel",
                             ),
                             _heatmap_sidebar(data),
                         ],
@@ -1710,15 +2064,42 @@ def _page_layout(data: Dict[str, Any]) -> Component:
                             html.Div(
                                 [
                                     html.Span("Parallel coordinates", className="fw-semibold"),
-                                    dbc.RadioItems(
-                                        id=CLUSTER_COORDINATES_MODE_ID,
-                                        options=[
-                                            {"label": "Median + IQR", "value": "summary"},
-                                            {"label": "All trials", "value": "trials"},
+                                    html.Div(
+                                        [
+                                            dbc.RadioItems(
+                                                id=CLUSTER_COORDINATES_RANGE_ID,
+                                                options=[
+                                                    {"label": "Elite range", "value": "elite"},
+                                                    {"label": "Full range", "value": "full"},
+                                                ],
+                                                value="elite",
+                                                inline=True,
+                                                className="near-optimal-cluster-plot-mode",
+                                            ),
+                                            dbc.Checklist(
+                                                id=CLUSTER_COORDINATES_METRICS_ID,
+                                                options=[
+                                                    {
+                                                        "label": "Trial duration (s)",
+                                                        "value": "duration",
+                                                    },
+                                                    {"label": "Objective", "value": "objective"},
+                                                ],
+                                                value=[],
+                                                inline=True,
+                                            ),
+                                            dbc.RadioItems(
+                                                id=CLUSTER_COORDINATES_MODE_ID,
+                                                options=[
+                                                    {"label": "Median + IQR", "value": "summary"},
+                                                    {"label": "All trials", "value": "trials"},
+                                                ],
+                                                value="summary",
+                                                inline=True,
+                                                className="near-optimal-cluster-plot-mode",
+                                            ),
                                         ],
-                                        value="summary",
-                                        inline=True,
-                                        className="near-optimal-cluster-plot-mode",
+                                        className="d-flex flex-wrap gap-2",
                                     ),
                                 ],
                                 className="near-optimal-cluster-plot-toolbar",
@@ -1730,6 +2111,21 @@ def _page_layout(data: Dict[str, Any]) -> Component:
                             ),
                         ],
                         className="near-optimal-cluster-plot",
+                    ),
+                    html.Div(
+                        [
+                            html.Div(
+                                "Configuration Family Stability across Elite Fractions",
+                                className="fw-semibold",
+                            ),
+                            analysis_graph(
+                                REGIME_STABILITY_ID,
+                                REGIME_STABILITY_HEIGHT,
+                                config.FIGURE_DOWNLOAD_SCALE,
+                            ),
+                            html.Div("Neuzugänge", className="near-optimal-regime-legend"),
+                        ],
+                        className="near-optimal-cluster-plot near-optimal-regime-panel",
                     ),
                 ],
                 className="analysis-card near-optimal-primary-card near-optimal-distance-card",
@@ -1745,7 +2141,8 @@ class NearOptimalConfigurations(StaticPlugin):
     name = "Rashomon Set Analysis"
     description = "Rashomon Set Analysis"
     icon = "fas fa-layer-group"
-    button_caption = "Run analysis"
+    auto_process = True
+    processing_version = 2
     activate_run_selection = True
     main_objective_input = "objective_id"
 
@@ -1865,17 +2262,50 @@ class NearOptimalConfigurations(StaticPlugin):
 
     @staticmethod
     def load_outputs(
-        _run: AbstractRun, _inputs: Dict[str, Any], outputs: Dict[str, Any]
+        run: AbstractRun, inputs: Dict[str, Any], outputs: Dict[str, Any]
     ) -> Component:
+        objectives = run.get_objective_names()
+        objective_id = inputs.get("objective_id")
+        if objective_id is None:
+            objective_id = objectives.index(outputs["objective_name"])
+        time_id = len(objectives) - 1 if objectives and objectives[-1] == "Time" else None
+        objective_values = _get_trial_table(run, int(objective_id))["objective"]
+        rows = {row["trial_id"]: dict(row) for row in outputs["trials"]}
+        durations = []
+        for index, trial in enumerate(run.history):
+            trial_id = int(trial.additional.get("optuna_trial_number", index))
+            duration = extract_trial_duration(trial, time_id)
+            if duration is not None:
+                durations.append(duration)
+            if trial_id in rows:
+                rows[trial_id]["duration"] = duration
+        axis_ranges = {}
+        for axis, values in (("objective", objective_values), ("duration", durations)):
+            if len(values):
+                axis_ranges[axis] = {"bounds": [float(min(values)), float(max(values))]}
+        for name in outputs["profile_parameters"]:
+            parameter = run.configspace[name]
+            if isinstance(parameter, NumericalHyperparameter):
+                axis_ranges[f"hp::{name}"] = {
+                    "bounds": [float(parameter.lower), float(parameter.upper)]
+                }
+            else:
+                axis_ranges[f"hp::{name}"] = {"choices": categorical_choices(parameter)}
+        outputs = {**outputs, "trials": list(rows.values()), "axis_ranges": axis_ranges}
         page = _page_layout(outputs)
+        heatmap, silhouette = heatmap_figures(outputs)
         for component in _walk_components(page):
             component_id = getattr(component, "id", None)
             if component_id == DIVERSITY_ID:
                 component.figure = diversity_figure(outputs)
             elif component_id == HEATMAP_ID:
-                component.figure = heatmap_figure(outputs)
+                component.figure = heatmap
+            elif component_id == SILHOUETTE_ID:
+                component.figure = silhouette
             elif component_id == CLUSTER_COORDINATES_ID:
                 component.figure = cluster_coordinates_figure(outputs)
+            elif component_id == REGIME_STABILITY_ID:
+                component.figure = _regime_stability_figure(outputs)
         return page
 
     @interactive
@@ -1885,6 +2315,7 @@ class NearOptimalConfigurations(StaticPlugin):
 
         @app.callback(
             Output(HEATMAP_ID, "figure"),
+            Output(SILHOUETTE_ID, "figure"),
             Input(HEATMAP_ORDER_ID, "value"),
             State(ANALYSIS_DATA_ID, "data"),
             prevent_initial_call=True,
@@ -1893,19 +2324,23 @@ class NearOptimalConfigurations(StaticPlugin):
             data = _get_analysis_data(analysis_token)
             if not data:
                 raise PreventUpdate
-            return heatmap_figure(data, ordering or "hierarchical")
+            return heatmap_figures(data, ordering or "hierarchical")
 
         @app.callback(
             Output(CLUSTER_COORDINATES_ID, "figure"),
             Input(CLUSTER_COORDINATES_MODE_ID, "value"),
+            Input(CLUSTER_COORDINATES_METRICS_ID, "value"),
+            Input(CLUSTER_COORDINATES_RANGE_ID, "value"),
             State(ANALYSIS_DATA_ID, "data"),
             prevent_initial_call=True,
         )
-        def update_cluster_coordinates(mode: str, analysis_token: str) -> Any:
+        def update_cluster_coordinates(
+            mode: str, metrics: Optional[List[str]], scale: str, analysis_token: str
+        ) -> Any:
             data = _get_analysis_data(analysis_token)
             if not data:
                 raise PreventUpdate
-            return cluster_coordinates_figure(data, mode or "summary")
+            return cluster_coordinates_figure(data, mode or "summary", metrics or (), scale)
 
 
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from ConfigSpace import ConfigurationSpace, Float
-from dash import dcc, html
+from dash import Dash, dcc, html
 
 from deepcave import config
 from deepcave.plugins.hyperparameter import near_optimal_configurations as near_optimal
@@ -144,7 +144,7 @@ def test_input_layout_places_all_controls_in_one_toolbar():
     ]
     assert all(label.children.htmlFor == control.id for label, control in fields)
     assert fields[0][1].inputMode == "decimal"
-    assert near_optimal.NearOptimalConfigurations.button_caption == "Run analysis"
+    assert near_optimal.NearOptimalConfigurations.auto_process is True
 
 
 def test_study_change_repopulates_every_dependent_control():
@@ -214,11 +214,12 @@ def test_process_uses_the_elite_percentage_and_all_parameters(
     )
 
 
-def test_page_ends_with_the_parallel_coordinates_plot():
+def test_page_places_regime_stability_below_parallel_coordinates():
+    Dash(__name__)
     payload = _payload()
     page = near_optimal._page_layout(payload)
-    ids = {
-        component.id
+    controls = {
+        component.id: component
         for component in near_optimal._walk_components(page)
         if isinstance(getattr(component, "id", None), str)
     }
@@ -226,10 +227,37 @@ def test_page_ends_with_the_parallel_coordinates_plot():
         near_optimal.ANALYSIS_DATA_ID,
         near_optimal.DIVERSITY_ID,
         near_optimal.HEATMAP_ID,
+        near_optimal.SILHOUETTE_ID,
+        near_optimal.SILHOUETTE_INFO_ID,
         near_optimal.HEATMAP_ORDER_ID,
         near_optimal.CLUSTER_COORDINATES_ID,
         near_optimal.CLUSTER_COORDINATES_MODE_ID,
-    } == ids
+        near_optimal.CLUSTER_COORDINATES_METRICS_ID,
+        near_optimal.CLUSTER_COORDINATES_RANGE_ID,
+        near_optimal.REGIME_STABILITY_ID,
+    } == controls.keys()
+    silhouette_info = next(
+        component
+        for component in near_optimal._walk_components(page)
+        if getattr(component, "target", None) == near_optimal.SILHOUETTE_INFO_ID
+    )
+    assert silhouette_info.trigger == "hover focus"
+    assert silhouette_info.children.src.endswith("/assets/silhouette_plot.png")
+    scale = controls[near_optimal.CLUSTER_COORDINATES_RANGE_ID]
+    assert scale.value == "elite"
+    assert [option["value"] for option in scale.options] == ["elite", "full"]
+    heatmap_row = next(
+        component
+        for component in near_optimal._walk_components(page)
+        if getattr(component, "className", None) == "near-optimal-heatmap-body"
+    )
+    assert [tile.children[-1].id for tile in heatmap_row.children[:2]] == [
+        near_optimal.HEATMAP_ID,
+        near_optimal.SILHOUETTE_ID,
+    ]
+    metrics = controls[near_optimal.CLUSTER_COORDINATES_METRICS_ID]
+    assert metrics.value == []
+    assert [option["value"] for option in metrics.options] == ["duration", "objective"]
     assert any(
         isinstance(component, dcc.Store) for component in near_optimal._walk_components(page)
     )
@@ -262,7 +290,10 @@ def test_page_ends_with_the_parallel_coordinates_plot():
     assert near_optimal.CLUSTER_COORDINATES_ID in distance_ids
     assert near_optimal.CLUSTER_COORDINATES_MODE_ID in distance_ids
     assert page.children[-1] is distance_card
-    assert distance_card.children[-1].children[-1].id == near_optimal.CLUSTER_COORDINATES_ID
+    assert distance_card.children[-2].children[-1].id == near_optimal.CLUSTER_COORDINATES_ID
+    stability_panel = distance_card.children[-1]
+    assert stability_panel.children[-2].id == near_optimal.REGIME_STABILITY_ID
+    assert stability_panel.children[-1].children == "Neuzugänge"
 
 
 def test_analysis_data_cache_uses_stable_tokens_and_can_be_cleared():
@@ -292,11 +323,17 @@ def test_legacy_heatmap_cache_recovers_missing_silhouettes(clusters):
     )
     payload["heatmap"].pop("silhouette")
 
-    page = near_optimal.NearOptimalConfigurations.load_outputs(None, {}, payload)
+    run = SimpleNamespace(
+        get_objective_names=lambda: ["Accuracy"],
+        get_objective=lambda _: Objective("Accuracy", optimize="upper"),
+        history=[],
+        configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
+    )
+    page = near_optimal.NearOptimalConfigurations.load_outputs(run, {}, payload)
     graph = next(
         component
         for component in near_optimal._walk_components(page)
-        if getattr(component, "id", None) == near_optimal.HEATMAP_ID
+        if getattr(component, "id", None) == near_optimal.SILHOUETTE_ID
     )
     strip = next(trace for trace in graph.figure.data if trace.type == "bar")
     np.testing.assert_allclose(strip.x, expected)
@@ -373,6 +410,7 @@ def test_cluster_coordinates_switch_between_trials_and_median_iqr():
         }
     )
     payload["distributions"]["x"]["clusters"]["2"] = [0.2, 0.4]
+    payload["distributions"]["x"]["overall"].extend([-1.0, 3.0])
 
     summary = near_optimal.cluster_coordinates_figure(payload, "summary")
     trials = near_optimal.cluster_coordinates_figure(payload, "trials")
@@ -391,10 +429,96 @@ def test_cluster_coordinates_switch_between_trials_and_median_iqr():
     assert list(trials.data[1].y) == [0.2, None, 0.4, None]
 
 
+def test_cluster_coordinates_formats_parameter_labels_on_the_axis():
+    payload = _payload()
+    names = ["reg_alpha", "min_child_weight", "gamma"]
+    payload["profile_parameters"] = names
+    payload["distributions"] = {name: payload["distributions"]["x"] for name in names}
+
+    figure = near_optimal.cluster_coordinates_figure(payload, "trials")
+
+    assert list(figure.layout.xaxis.ticktext) == ["Reg alpha", "Min child<br>weight", "gamma"]
+    assert [row[0] for row in figure.data[0].customdata[: len(names)]] == names
+
+
+def test_cluster_coordinates_append_trial_duration_and_objective():
+    Dash(__name__)
+    payload = _payload()
+    run = OptunaRun(
+        "study",
+        configspace=ConfigurationSpace(space={"x": (-1.0, 3.0)}),
+        objectives=[Objective("Accuracy", optimize="upper"), Objective("Time")],
+    )
+    run.add(
+        [0.9, None],
+        {"x": 1.0},
+        seed=0,
+        additional={"optuna_trial_number": 8},
+    )
+    run.add(
+        [0.8, 1.234567],
+        {"x": 0.0},
+        seed=0,
+        end_time=1.234567,
+        additional={"optuna_trial_number": 3},
+    )
+    run.add(
+        [0.4, 5.0],
+        {"x": 0.5},
+        seed=0,
+        end_time=5.0,
+        additional={"optuna_trial_number": 12},
+    )
+    page = near_optimal.NearOptimalConfigurations.load_outputs(run, {}, payload)
+    store = next(
+        component
+        for component in near_optimal._walk_components(page)
+        if getattr(component, "id", None) == near_optimal.ANALYSIS_DATA_ID
+    )
+    data = near_optimal._get_analysis_data(store.data)
+    assert [row["duration"] for row in data["trials"]] == [1.234567, None]
+
+    metrics = ["objective", "duration"]
+    trials = near_optimal.cluster_coordinates_figure(data, "trials", metrics)
+    assert list(trials.layout.xaxis.ticktext) == ["x", "Trial duration (s)", "Accuracy"]
+    metrics_background = trials.layout.shapes[0]
+    assert metrics_background.type == "rect"
+    assert metrics_background.layer == "below"
+    assert metrics_background.yref == "paper" and metrics_background.y1 > 1
+    x_min, x_max = trials.layout.xaxis.range
+    assert metrics_background.x0 == pytest.approx((0.5 - x_min) / (x_max - x_min))
+    assert metrics_background.x1 == 1
+    assert list(trials.data[0].y) == [0.0, 0.5, 0.0, None, 1.0, -0.1, 1.0, None]
+    assert list(trials.data[0].customdata[5]) == ["Trial duration (s)", "unavailable"]
+    full_trials = near_optimal.cluster_coordinates_figure(data, "trials", metrics, scale="full")
+    assert full_trials.data[0].y[3::4] == trials.data[0].y[3::4]
+    np.testing.assert_allclose(full_trials.data[0].y[:3], [0.25, 0.0, 0.8])
+    np.testing.assert_allclose(full_trials.data[0].y[4:7], [0.5, -0.1, 1.0])
+    assert [annotation.text for annotation in full_trials.layout.annotations if annotation.x == 0] == [
+        "-1", "0", "1", "2", "3"
+    ]
+
+    summary = near_optimal.cluster_coordinates_figure(data, "summary", metrics)
+    assert list(summary.layout.xaxis.ticktext) == ["x", "Trial duration (s)", "Accuracy"]
+    assert summary.layout.shapes[0] == metrics_background
+    np.testing.assert_allclose(summary.data[0].y, [0.75, 0.5, 0.75, 0.25, 0.5, 0.25])
+    np.testing.assert_allclose(summary.data[1].y, [0.5, 0.5, 0.5])
+    full_summary = near_optimal.cluster_coordinates_figure(data, "summary", metrics, scale="full")
+    np.testing.assert_allclose(full_summary.data[1].y, [0.375, 0.0, 0.9])
+    duration_only = near_optimal.cluster_coordinates_figure(data, metrics=["duration"])
+    assert list(duration_only.layout.xaxis.ticktext) == ["x", "Trial duration (s)"]
+    assert duration_only.layout.shapes[0].x0 > metrics_background.x0
+    assert all(
+        shape.type == "line"
+        for shape in near_optimal.cluster_coordinates_figure(data).layout.shapes
+    )
+
+
 def test_cluster_coordinates_encode_categorical_values_and_inactivity():
     payload = _payload()
     payload["spreads"][0]["kind"] = "categorical"
     payload["distributions"]["x"]["clusters"]["1"] = ["red", "blue", None]
+    payload["axis_ranges"] = {"hp::x": {"choices": ["blue", "green", "red"]}}
 
     summary = near_optimal.cluster_coordinates_figure(payload, "summary")
     trials = near_optimal.cluster_coordinates_figure(payload, "trials")
@@ -406,6 +530,11 @@ def test_cluster_coordinates_encode_categorical_values_and_inactivity():
     ]
     assert list(trials.data[0].y) == [0.0, None, 0.5, None, 1.0, None]
     assert list(summary.data[1].y) == [0.0]
+    full_trials = near_optimal.cluster_coordinates_figure(payload, "trials", scale="full")
+    assert [annotation.text for annotation in full_trials.layout.annotations] == [
+        "blue", "green", "red", "inactive"
+    ]
+    assert list(full_trials.data[0].y) == [2 / 3, None, 0.0, None, 1.0, None]
 
 
 def test_analysis_keeps_all_200_trials_and_limits_only_the_heatmap():
@@ -435,10 +564,28 @@ def test_analysis_keeps_all_200_trials_and_limits_only_the_heatmap():
     assert payload["heatmap"]["total"] == 200
     assert len(payload["heatmap"]["silhouette"]) == near_optimal.HEATMAP_LIMIT
     assert all(-1 <= value <= 1 for value in payload["heatmap"]["silhouette"])
+    stages = payload["regime_stability"]
+    assert [(stage["percent"], stage["count"]) for stage in stages] == [(5, 10), (10, 20), (20, 40)]
 
-    figure = near_optimal.heatmap_figure(payload)
+    # Check every cluster block against a square distance matrix of all 200 trials.
+    values = np.array([[row["hp::x"], row["hp::y"]] for row in payload["trials"]])
+    weights = [payload["importance"][name] for name in ("x", "y")]
+    distances = np.sqrt(np.average((values[:, None] - values) ** 2, axis=2, weights=weights))
+    labels = np.array([row["cluster"] for row in payload["trials"]])
+    cluster_ids = [profile["cluster"] for profile in payload["clusters"]["profiles"]]
+    for cluster, means in zip(cluster_ids, payload["clusters"]["mean_distances"]):
+        for other, mean in zip(cluster_ids, means):
+            block = distances[np.ix_(labels == cluster, labels == other)]
+            pairs = block[np.triu_indices(len(block), k=1)] if cluster == other else block
+            if pairs.size:
+                assert mean == pytest.approx(pairs.mean())
+            else:
+                assert mean is None
+
+    figure, silhouette = near_optimal.heatmap_figures(payload)
     dendrograms = [trace for trace in figure.data if trace.type == "scatter"]
-    assert len(figure.data) == 6
+    assert len(figure.data) == 5
+    assert len(silhouette.data[0].y) == near_optimal.HEATMAP_LIMIT
     assert len(dendrograms) == 2
     expected = near_optimal.dendrogram(np.asarray(payload["heatmap"]["linkage"]), no_plot=True)
     assert dendrograms[0].connectgaps is False
@@ -457,8 +604,56 @@ def test_analysis_keeps_all_200_trials_and_limits_only_the_heatmap():
     )
 
 
+def test_regime_stability_matches_overlap_and_counts_added_trials():
+    stages = near_optimal._regime_stability(
+        {5: [1, 1, 2, 2, 2], 10: [2, 2, 1, 1, 3, 3], 20: [1, 1, 2, 2, 2, 2, 3]}
+    )
+
+    assert stages[1]["regimes"] == [(1, 2), (2, 2), (3, 2)]
+    assert stages[1]["transitions"] == [(1, 1, 2), (2, 2, 2), (2, 3, 1), (0, 3, 1)]
+    assert stages[2]["transitions"] == [(1, 1, 2), (2, 2, 2), (3, 2, 2), (0, 4, 1)]
+    figure = near_optimal._regime_stability_figure({"regime_stability": stages})
+    sankey = figure.data[0]
+    assert list(sankey.link.value) == [2, 2, 1, 1, 2, 2, 2, 1]
+    assert sankey.node.color[sankey.link.source[0]] == sankey.node.color[sankey.link.target[0]]
+    for link in (3, 7):
+        assert sankey.link.color[link] == "rgba(168, 178, 193, 0)"
+        source = sankey.link.source[link]
+        assert sankey.node.color[source] == "rgba(0,0,0,0)"
+        assert sankey.node.line.width[source] == 0
+        assert sankey.node.customdata[source] == ""
+    assert [annotation.text for annotation in figure.layout.annotations] == [
+        "<b>Top 5%</b><br>5 trials",
+        "<b>Top 10%</b><br>6 trials",
+        "<b>Top 20%</b><br>7 trials",
+    ]
+
+
+def test_cluster_distance_matrix_shows_distinct_pair_means_and_singletons():
+    data = _payload()
+    labels = [2, 1, 2, 3]
+    distances = np.array([0.4, 0.2, 0.6, 0.8, 0.5, 0.9])
+    data["clusters"]["profiles"] = [
+        {"cluster": cluster, "size": labels.count(cluster)} for cluster in sorted(set(labels))
+    ]
+    data["clusters"]["mean_distances"] = near_optimal._mean_cluster_distances(distances, labels)
+
+    sidebar = near_optimal._heatmap_sidebar(data)
+    table = next(child for child in sidebar.children if isinstance(child, html.Table))
+    rows = table.children[-1].children
+    assert [row.children[0].style["--cluster-color"] for row in rows] == [
+        near_optimal._cluster_color(cluster) for cluster in (1, 2, 3)
+    ]
+    assert all(not getattr(header, "style", None) for header in table.children[1].children.children)
+    assert [[cell.children.children for cell in row.children[1:]] for row in rows] == [
+        ["—", "0.60", "0.50"],
+        ["0.60", "0.20", "0.75"],
+        ["0.50", "0.75", "—"],
+    ]
+
+
 def test_heatmap_carries_trial_and_cluster_identity():
-    figure = near_optimal.heatmap_figure(_payload())
+    figure, _ = near_optimal.heatmap_figures(_payload())
     heatmap, top_strip, _side_strip = [trace for trace in figure.data if trace.type == "heatmap"]
     assert list(heatmap.customdata[0][0]) == [3, 3]
     assert list(top_strip.customdata[0][0]) == [1, 3]
@@ -505,10 +700,16 @@ def test_diversity_curve_is_a_right_facing_needle_plot():
 
 
 @pytest.mark.parametrize(
-    "ordering, expected_order",
-    [("hierarchical", [2, 0, 1]), ("cluster", [1, 2, 0]), ("trial", [1, 0, 2])],
+    "ordering, expected_order, expected_bands",
+    [
+        ("hierarchical", [2, 0, 1], [1, 2, 1]),
+        ("cluster", [1, 2, 0], [1, 2]),
+        ("trial", [1, 0, 2], [1, 2, 1]),
+    ],
 )
-def test_heatmap_ordering_keeps_matrix_strips_and_hover_identity_aligned(ordering, expected_order):
+def test_heatmap_ordering_keeps_matrix_strips_and_hover_identity_aligned(
+    ordering, expected_order, expected_bands
+):
     payload = _payload()
     matrix = np.asarray([[0, 0.2, 0.8], [0.2, 0, 0.6], [0.8, 0.6, 0]])
     payload["heatmap"].update(
@@ -521,7 +722,7 @@ def test_heatmap_ordering_keeps_matrix_strips_and_hover_identity_aligned(orderin
         total=3,
     )
 
-    figure = near_optimal.heatmap_figure(payload, ordering)
+    figure, silhouette_figure = near_optimal.heatmap_figures(payload, ordering)
     heatmap, top_strip, side_strip = [trace for trace in figure.data if trace.type == "heatmap"]
     np.testing.assert_allclose(heatmap.z, matrix[np.ix_(expected_order, expected_order)])
     expected_trials = [payload["heatmap"]["trial_ids"][index] for index in expected_order]
@@ -532,17 +733,33 @@ def test_heatmap_ordering_keeps_matrix_strips_and_hover_identity_aligned(orderin
     assert list(figure.layout.yaxis.range) == [30, 0]
     assert heatmap.zmin == 0 and heatmap.zmax == 1
     assert heatmap.showscale is False
-    silhouette = next(trace for trace in figure.data if trace.type == "bar")
+    silhouette = silhouette_figure.data[0]
     assert list(silhouette.x) == [
         payload["heatmap"]["silhouette"][index] for index in expected_order
     ]
     assert list(silhouette.y) == list(heatmap.y)
+    assert [row[0] for row in silhouette.customdata] == expected_trials
     assert list(silhouette.marker.color) == [
         near_optimal._cluster_color(expected_clusters[index])
         for index in range(len(expected_clusters))
     ]
-    assert list(figure.layout.xaxis4.range) == [-1, 1]
-    assert figure.layout.xaxis4.zeroline
+    assert [band.fillcolor for band in silhouette_figure.layout.shapes] == [
+        near_optimal._cluster_color(cluster) for cluster in expected_bands
+    ]
+    assert len(figure.layout.shapes) == len(expected_bands)
+    for matrix_band, silhouette_band in zip(figure.layout.shapes, silhouette_figure.layout.shapes):
+        assert matrix_band.x0 == figure.layout.xaxis.domain[1]
+        assert matrix_band.x1 == 1
+        assert matrix_band.fillcolor == silhouette_band.fillcolor
+        assert silhouette_band.path.startswith(f"M 0,{matrix_band.y0} ")
+        assert f"0.975,{matrix_band.y1} H 0 Z" in silhouette_band.path
+    assert silhouette_figure.layout.yaxis.range == figure.layout.yaxis.range
+    assert silhouette_figure.layout.yaxis.domain == figure.layout.yaxis.domain
+    assert silhouette_figure.layout.margin.t == figure.layout.margin.t
+    assert silhouette_figure.layout.margin.b == figure.layout.margin.b
+    assert figure.layout.margin.r == silhouette_figure.layout.margin.l == 0
+    assert list(silhouette_figure.layout.xaxis.range) == [-1, 1]
+    assert silhouette_figure.layout.xaxis.zeroline
     dendrograms = [trace for trace in figure.data if trace.type == "scatter"]
     assert len(dendrograms) == (2 if ordering == "hierarchical" else 0)
 
@@ -559,12 +776,13 @@ def test_heatmap_handles_sets_without_pairwise_distances(count):
         shown=count,
         total=count,
     )
-    figure = near_optimal.heatmap_figure(payload)
+    figure, silhouette = near_optimal.heatmap_figures(payload)
     assert figure.layout.height == near_optimal.PRIMARY_GRAPH_HEIGHT
     if count:
         assert len([trace for trace in figure.data if trace.type == "heatmap"]) == 3
     else:
         assert figure.layout.annotations[0].text == "No pairwise distances available."
+        assert not silhouette.data
 
 
 def test_constraints_summary_shows_normalized_elite_interval_and_coverage():

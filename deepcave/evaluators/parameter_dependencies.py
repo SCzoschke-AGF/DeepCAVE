@@ -1,6 +1,6 @@
 """Empirical sampling dependencies and supported conditional performance effects."""
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -9,6 +9,7 @@ from ConfigSpace.hyperparameters import (
     Constant,
     OrdinalHyperparameter,
 )
+from sklearn.feature_selection import mutual_info_regression
 
 
 def encode_parameter(
@@ -48,6 +49,7 @@ def sampling_dependency(counts: np.ndarray) -> Dict[str, Any]:
     expected = np.zeros_like(counts)
     deviation = np.full_like(counts, np.nan)
     score = None
+    mi = None
     if total:
         expected = np.outer(counts.sum(axis=1), counts.sum(axis=0)) / total
         np.divide(counts - expected, expected, out=deviation, where=expected > 0)
@@ -57,23 +59,63 @@ def sampling_dependency(counts: np.ndarray) -> Dict[str, Any]:
         if total >= 2 and np.count_nonzero(rows) > 1 and np.count_nonzero(columns) > 1:
             occupied = probabilities > 0
             independent = expected / total
-            mi = float(
-                np.sum(
-                    probabilities[occupied]
-                    * np.log(probabilities[occupied] / independent[occupied])
-                )
+            mi = max(
+                0.0,
+                float(
+                    np.sum(
+                        probabilities[occupied]
+                        * np.log(probabilities[occupied] / independent[occupied])
+                    )
+                ),
             )
             entropy_a = -float(np.sum(rows[rows > 0] * np.log(rows[rows > 0])))
             entropy_b = -float(np.sum(columns[columns > 0] * np.log(columns[columns > 0])))
             score = float(np.clip(2 * mi / (entropy_a + entropy_b), 0, 1))
     return {
         "score": score,
+        "mi_nats": mi,
         "n": int(total),
         "expected": expected.tolist(),
         "deviation": [
             [float(value) if np.isfinite(value) else None for value in row] for row in deviation
         ],
     }
+
+
+def continuous_dependency(
+    feature: pd.Series, target: pd.Series, discrete_feature: bool
+) -> Tuple[Optional[float], Optional[float]]:
+    """Return raw MI and the heatmap score for a pair with a continuous target."""
+    entropy = None
+    if discrete_feature:
+        # Use the same observations for MI and entropy after excluding singleton levels.
+        counts = feature.value_counts()
+        counts = counts[counts >= 2]
+        if len(counts) < 2:
+            return None, None
+        retained = feature.isin(counts.index)
+        feature, target = feature[retained], target[retained]
+        probabilities = counts.to_numpy(dtype=float) / counts.sum()
+        entropy = -float(np.sum(probabilities * np.log(probabilities)))
+
+    if feature.nunique() < 2 or target.nunique() < 2:
+        return None, None
+    if discrete_feature:
+        values = pd.factorize(feature)[0]
+    else:
+        values = feature.to_numpy(dtype=float)
+
+    mi = float(
+        mutual_info_regression(
+            values.reshape(-1, 1),
+            target.to_numpy(dtype=float),
+            discrete_features=discrete_feature,
+            n_neighbors=min(3, len(target) - 1),
+            random_state=0,
+        )[0]
+    )
+    score = mi if entropy is None else float(np.clip(mi / entropy, 0, 1))
+    return mi, score
 
 
 def dependency_label(score: Any) -> str:

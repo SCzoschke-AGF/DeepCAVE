@@ -53,12 +53,3 @@ The sections share the hyperparameter selection. Clicking a bar or its label in 
 importance plot updates the selection.
 For numeric parameters, the duration scatterplot includes the binned median and interquartile
 range. Categorical parameters use box plots with individual trial points.
-
-Univariate coverage
--------------------
-
-Below the cost section, the coverage histogram shows how successful trials are distributed across
-the selected hyperparameter's defined search space. For continuous parameters, the gap label
-reports the largest unobserved interval as a share of the full sampling space. For ordered
-discrete parameters, it reports the longest run of unseen values as a share of all allowed
-values. For unordered categories, it reports the overall share of unseen values.

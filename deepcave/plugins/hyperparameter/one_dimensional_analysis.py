@@ -51,8 +51,6 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
     _group_parameter_values,
     _is_optuna_run_or_group,
 )
-from deepcave.plugins.hyperparameter.coverage_views import _metric, univariate_preview_figure
-from deepcave.plugins.hyperparameter.search_space_coverage import _prepared as _prepared_coverage
 from deepcave.runs import AbstractRun
 from deepcave.runs.group import Group
 from deepcave.utils.analysis_layout import (
@@ -695,18 +693,10 @@ class OneDimensionalAnalysis(DynamicPlugin):
                 elite_threshold = self._process_trials(run, inputs)["elite_threshold"]
             return self._duration_output(run, inputs, elite_threshold)
 
-        @app.callback(  # type: ignore
-            Output(self.get_internal_output_id("coverage_graph"), "figure"),
-            Output(self.get_internal_output_id("coverage_metrics"), "children"),
-            selection,
-        )
-        def render_coverage(run_id: str, parameter: str) -> Tuple[go.Figure, List[Any]]:
-            return self._coverage_output(selected_run(run_id, parameter), parameter)
-
         # Let the browser receive the light plots before it requests the CPU-heavy fits.
         app.clientside_callback(
             """
-            function(_trials, _duration, _coverage, runId, parameter, objectiveId,
+            function(_trials, _duration, runId, parameter, objectiveId,
                      objective, previous) {
                 if (runId == null || parameter == null || objectiveId == null) {
                     return window.dash_clientside.no_update;
@@ -720,7 +710,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
             Output(IMPORTANCE_SELECTION_ID, "data"),
             [
                 Input(self.get_internal_output_id(name), "figure")
-                for name in ("trials_graph", "parameter_duration", "coverage_graph")
+                for name in ("trials_graph", "parameter_duration")
             ],
             [
                 *(
@@ -957,7 +947,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
 
     @staticmethod
     def get_output_layout(register: Callable) -> List[Any]:
-        """Lay out the objective, cost, and coverage plots."""
+        """Lay out the objective and cost plots."""
 
         def paired_plots(title: str, importance: str, detail: str) -> Component:
             cards = [
@@ -1002,31 +992,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
 
         objective = paired_plots("Objective", "importance_graph", "trials_graph")
         cost = paired_plots("Cost", "cost_importance", "parameter_duration")
-        coverage = html.Section(
-            [
-                html.H2("Coverage", className="h5 mb-2"),
-                html.Div(
-                    [
-                        dcc.Graph(
-                            id=register("coverage_graph", "figure"),
-                            responsive=True,
-                            style={"height": "180px", "width": "100%"},
-                            config={"displayModeBar": False, "scrollZoom": False},
-                        ),
-                        html.Aside(
-                            id=register("coverage_metrics", "children"),
-                            className="coverage-metric-stack d-flex flex-wrap gap-3 px-2",
-                        ),
-                    ],
-                    className="analysis-card",
-                    style={"backgroundColor": "#fff"},
-                ),
-            ]
-        )
-        coverage_row = html.Div(
-            [coverage], className="analysis-grid analysis-grid--one-dimensional"
-        )
-        return [objective, cost, coverage_row, dcc.Store(id=IMPORTANCE_SELECTION_ID)]
+        return [objective, cost, dcc.Store(id=IMPORTANCE_SELECTION_ID)]
 
     @staticmethod
     def load_outputs(
@@ -1038,7 +1004,6 @@ class OneDimensionalAnalysis(DynamicPlugin):
         trials_figure = OneDimensionalAnalysis._trial_output(run, inputs, outputs)
         parameter = inputs["hyperparameter_name"]
         importance = _importances(run, inputs["objective_id"], outputs.get("importances"))
-        coverage_figure, coverage_metrics = OneDimensionalAnalysis._coverage_output(run, parameter)
         return [
             OneDimensionalAnalysis._importance_output(
                 run, parameter, importance, "objective", trials_figure.layout.margin.b
@@ -1048,8 +1013,6 @@ class OneDimensionalAnalysis(DynamicPlugin):
             OneDimensionalAnalysis._duration_output(
                 run, inputs, outputs["elite_threshold"] if inputs.get("mark_elite") else None
             ),
-            coverage_figure,
-            coverage_metrics,
         ]
 
     @staticmethod
@@ -1178,31 +1141,3 @@ class OneDimensionalAnalysis(DynamicPlugin):
         )
         duration_figure.update_layout(height=None)
         return duration_figure
-
-    @staticmethod
-    def _coverage_output(run: AbstractRun, hyperparameter_name: str) -> Tuple[go.Figure, List[Any]]:
-        """Build the coverage plot and its accompanying metrics."""
-        _, coverage_rows = _prepared_coverage(run)
-        coverage_row = next(row for row in coverage_rows if row["name"] == hyperparameter_name)
-        discrete = coverage_row["cardinality"] is not None
-        coverage_figure = univariate_preview_figure(coverage_row, show_gap_percentage=not discrete)
-        coverage_metrics = []
-        if discrete:
-            cardinality = coverage_row["cardinality"]
-            coverage_metrics = [
-                _metric("Values Observed", f"{coverage_row['unique']} / {cardinality}"),
-                _metric("Unseen Values", coverage_row["unseen_count"]),
-            ]
-            if coverage_row["type"] not in ("categorical", "constant"):
-                largest_gap = coverage_row["largest_missing_run"] / cardinality
-                coverage_metrics.insert(0, _metric("Largest Gap", f"{largest_gap:.2%}"))
-        elif coverage_row["unique"]:
-            largest_gap = coverage_row["max_gap"]
-            # N distinct observations divide the sampling interval into N + 1 gaps.
-            reference_gap = 1 / (coverage_row["unique"] + 1)
-            coverage_metrics = [
-                _metric("Largest Gap", f"{largest_gap:.2%}"),
-                _metric("Equidistant Gap (Ref)", f"{reference_gap:.2%}"),
-                _metric("Gap Ratio", f"{largest_gap / reference_gap:.1f}×"),
-            ]
-        return coverage_figure, coverage_metrics
