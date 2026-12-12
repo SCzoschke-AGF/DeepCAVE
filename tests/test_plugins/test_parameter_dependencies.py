@@ -85,7 +85,6 @@ def _inputs():
     return {
         "objective_id": 0,
         "n_bins": 4,
-        "min_support": 2,
         "target": "x",
         "conditioning": "category",
     }
@@ -381,10 +380,21 @@ def test_registered_output_order_matches_rendered_content_and_display_filters_re
         ("mixed_matrix", "figure"),
         ("categorical_matrix", "figure"),
         ("pair_title", "children"),
-        ("support", "figure"),
         ("deviation", "figure"),
         ("conditional", "figure"),
+        ("support", "figure"),
     ]
+    layout = plugin.get_output_layout(lambda name, _: name)
+    _, _, heatmap_row, _, details_row = layout.children
+    graphs = [
+        column.children.children[1]
+        for row in (heatmap_row, details_row)
+        for column in row.children
+    ]
+    assert [graph.id for graph in graphs] == [
+        name for name, attribute in plugin.outputs if attribute == "figure"
+    ]
+    assert all(graph.config["displayModeBar"] is False for graph in graphs)
     run, inputs = _run(), _inputs()
     outputs = plugin.process(run, inputs)
     initial = plugin.load_outputs(run, dict(inputs, target=None, conditioning=None), outputs)
@@ -398,6 +408,11 @@ def test_registered_output_order_matches_rendered_content_and_display_filters_re
     assert not rendered[0].data
     assert rendered[0].layout.annotations[0].text == "No parameter pairs of this type."
     assert rendered[3] == "x × category"
+    assert any(
+        value == 2.0 and count == 1
+        for trace in rendered[5].data
+        for value, count in zip(trace.y, trace.customdata)
+    )
     # Rendering must be serializable even for missing objectives and constant parameters.
     json.dumps(rendered, cls=PlotlyJSONEncoder)
     nested = {key: {"value": value} for key, value in inputs.items()}
@@ -405,7 +420,6 @@ def test_registered_output_order_matches_rendered_content_and_display_filters_re
         **nested,
         "target": {"value": "fixed"},
         "conditioning": {"value": "x"},
-        "min_support": {"value": 20},
     }
     assert plugin._dict_as_key(nested, remove_filters=True) == plugin._dict_as_key(
         changed, remove_filters=True
@@ -438,7 +452,7 @@ def test_entirely_inactive_parameter_and_no_performance_are_handled():
     reverse = analysis.selected_pair(outputs, "category", "x")
     assert conditional_effect(reverse, "lower", 5)["regions"] == 0
     rendered = analysis.ParameterDependencies.load_outputs(run, _inputs(), outputs)
-    assert rendered[6].layout.annotations[0].text.startswith("No successful trials")
+    assert rendered[5].layout.annotations[0].text.startswith("No successful trials")
 
 
 def test_plugin_registration_and_run_compatibility():

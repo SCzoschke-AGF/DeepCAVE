@@ -133,11 +133,13 @@ def test_interactions_are_top_left_next_to_trials_above_the_binned_views():
         {"label": "Best trial", "value": "performance"},
         {"label": "Elite", "value": "elite"},
         {"label": "Contour", "value": "median"},
+        {"label": "Interaction", "value": "interaction"},
     ]
     assert not any(isinstance(c, dbc.Select) for c in _walk_components(grid))
     assert not any(isinstance(c, dbc.Select) for c in _walk_components(cost))
     (heatmap,) = [c for c in _walk_components(interactions) if isinstance(c, dcc.Graph)]
     assert heatmap.id == analysis.INTERACTION_GRAPH_ID
+    assert heatmap.config["displayModeBar"] is False
     assert not heatmap.figure.data
     assert not any(isinstance(c, dbc.Button) for c in _walk_components(interactions))
     assert all(
@@ -450,6 +452,13 @@ def test_cost_callbacks_show_duration_of_best_trial(monkeypatch, tmp_path):
         assert colorbar.title.side == "right"
     assert [call.args[-1] for call in render_figure.call_args_list] == ["elite", "median"]
 
+    surface = Mock(return_value=figure)
+    monkeypatch.setattr(analysis, "_interaction_surface_figure", surface)
+    interaction, title = render_pair_view("run", "x", "y", 4, 0, None, "interaction")
+    assert interaction is figure
+    assert title == analysis.INTERACTION_SURFACE_TITLE
+    surface.assert_called_once_with(run, run.get_objective(0), "x", "y", 4)
+
     evaluator = SimpleNamespace(
         screen_interactions=lambda *args, **kwargs: [
             {"members": ["x", "y"], "score": 0.1, "status": "Stable"}
@@ -638,6 +647,44 @@ def test_interaction_screening_removes_constants_without_mutating_run(monkeypatc
     assert run.configs is configurations
     assert "fixed" in run.configspace
     assert "fixed" not in figure.data[0].x
+
+
+@pytest.mark.parametrize("optimize, effect", [("upper", 4), ("lower", -4), ("upper", 0)])
+def test_interaction_surface_reuses_forest_and_removes_main_effects(
+    monkeypatch, tmp_path, optimize, effect
+):
+    monkeypatch.setattr(analysis, "config", SimpleNamespace(CACHE_DIR=tmp_path))
+    space = ConfigurationSpace(space={"x": ["a", "b"], "fixed": Constant("fixed", 1)})
+    space.add(UniformFloatHyperparameter("y", lower=1, upper=1000, log=True))
+    run = OptunaRun("study", configspace=space, objectives=[Objective("Score", optimize=optimize)])
+    for seed in range(20):
+        for i, x in enumerate(["a", "b"]):
+            for j, y in enumerate([1.0, 1000.0]):
+                score = 100 + 10 * i + 20 * j + abs(effect) * (2 * i - 1) * (2 * j - 1)
+                run.add(
+                    costs=[score], config={"x": x, "y": y, "fixed": 1}, seed=seed, budget=0
+                )
+    analysis._interaction_importance_figure(run, 0)
+    calculate = Mock(side_effect=AssertionError("The cached forest should be reused."))
+    monkeypatch.setattr(analysis.fANOVA, "calculate", calculate)
+
+    figure = analysis._interaction_surface_figure(run, run.get_objective(0), "x", "y", 4)
+
+    trace = figure.data[0]
+    assert list(trace.x) == ["a", "b"]
+    np.testing.assert_allclose(trace.y, [1, 10, 100, 1000])
+    assert figure.layout.xaxis.type == "category"
+    assert figure.layout.yaxis.type == "log"
+    values = np.asarray(trace.z)
+    np.testing.assert_allclose(values[:, 0], -values[:, 1], atol=1e-12)
+    np.testing.assert_allclose(values[0] - values[-1], [2 * effect, -2 * effect], atol=1e-12)
+    if effect:
+        assert values[0, 0] * effect > 0 > values[-1, 0] * effect
+    else:
+        assert not values.any()
+    assert trace.zmax == -trace.zmin
+    assert 0 in trace.colorbar.tickvals
+    calculate.assert_not_called()
 
 
 @pytest.mark.parametrize("event", ["interaction_cell", "cost_interaction_cell"])

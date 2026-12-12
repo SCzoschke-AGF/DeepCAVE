@@ -76,6 +76,7 @@ ELITE_RANGE_COLOR = "#440154"
 TRIAL_PLOT_BOTTOM_MARGIN = 96
 TRIAL_FIGURE_CACHE_SIZE = 8
 VARIANCE_VIEW_BUTTON_ID = "one_dimensional_analysis-variance-view-button"
+DURATION_VARIANCE_VIEW_BUTTON_ID = "one_dimensional_analysis-duration-variance-view-button"
 IMPORTANCE_SELECTION_ID = "one_dimensional_analysis-importance-selection"
 
 _TRIAL_FIGURE_CACHE: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
@@ -99,13 +100,17 @@ def clear_one_dimensional_figure_cache() -> None:
         _IMPORTANCE_CACHE.clear()
 
 
-def _conditional_variance(run: AbstractRun, objective_id: int, parameter: str) -> Dict[str, Any]:
+def _conditional_variance(
+    run: AbstractRun, objective_id: int, parameter: str, *, duration: bool = False
+) -> Dict[str, Any]:
     """Share one fitted surrogate across parameter and elite selections."""
-    key = _trial_figure_cache_key(run, objective_id, "")
+    target = "duration" if duration else "objective"
+    key = _trial_figure_cache_key(run, objective_id, "", target)
     with _TRIAL_FIGURE_CACHE_LOCK:
         estimator = _VARIANCE_CACHE.get(key)
         if estimator is None:
-            estimator = ConditionalVariance(run, objective_id)
+            timed_trials = _timed_trials(run, objective_id) if duration else None
+            estimator = ConditionalVariance(run, objective_id, timed_trials=timed_trials)
             if key is not None:
                 _VARIANCE_CACHE[key] = estimator
                 while len(_VARIANCE_CACHE) > TRIAL_FIGURE_CACHE_SIZE:
@@ -526,7 +531,11 @@ def _variance_hover(
 
 
 def _variance_figure(
-    hyperparameter: Hyperparameter, data: Dict[str, Any], parameter_names: List[str]
+    hyperparameter: Hyperparameter,
+    data: Dict[str, Any],
+    parameter_names: List[str],
+    *,
+    y_title: str = "Share of conditional surrogate variance",
 ) -> go.Figure:
     """Render the relative variance contributions as a stacked area plot."""
     figure = go.Figure()
@@ -597,9 +606,7 @@ def _variance_figure(
         hovermode="x",
         legend=dict(y=-0.3, traceorder="normal", itemclick=False, itemdoubleclick=False),
     )
-    figure.update_yaxes(
-        title_text="Share of conditional surrogate variance", tickformat=".0%", range=[0, 1]
-    )
+    figure.update_yaxes(title_text=y_title, tickformat=".0%", range=[0, 1])
     return figure
 
 
@@ -629,7 +636,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
     )
 
     def _register_output_callbacks(self) -> None:
-        """Register independent updates for the five plots."""
+        """Register independent updates for the four plots."""
         from deepcave import app, rc, run_handler
 
         selection = [
@@ -673,6 +680,7 @@ class OneDimensionalAnalysis(DynamicPlugin):
                 *objective_selection,
                 Input(self.get_internal_input_id("elite_proportion"), "value"),
                 Input(self.get_internal_input_id("mark_elite"), "value"),
+                Input(DURATION_VARIANCE_VIEW_BUTTON_ID, "n_clicks"),
             ],
         )
         def render_duration(
@@ -682,11 +690,13 @@ class OneDimensionalAnalysis(DynamicPlugin):
             objective_state: Any,
             elite_proportion: float,
             mark_elite: bool,
+            variance_clicks: Optional[int],
         ) -> go.Figure:
             run = selected_run(run_id, parameter)
             inputs = objective_inputs(run, parameter, objective_id, objective_state)
+            inputs["duration_variance_view_clicks"] = variance_clicks
             elite_threshold = None
-            if mark_elite:
+            if mark_elite and not (variance_clicks or 0) % 2:
                 if elite_proportion is None:
                     raise PreventUpdate
                 inputs["elite_proportion"] = elite_proportion
@@ -964,24 +974,35 @@ class OneDimensionalAnalysis(DynamicPlugin):
                 )
                 for name in (importance, detail)
             ]
-            if detail == "trials_graph":
-                card = cards[1]
-                card.className += " one-dimensional-trials-card"
-                card.children = [
-                    card.children,
-                    html.Div(
-                        dbc.Button(
-                            "Var.Decomp",
-                            id=VARIANCE_VIEW_BUTTON_ID,
-                            n_clicks=0,
-                            color="secondary",
-                            outline=True,
-                            size="sm",
-                            title="Toggle relative variance decomposition",
+            card = cards[1]
+            graph = card.children
+            is_objective = detail == "trials_graph"
+            if is_objective:
+                graph.config["displayModeBar"] = False
+            card.className += " one-dimensional-trials-card"
+            card.children = [
+                graph,
+                html.Div(
+                    dbc.Button(
+                        "Var.Decomp",
+                        id=(
+                            VARIANCE_VIEW_BUTTON_ID
+                            if is_objective
+                            else DURATION_VARIANCE_VIEW_BUTTON_ID
                         ),
-                        className="one-dimensional-variance-control d-flex justify-content-end px-2",
+                        n_clicks=0,
+                        color="secondary",
+                        outline=True,
+                        size="sm",
+                        title=(
+                            "Toggle relative variance decomposition"
+                            if is_objective
+                            else "Toggle relative variance decomposition of trial duration"
+                        ),
                     ),
-                ]
+                    className="one-dimensional-variance-control d-flex justify-content-end px-2",
+                ),
+            ]
             return html.Section(
                 [
                     html.H2(title, className="h5 mb-2"),
@@ -1122,8 +1143,18 @@ class OneDimensionalAnalysis(DynamicPlugin):
     def _duration_output(
         run: AbstractRun, inputs: Dict[str, Any], elite_threshold: Optional[float]
     ) -> go.Figure:
-        """Build the duration plot using only recorded trials."""
+        """Build the duration plot or its conditional variance view."""
         hyperparameter_name = inputs["hyperparameter_name"]
+        if (inputs.get("duration_variance_view_clicks") or 0) % 2:
+            variance_data = _conditional_variance(
+                run, inputs["objective_id"], hyperparameter_name, duration=True
+            )
+            return _variance_figure(
+                run.configspace[hyperparameter_name],
+                variance_data,
+                list(run.configspace.keys()),
+                y_title="Share of conditional duration variance",
+            )
         timed_trials = _timed_trials(run, inputs["objective_id"])
         elite_timed_trials = None
         if elite_threshold is not None:

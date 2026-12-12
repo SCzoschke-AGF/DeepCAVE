@@ -46,7 +46,6 @@ DEPENDENCY_HEATMAPS = (
     ("categorical_matrix", "Categorical × Categorical"),
 )
 DEFAULT_BINS = 4
-DEFAULT_SUPPORT = 5
 PANEL_HEIGHT = 380
 
 
@@ -295,7 +294,7 @@ class ParameterDependencies(DynamicPlugin):
 
     @staticmethod
     def get_input_layout(register: Callable) -> List[Component]:  # type: ignore[override]
-        """Register local controls and expose only binning/support in the input toolbar."""
+        """Register pair selection and expose adaptive binning in the input toolbar."""
         return [
             dbc.Input(id=register("target", "value", filter=True), type="hidden"),
             dbc.Input(id=register("conditioning", "value", filter=True), type="hidden"),
@@ -314,19 +313,6 @@ class ParameterDependencies(DynamicPlugin):
                         "Quantile bins for numeric parameters; discrete levels are preserved "
                         "where possible. Used for NMI and the joint-cell views.",
                     ),
-                    analysis_toolbar_item(
-                        "Minimum trials / cell",
-                        dbc.Input(
-                            id=register("min_support", "value", filter=True, type=int),
-                            type="number",
-                            min=2,
-                            max=100,
-                            step=1,
-                        ),
-                        "12rem",
-                        "Only cells with this many successful, finite-objective trials "
-                        "appear in the conditional performance curves.",
-                    ),
                 ],
                 className="analysis-toolbar d-flex flex-wrap align-items-center gap-2",
             )
@@ -339,7 +325,6 @@ class ParameterDependencies(DynamicPlugin):
             "target": {"value": None},
             "conditioning": {"value": None},
             "n_bins": {"value": DEFAULT_BINS},
-            "min_support": {"value": DEFAULT_SUPPORT},
         }
 
     def load_input_updates(self, events: Dict[str, Any]) -> Dict[str, Any]:
@@ -416,15 +401,17 @@ class ParameterDependencies(DynamicPlugin):
         """Arrange the dependency explanation separately from conditional effects."""
 
         def graph(name: str) -> Component:
-            return analysis_graph(
+            panel = analysis_graph(
                 register(name, "figure"), PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE
             )
+            panel.config["displayModeBar"] = False
+            return panel
 
         return html.Div(
             [
-                html.H5("Parameter Dependencies"),
+                html.H5("Mutual Information"),
                 html.P(
-                    "Compare scores within each heatmap. Click a pair to inspect its trials.",
+                    "Click a pair to inspect its trials.",
                     className="text-muted",
                 ),
                 dbc.Row(
@@ -439,13 +426,6 @@ class ParameterDependencies(DynamicPlugin):
                     [
                         dbc.Col(
                             analysis_card(
-                                "Support / coverage · successful trials per cell", graph("support")
-                            ),
-                            xs=12,
-                            xl=4,
-                        ),
-                        dbc.Col(
-                            analysis_card(
                                 "Observed vs expected under independence", graph("deviation")
                             ),
                             xs=12,
@@ -454,6 +434,13 @@ class ParameterDependencies(DynamicPlugin):
                         dbc.Col(
                             analysis_card(
                                 "Conditional performance · supported medians", graph("conditional")
+                            ),
+                            xs=12,
+                            xl=4,
+                        ),
+                        dbc.Col(
+                            analysis_card(
+                                "Support / coverage · successful trials per cell", graph("support")
                             ),
                             xs=12,
                             xl=4,
@@ -475,9 +462,6 @@ class ParameterDependencies(DynamicPlugin):
         objective = run.get_objective(int(inputs["objective_id"]))
         if objective is None:
             raise PreventUpdate
-        min_support = int(inputs["min_support"])
-        if not 2 <= min_support <= 100:
-            raise ValueError("Minimum trials per cell must be between 2 and 100.")
         heatmaps = [matrix_figure(outputs, matrix) for matrix, _ in DEPENDENCY_HEATMAPS]
         names = outputs["names"]
         if target not in names or conditioning not in names or target == conditioning:
@@ -485,13 +469,13 @@ class ParameterDependencies(DynamicPlugin):
             empty = _empty_figure("")
             return [*heatmaps, message, empty, empty, empty]
         pair = selected_pair(outputs, target, conditioning)
-        effect = conditional_effect(pair, objective.optimize, min_support)
+        effect = conditional_effect(pair, objective.optimize, min_support=1)
         return [
             *heatmaps,
             f"{target} × {conditioning}",
-            joint_figure(pair, target, conditioning, "support"),
             joint_figure(pair, target, conditioning, "deviation"),
             conditional_figure(
                 pair, effect, target, conditioning, objective_display_name(objective.name)
             ),
+            joint_figure(pair, target, conditioning, "support"),
         ]

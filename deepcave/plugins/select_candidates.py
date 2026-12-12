@@ -223,7 +223,6 @@ class SelectCandidates(Plugin):
                                     },
                                     {"if": {"column_id": "study_name"}, "textAlign": "left"},
                                 ],
-                                tooltip_duration=None,
                             ),
                         ),
                         analysis_card(
@@ -269,6 +268,7 @@ class SelectCandidates(Plugin):
                                     ),
                                 ]
                             ),
+                            modifier="candidate-duration-card",
                         ),
                     ],
                     className="candidate-explorer",
@@ -447,7 +447,6 @@ class SelectCandidates(Plugin):
                 Output(cid("table"), "active_cell"),
                 Output(cid("table"), "style_data_conditional"),
                 Output(cid("table"), "data"),
-                Output(cid("table"), "tooltip_data"),
                 Output(cid("table"), "page_current"),
             ],
             [

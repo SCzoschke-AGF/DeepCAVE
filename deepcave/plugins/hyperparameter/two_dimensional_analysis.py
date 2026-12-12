@@ -13,11 +13,12 @@
 # limitations under the License.
 
 # noqa: D400
-"""Two-dimensional empirical trial and elite analysis for Optuna studies."""
+"""Two-dimensional empirical and fANOVA analyses for Optuna studies."""
 
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from copy import copy
+from pathlib import Path
 
 import dash_bootstrap_components as dbc
 import numpy as np
@@ -35,7 +36,8 @@ from dash.exceptions import PreventUpdate
 from plotly.colors import sample_colorscale
 
 from deepcave import config, interactive
-from deepcave.evaluators.coverage import prepare_coverage
+from deepcave.evaluators.coverage import CoverageAxis, prepare_coverage
+from deepcave.evaluators.fanova import fANOVA
 from deepcave.plugins.dynamic import DynamicPlugin
 from deepcave.plugins.hyperparameter.analysis_utils import (
     _add_trial_statistics,
@@ -45,6 +47,7 @@ from deepcave.plugins.hyperparameter.analysis_utils import (
     _is_optuna_run_or_group,
 )
 from deepcave.runs import AbstractRun
+from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
 from deepcave.utils.global_objective import objective_display_name
 from deepcave.utils.analysis_layout import (
@@ -102,6 +105,7 @@ COST_VIEW_ID = f"{COST_PREFIX}{TRIAL_COLOR_MODE_ID}"
 DURATION_LABEL = "Trial duration [s]"
 BEST_TRIAL_TITLE = "Cell performance · Best trial"
 BEST_TRIAL_DURATION_TITLE = "Cell duration · Best trial"
+INTERACTION_SURFACE_TITLE = "fANOVA interaction surface"
 INTERACTION_COLORS = [
     [0, "#edf0f3"],
     [0.1, "#edf0f3"],
@@ -279,6 +283,26 @@ def _interaction_placeholder(message: str) -> go.Figure:
     return figure
 
 
+def _get_interaction_model(run: AbstractRun, objective: Objective) -> Tuple[fANOVA, Path]:
+    """Use the same fitted forest for the importance matrix and the interaction surface."""
+    names = [name for name, hp in run.configspace.items() if not isinstance(hp, Constant)]
+    if len(names) != len(run.configspace):
+        # Match Importances' constant removal without changing the shared run.
+        run = copy(run)
+        space = ConfigurationSpace()
+        space.add([run.configspace[name] for name in names])
+        space.add(run.configspace.conditions)
+        space.add(run.configspace.forbidden_clauses)
+        run.configspace = space
+        run.configs = {
+            config_id: {name: values[name] for name in names}
+            for config_id, values in run.configs.items()
+        }
+    return get_cached_fanova(
+        run, objective, run.get_highest_budget(), 10, config.CACHE_DIR / "interaction_models"
+    )
+
+
 def _interaction_importance_figure(
     run: AbstractRun, objective_id: Any, *, duration: bool = False
 ) -> go.Figure:
@@ -290,10 +314,8 @@ def _interaction_importance_figure(
     if len(names) < 2:
         return _interaction_placeholder("At least two non-constant features are required.")
 
-    has_constants = len(names) != len(run.configspace)
-    if duration or has_constants:
-        run = copy(run)
     if duration:
+        run = copy(run)
         run.history = [
             trial
             for trial in run.history
@@ -304,21 +326,7 @@ def _interaction_importance_figure(
         if len({trial.costs[objective_id] for trial in run.history}) < 2:
             return _interaction_placeholder("Trial duration has no variation.")
 
-    # Match Importances' constant removal without changing the shared run.
-    if has_constants:
-        space = ConfigurationSpace()
-        space.add([run.configspace[name] for name in names])
-        space.add(run.configspace.conditions)
-        space.add(run.configspace.forbidden_clauses)
-        run.configspace = space
-        run.configs = {
-            config_id: {name: values[name] for name in names}
-            for config_id, values in run.configs.items()
-        }
-
-    evaluator, model_path = get_cached_fanova(
-        run, objective, run.get_highest_budget(), 10, config.CACHE_DIR / "interaction_models"
-    )
+    evaluator, model_path = _get_interaction_model(run, objective)
     rows = evaluator.screen_interactions(names, top_k=5)
     save_cached_fanova(evaluator, model_path)
     scores = {}
@@ -607,6 +615,93 @@ def _style_two_dimensional_panel(figure: go.Figure) -> None:
         show_legend=False,
         top=16,
     )
+
+
+def _interaction_axis(
+    hp: Hyperparameter, n_bins: int
+) -> Tuple[List[Any], np.ndarray, Dict[str, Any]]:
+    """Sample active values in ConfigSpace's native model encoding."""
+    axis = CoverageAxis(hp)
+    if axis.choices:
+        labels = [str(value) for value in axis.choices]
+        return labels, np.arange(len(labels), dtype=float), {"type": "category"}
+
+    size = axis.size
+    if size is None:
+        encoded = np.linspace(hp.lower_vectorized, hp.upper_vectorized, n_bins)
+        values = hp.to_value(encoded).tolist()
+    else:
+        ranks = np.linspace(0, size - 1, min(n_bins, size), dtype=int)
+        values = axis.values_at(ranks)
+        encoded = hp.to_vector(np.asarray(values))
+
+    log_axis = getattr(hp, "log", False)
+    layout: Dict[str, Any] = {"type": "log" if log_axis else "linear"}
+    if size is None:
+        bounds = [values[0], values[-1]]
+        layout["range"] = np.log10(bounds).tolist() if log_axis else bounds
+    return values, encoded, layout
+
+
+def _interaction_surface_figure(
+    run: AbstractRun, objective: Objective, x: str, y: str, n_bins: int
+) -> go.Figure:
+    """Plot the signed deviation from an additive response in objective units."""
+    if any(isinstance(run.configspace[name], Constant) for name in (x, y)):
+        return _interaction_placeholder("Select two non-constant features.")
+    assert objective.upper is not None and objective.lower is not None
+    span = objective.upper - objective.lower
+    if not np.isfinite(span) or span <= 0:
+        return _interaction_placeholder("The objective has no finite range.")
+
+    evaluator, path = _get_interaction_model(run, objective)
+    x_values, x_encoded, x_layout = _interaction_axis(run.configspace[x], n_bins)
+    y_values, y_encoded, y_layout = _interaction_axis(run.configspace[y], n_bins)
+    residuals = evaluator.get_pair_interaction_surface(x, y, x_encoded, y_encoded)
+    if not path.is_file():
+        save_cached_fanova(evaluator, path)
+    if not np.isfinite(residuals).any():
+        return _interaction_placeholder("No finite interaction predictions for this pair.")
+    residuals[np.abs(residuals) < 1e-12] = 0
+    # fANOVA fits normalized cost, so a lower residual is better in either objective direction.
+    improvement = -span * residuals
+    maximum = float(np.nanmax(np.abs(improvement)))
+    limit = maximum or 1
+    label = objective_display_name(objective.name)
+    figure = go.Figure(
+        go.Heatmap(
+            x=x_values,
+            y=y_values,
+            z=improvement.tolist(),
+            zmin=-limit,
+            zmax=limit,
+            colorscale=[[0, "#b32c37"], [0.5, "#f3f4f6"], [1, "#237a49"]],
+            hoverongaps=False,
+            hovertemplate=(
+                f"{x}: %{{x}}<br>{y}: %{{y}}<br>"
+                f"Improvement over additive prediction ({label}): %{{z:+.4g}}<extra></extra>"
+            ),
+            colorbar={
+                **RIGHT_COLORBAR,
+                "title": {"text": f"Δ {label}", "side": "right", "font": {"size": 11}},
+                "tickvals": [-limit, 0, limit] if maximum else [0],
+                "tickformat": ".3g",
+            },
+        )
+    )
+    _style_two_dimensional_panel(figure)
+    figure.update_xaxes(title_text=x, **x_layout)
+    figure.update_yaxes(title_text=y, **y_layout)
+    figure.add_annotation(
+        text="Worse (red) · Additive (0) · Better (green)",
+        x=0.5,
+        y=-0.21,
+        xref="paper",
+        yref="paper",
+        showarrow=False,
+        font={"size": 11, "color": "#64748b"},
+    )
+    return figure
 
 
 def _observed_trials_figure(
@@ -1122,6 +1217,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             title = {
                 "elite": "Elite enrichment (1x = Baseline)",
                 "median": "Empirical objective median contour",
+                "interaction": INTERACTION_SURFACE_TITLE,
             }.get(view, BEST_TRIAL_TITLE)
             if not run_id or not x or not y or x == y or objective_id is None:
                 return {}, title
@@ -1130,6 +1226,17 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             run = run_handler.get_run(run_id)
             if x not in run.configspace or y not in run.configspace:
                 return {}, title
+            if view == "interaction":
+                objective = run.get_objective(objective_id)
+                if objective is None:
+                    return {}, title
+                try:
+                    return _interaction_surface_figure(run, objective, x, y, int(n_bins)), title
+                except (RuntimeError, ValueError) as error:
+                    figure = _interaction_placeholder(
+                        f"Interaction surface unavailable:<br>{error}"
+                    )
+                    return figure, title
             if view not in ("elite", "median"):
                 figure, _ = _pair_coverage(run, x, y, int(n_bins), objective_id)
                 return figure, title
@@ -1571,6 +1678,7 @@ class TwoDimensionalAnalysis(DynamicPlugin):
             graph = analysis_graph(
                 f"{prefix}{INTERACTION_GRAPH_ID}", TRIALS_PANEL_HEIGHT, config.FIGURE_DOWNLOAD_SCALE
             )
+            graph.config["displayModeBar"] = False
             graph.figure = _interaction_placeholder("Select a study to screen feature pairs.")
             return card("fANOVA · Feature interactions", graph, interactions=True)
 
@@ -1591,7 +1699,11 @@ class TwoDimensionalAnalysis(DynamicPlugin):
                             ),
                             html.Div(
                                 [
-                                    view_buttons(PAIR_VIEW_ID, PAIR_VIEW_MODES, "performance"),
+                                    view_buttons(
+                                        PAIR_VIEW_ID,
+                                        {**PAIR_VIEW_MODES, "Interaction": "interaction"},
+                                        "performance",
+                                    ),
                                 ],
                                 className="d-flex flex-wrap align-items-center gap-2",
                             ),

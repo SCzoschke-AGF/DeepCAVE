@@ -171,6 +171,37 @@ class fANOVA:
         names = self.hp_names if hp_names is None else hp_names
         return screen_interactions(self._model, [self.cs.index_of[name] for name in names], top_k)
 
+    def get_pair_interaction_surface(
+        self, x: str, y: str, x_values: np.ndarray, y_values: np.ndarray
+    ) -> np.ndarray:
+        """Return the signed ensemble interaction on a grid of encoded parameter values."""
+        forest = self._model
+        x_index, y_index = self.cs.index_of[x], self.cs.index_of[y]
+
+        def marginal_rows(dimensions: List[int], values: np.ndarray) -> List[List[float]]:
+            rows = np.full((len(values), forest.n_params), np.nan)
+            rows[:, dimensions] = values
+            return rows.tolist()
+
+        baseline = [np.nan] * forest.n_params
+        x_rows = marginal_rows([x_index], x_values[:, None])
+        y_rows = marginal_rows([y_index], y_values[:, None])
+        x_grid, y_grid = np.meshgrid(x_values, y_values)
+        pair_rows = marginal_rows(
+            [x_index, y_index], np.column_stack((x_grid.ravel(), y_grid.ravel()))
+        )
+
+        marginal = forest._model.marginal_prediction_stat_of_tree
+        effects = []
+        for tree in range(self.n_trees):
+            mean = marginal(tree, baseline).mean()
+            x_marginals = np.array([marginal(tree, row).mean() for row in x_rows])
+            y_marginals = np.array([marginal(tree, row).mean() for row in y_rows])
+            joint = np.array([marginal(tree, row).mean() for row in pair_rows]).reshape(x_grid.shape)
+            # The single-parameter marginals include the baseline, so add it back once.
+            effects.append(joint - x_marginals[None, :] - y_marginals[:, None] + mean)
+        return np.mean(effects, axis=0)
+
     def get_pair_importances(
         self, pairs: List[Tuple[str, str]], include_cached: bool = False
     ) -> Dict[Tuple[str, str], Tuple[float, float, float, float]]:

@@ -53,3 +53,5 @@ The sections share the hyperparameter selection. Clicking a bar or its label in 
 importance plot updates the selection.
 For numeric parameters, the duration scatterplot includes the binned median and interquartile
 range. Categorical parameters use box plots with individual trial points.
+Use **Var.Decomp** in the duration plot to switch to the conditional variance decomposition of
+predicted trial duration. The duration model uses the same recorded trials as the duration plot.

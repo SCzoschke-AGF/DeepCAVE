@@ -1,4 +1,4 @@
-"""First-order Sobol variance estimates from a shared objective surrogate."""
+"""First-order Sobol variance estimates from an objective or duration surrogate."""
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -155,9 +155,15 @@ def _variance_components(
 
 
 class ConditionalVariance:
-    """Fit once per study and objective, then estimate and cache selected parameter slices."""
+    """Fit a study's target once, then estimate and cache selected parameter slices."""
 
-    def __init__(self, run: AbstractRun, objective_id: int) -> None:
+    def __init__(
+        self,
+        run: AbstractRun,
+        objective_id: int,
+        *,
+        timed_trials: Optional[Sequence[Dict[str, Any]]] = None,
+    ) -> None:
         self.lock = Lock()
         self.results: Dict[str, Any] = {}
         self.error = None
@@ -181,25 +187,32 @@ class ConditionalVariance:
             self.error = "Sobol decomposition requires a common, independent search space."
             return
 
-        trials = [
-            trial
-            for trial in run.history
-            if trial.status == Status.SUCCESS
-            and trial.costs[objective_id] is not None
-            and np.isfinite(trial.costs[objective_id])
-        ]
-        if not trials:
-            self.error = "No successful trials with a finite objective are available."
-            return
-        configs = {config_id: run.configs[config_id] for config_id in {t.config_id for t in trials}}
+        if timed_trials is None:
+            trials = [
+                trial
+                for trial in run.history
+                if trial.status == Status.SUCCESS
+                and trial.costs[objective_id] is not None
+                and np.isfinite(trial.costs[objective_id])
+            ]
+            if not trials:
+                self.error = "No successful trials with a finite objective are available."
+                return
+            configurations = [run.configs[trial.config_id] for trial in trials]
+            y = np.array([trial.costs[objective_id] for trial in trials])
+        else:
+            if not timed_trials:
+                self.error = "No valid completed trials with recorded durations are available."
+                return
+            configurations = [row["configuration"] for row in timed_trials]
+            y = np.array([row["duration"] for row in timed_trials])
         columns = [
-            _encode(axis, [configs[trial.config_id][axis.name] for trial in trials])
+            _encode(axis, [configuration[axis.name] for configuration in configurations])
             for axis in self.axes
         ]
         edges = np.cumsum([0, *(column.shape[1] for column in columns)])
         self.columns = [slice(start, end) for start, end in zip(edges, edges[1:])]
         x = np.concatenate(columns, axis=1)
-        y = np.array([trial.costs[objective_id] for trial in trials])
         model = RandomForestRegressor(n_estimators=32, random_state=0)
         unique, groups = np.unique(x, axis=0, return_inverse=True)
         self.r2 = None

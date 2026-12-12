@@ -156,9 +156,6 @@
             });
             const ids = ordered.filter(function (row) { return Boolean(next[row.id]); }).map(function (row) { return row.id; });
             const indices = ordered.flatMap(function (row, index) { return next[row.id] ? [index] : []; });
-            const tooltipById = new Map(table.map(function (row, index) {
-                return [row.id, (source.tooltips || [])[index] || {}];
-            }));
             const styles = [{if: {column_id: "study_name"}, textAlign: "left"}];
             ids.forEach(function (id) {
                 styles.push({if: {filter_query: '{id} = "' + id + '"'},
@@ -169,8 +166,7 @@
                 bindPlots(); paintScatter(graph("scatter")); paintParallel(graph("parallel")); paintRows();
             });
             return [mutated ? next : unchanged, same(ids, checked || []) ? unchanged : ids,
-                indices, active ? null : unchanged, styles,
-                ordered, ordered.map(function (row) { return tooltipById.get(row.id); }),
+                indices, active ? null : unchanged, styles, ordered,
                 mutated || changes.includes(prefix + "table.sort_by") ? 0 : unchanged];
         },
         visibleRows: function (rows, table) {

@@ -143,7 +143,7 @@ class RunOverview(CostOverTime):
                                 ],
                                 size="sm",
                                 className="flex-nowrap",
-                                style={"flex": "0 0 17rem", "width": "17rem"},
+                                style={"width": "12rem", "maxWidth": "100%"},
                             ),
                             dbc.Switch(
                                 id=register("deactivate_tooltips", "value", filter=True),
@@ -152,7 +152,7 @@ class RunOverview(CostOverTime):
                                 className="mb-0",
                             ),
                         ],
-                        className="w-100 d-flex flex-wrap align-items-center gap-2",
+                        className="ms-auto d-flex flex-wrap justify-content-end align-items-center gap-2",
                     ),
                 ],
                 className=(

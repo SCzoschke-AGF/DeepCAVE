@@ -38,9 +38,7 @@
                     numeric.has(name) ? row.parameters[name] : text(row.parameters[name]));
                 return flat;
             });
-            const tooltips = rows.map(row => Object.fromEntries(columns.map(column =>
-                [column.id, {value: column.id in row ? text(row[column.id]) : "", type: "text"}])));
-            return [{rows: rows, tooltips: tooltips}, columns];
+            return [{rows: rows}, columns];
         },
         visibleIds: function (ids, previous) {
             const next = ids == null ? null : ids.slice().sort();

@@ -571,6 +571,7 @@ def test_output_layout_keeps_variance_control_in_objective_plot():
     trials_graph, footer = objective_grid.children[1].children
     assert "one-dimensional-trials-card" in objective_grid.children[1].className.split()
     assert trials_graph.id == "trials_graph"
+    assert trials_graph.config["displayModeBar"] is False
     assert "one-dimensional-variance-control" in footer.className.split()
     assert "justify-content-end" in footer.className.split()
     button = footer.children
@@ -578,6 +579,10 @@ def test_output_layout_keeps_variance_control_in_objective_plot():
     assert analysis.OneDimensionalAnalysis.output_view_inputs == (
         ("variance_view_clicks", button.id, "n_clicks"),
     )
+    duration_graph, duration_footer = cost_grid.children[1].children
+    assert duration_graph.id == "parameter_duration"
+    assert duration_footer.children.children == "Var.Decomp"
+    assert duration_footer.children.id == analysis.DURATION_VARIANCE_VIEW_BUTTON_ID
 
 
 def test_bin_means_weight_finite_bins_equally_and_share_native_legend_groups():
@@ -661,7 +666,7 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     original_estimator = analysis.ConditionalVariance
 
     def tracked_estimator(*args, **kwargs):
-        fitted.append(1)
+        fitted.append(kwargs["timed_trials"])
         return original_estimator(*args, **kwargs)
 
     monkeypatch.setattr(analysis, "ConditionalVariance", tracked_estimator)
@@ -703,7 +708,7 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     _, changed_elite_variance, *_ = analysis.OneDimensionalAnalysis.load_outputs(
         run, {**clicked, "elite_proportion": 0.2}, third
     )
-    assert fitted == [1]
+    assert fitted == [None]
     assert variance.data[0].name == "kind"
     assert changed_parameter_variance.data[0].name == "x"
     assert changed_elite_variance == variance
@@ -719,6 +724,19 @@ def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
     assert list(marked_trials.data[-1].y) == [0, 1]
     assert list(marked_duration.data[-1].y) == [1, 2]
     assert calls == [1, 1]
+
+    duration_clicked = {**inputs, "duration_variance_view_clicks": 1}
+    _, unchanged_trials, _, duration_variance = analysis.OneDimensionalAnalysis.load_outputs(
+        run, duration_clicked, first
+    )
+    assert unchanged_trials == trials
+    assert duration_variance.layout.yaxis.title.text == "Share of conditional duration variance"
+    assert duration_variance.data[0].name == "kind"
+    assert [row["duration"] for row in fitted[1]] == list(range(1, 13))
+    analysis.OneDimensionalAnalysis.load_outputs(
+        run, {**duration_clicked, "hyperparameter_name": "kind"}, second
+    )
+    assert len(fitted) == 2
 
     analysis.clear_one_dimensional_figure_cache()
     _, _, _, duration = analysis.OneDimensionalAnalysis.load_outputs(
@@ -792,7 +810,7 @@ def test_plot_callbacks_can_respond_while_objective_importance_is_running(monkey
         f"{analysis.IMPORTANCE_SELECTION_ID}.data": [run.id, "x", 0, {"value": "0"}],
     }
 
-    def request_plot(name):
+    def request_plot(name, changed_property=None):
         component_id = plugin.get_internal_output_id(name)
         key, callback = next(
             (key, callback)
@@ -814,7 +832,9 @@ def test_plot_callbacks_can_respond_while_objective_importance_is_running(monkey
                     for item in callback["inputs"]
                 ],
                 "state": [],
-                "changedPropIds": [f"{plugin.get_internal_input_id('hyperparameter_name')}.value"],
+                "changedPropIds": [
+                    changed_property or f"{plugin.get_internal_input_id('hyperparameter_name')}.value"
+                ],
             },
         )
         assert response.status_code == 200, response.data
@@ -835,6 +855,13 @@ def test_plot_callbacks_can_respond_while_objective_importance_is_running(monkey
     assert request_plot("cost_importance")
     assert request_plot("importance_graph")
     assert calculated == ["objective", "cost"]
+
+    duration_id = plugin.get_internal_output_id("parameter_duration")
+    duration_button = f"{analysis.DURATION_VARIANCE_VIEW_BUTTON_ID}.n_clicks"
+    for clicks, title in ((1, "Share of conditional duration variance"), (2, "Trial duration [s]")):
+        values[duration_button] = clicks
+        figure = request_plot("parameter_duration", duration_button)[duration_id]["figure"]
+        assert figure["layout"]["yaxis"]["title"]["text"] == title
 
 
 def test_conditional_variance_uses_integer_support():

@@ -1,6 +1,7 @@
 .candidate-workspace { color: #334155; }
 .candidate-workspace .analysis-card { position: relative; min-width: 0; background: #fff; }
 .candidate-workspace .analysis-card__header { position: static; padding: .65rem .75rem .25rem; }
+.candidate-duration-card > .analysis-card__header { border-bottom: 1px solid #d3d3d3; }
 .candidate-toolbar { display: flex; flex-wrap: wrap; gap: .6rem; padding: .65rem 0; }
 .candidate-toolbar label, .candidate-axis-controls label { font-size: .8rem; margin-bottom: .2rem; }
 .candidate-objectives { flex: 2 1 22rem; min-width: 0; }
@@ -13,7 +14,7 @@
 .candidate-plot-switch { font-size: .8rem; margin: 0; }
 .candidate-selection { padding: .75rem 0; margin: .75rem 0; border-top: 1px solid #e7e9f5; border-bottom: 1px solid #e7e9f5; }
 .candidate-selection-header { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.candidate-selection-header strong { margin-right: auto; }
+.candidate-selection-header > a { margin-left: auto; }
 .candidate-chips { display: flex; flex-wrap: wrap; gap: .35rem; max-height: 10rem; overflow-y: auto; margin-top: .6rem; }
 .candidate-chip { display: inline-flex; align-items: center; gap: .4rem; max-width: 100%; padding: .2rem .45rem; border: 1px solid #dfe1e5; border-radius: .3rem; font-size: .75rem; }
 .candidate-chip > span:nth-child(2) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
