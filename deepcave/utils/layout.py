@@ -65,10 +65,6 @@ def help_button(text: str, placement: str = "top") -> html.Span:
     )
 
 
-def render_table(df: pd.DataFrame) -> None:  # noqa: D103
-    pass
-
-
 def get_slider_marks(
     strings: Optional[List[Any]] = None,
     steps: int = 10,

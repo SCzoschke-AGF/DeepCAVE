@@ -22,7 +22,6 @@ For this, it uses plotly as well as dash.
 
 from typing import Any, Callable, List, Optional, Tuple, Union
 
-import itertools
 import re
 
 import numpy as np
@@ -132,89 +131,6 @@ def get_color(id_: int, alpha: float = 1) -> Union[str, Tuple[float, float, floa
 
     r, g, b = hex_to_rgb(color)
     return f"rgba({r}, {g}, {b}, {alpha})"
-
-
-def get_discrete_heatmap(
-    x: List[Union[float, int]], y: List[int], values: List[Any], labels: List[Any]
-) -> go.Heatmap:
-    """
-    Generate a discrete colorscale from a (nested) list or numpy array of values.
-
-    Parameters
-    ----------
-    x : List[Union[float, int]]
-        List of values that present the x-axis of the heatmap.
-    y : List[int]
-         List of values that present the y-axis of the heatmap.
-    values : List[Any]
-        Contains the data values for the heatmap.
-    labels : List[Any]
-        Contains the labels corresponding to the values.
-
-    Returns
-    -------
-    go.Heatmap
-        A Plotly Heatmap object corresponding to the input.
-    """
-    flattened_values = list(itertools.chain(*values))
-    flattened_labels = list(itertools.chain(*labels))
-
-    unique_values = []
-    unique_labels = []
-
-    for value, label in zip(flattened_values, flattened_labels):
-        if value not in unique_values:
-            unique_values += [value]
-            unique_labels += [label]
-
-    sorted_indices = np.argsort(np.array(unique_values))
-    unique_sorted_values = []
-    unique_sorted_labels = []
-    for idx in sorted_indices:
-        unique_sorted_values += [unique_values[idx]]
-        unique_sorted_labels += [unique_labels[idx]]
-
-    # Now they are given new ids, and new z values should be created
-    # For that a mapping from old to new is needed
-    mapping = {}
-    v = []
-    for new, old in enumerate(unique_sorted_values):
-        mapping[old] = new / len(unique_sorted_values)
-        v += [new]
-
-    z = values
-    for i1, v1 in enumerate(values):
-        for i2, v2 in enumerate(v1):
-            z[i1][i2] = mapping[v2]
-
-    n_intervals_int = v + [len(v)]
-    n_intervals = [
-        (i - n_intervals_int[0]) / (n_intervals_int[-1] - n_intervals_int[0])
-        for i in n_intervals_int
-    ]
-    colors = [get_color(i) for i in range(len(n_intervals))]
-
-    discrete_colorscale = []
-    for k in range(len(v)):
-        discrete_colorscale.extend([[n_intervals[k], colors[k]], [n_intervals[k + 1], colors[k]]])
-
-    tickvals = [np.mean(n_intervals[k : k + 2]) for k in range(len(n_intervals) - 1)]
-    ticktext = unique_sorted_labels
-
-    x_str = [str(i) for i in x]
-    y_str = [str(i) for i in y]
-
-    return go.Heatmap(
-        x=x_str,
-        y=y_str,
-        z=z,
-        showscale=True,
-        colorscale=discrete_colorscale,
-        colorbar={"tickvals": tickvals, "ticktext": ticktext, "tickmode": "array"},
-        zmin=0,
-        zmax=1,
-        # hoverinfo="skip",
-    )
 
 
 def prettify_label(label: Union[str, float, int]) -> str:
@@ -354,101 +270,6 @@ def get_hyperparameter_ticks(
     if include_nan:
         tickvals += [NAN_VALUE]
         ticktext += [NAN_LABEL]
-
-    return tickvals, ticktext
-
-
-def get_hyperparameter_ticks_from_values(
-    values: List, labels: List, forced: Optional[List[bool]] = None, ticks: int = 6
-) -> Tuple[List, List]:
-    """
-    Generate tick data for both values and labels.
-
-    The background is that
-    you might have encoded data, but you don't want to show all of them.
-    With this function, only 6 (default) values are shown. This behavior is
-    ignored if `values` is a list of strings.
-
-    Parameters
-    ----------
-    values : List
-        List of values.
-    labels : List
-        List of labels. Must be the same size as `values`.
-    forced : Optional[List[bool]], optional
-        List of booleans. If True, displaying the particular tick is enforced.
-        Independent of `ticks`.
-    ticks : int, optional
-        Number of ticks and labels to show. By default 6.
-
-    Returns
-    -------
-    Tuple[List, List]
-        Returns tickvals and ticktext as list.
-
-    Raises
-    ------
-    RuntimeError
-        If values contain both strings and non-strings.
-    """
-    assert len(values) == len(labels)
-
-    unique_values = []  # df[hp_name].unique()
-    unique_labels = []  # df_labels[hp_name].unique()
-    for value, label in zip(values, labels):
-        if value not in unique_values and label not in unique_labels:
-            unique_values.append(value)
-            unique_labels.append(label)
-
-    return_all = False
-    for v1, v2 in zip(unique_values, unique_values[1:]):
-        if isinstance(v1, str) or isinstance(v2, str):
-            if type(v1) != type(v2):
-                raise RuntimeError("Values have strings and non-strings.")
-
-            return_all = True
-
-    tickvals = []
-    ticktext = []
-
-    # If there are less than x values, they are also shown
-    if return_all or len(unique_values) <= ticks:
-        # Make sure there are no multiple (same) labels for the same value
-        for value, label in zip(unique_values, unique_labels):
-            tickvals.append(value)
-            ticktext.append(label)
-    else:
-        # Add min+max values
-        for idx in [np.argmin(values), np.argmax(values)]:
-            tickvals.append(values[idx])
-            ticktext.append(labels[idx])
-
-        # After min and max values are added,
-        # intermediate values should be added too
-        min_v = np.min(values)
-        max_v = np.max(values)
-
-        # Get values for each tick
-        factors = [i / (ticks - 1) for i in range(1, ticks - 2)]
-
-        for factor in factors:
-            new_v = (factor * (max_v - min_v)) + min_v
-            idx = np.abs(unique_values - new_v).argmin(axis=-1)
-
-            value = unique_values[idx]
-            label = unique_labels[idx]
-
-            # Ignore if they are already in the list
-            if value not in tickvals:
-                tickvals.append(value)
-                ticktext.append(label)
-
-    # Show forced ones
-    if forced is not None:
-        for value, label, force in zip(values, labels, forced):
-            if force and value not in tickvals:
-                tickvals.append(value)
-                ticktext.append(label)
 
     return tickvals, ticktext
 

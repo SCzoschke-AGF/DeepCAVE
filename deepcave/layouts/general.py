@@ -675,10 +675,8 @@ class GeneralLayout(Layout):
             if n_clicks is not None:
                 rc.clear()
                 from deepcave.plugins.hyperparameter.analysis_utils import (
+                    clear_normalized_trial_cache,
                     clear_trial_table_cache,
-                )
-                from deepcave.plugins.hyperparameter.configuration_neighborhood import (
-                    clear_configuration_neighborhood_cache,
                 )
                 from deepcave.plugins.hyperparameter.one_dimensional_analysis import (
                     clear_one_dimensional_figure_cache,
@@ -691,7 +689,7 @@ class GeneralLayout(Layout):
                 )
 
                 clear_trial_table_cache()
-                clear_configuration_neighborhood_cache()
+                clear_normalized_trial_cache()
                 clear_one_dimensional_figure_cache()
                 clear_near_optimal_analysis_cache()
                 clear_coverage_cache()

@@ -311,17 +311,6 @@ class RunHandler:
         ), "The selected run paths of the cache must be a list."
         return selected_run_paths
 
-    def get_selected_run_names(self) -> List[str]:
-        """
-        Return the run names of the selected runs.
-
-        Returns
-        -------
-        List[str]
-            List of run names of the selected runs.
-        """
-        return [self.get_run_name(run_path) for run_path in self.runs.keys()]
-
     def get_run_name(self, run_path: Union[Path, str]) -> str:
         """
         Return the display name of a loaded run or otherwise the path stem.
@@ -464,11 +453,6 @@ class RunHandler:
         -------
         bool
             True if all selected runs could be loaded, False otherwise.
-
-        Raises
-        ------
-        NotValidRunError
-            If directory can not be transformed into a run, an error is thrown.
         """
         with self._update_lock:
             runs: Dict[str, AbstractRun] = {}  # run_path: Run
@@ -512,11 +496,6 @@ class RunHandler:
         -------
         Optional[AbstractRun]
             The Run added to the cache.
-
-        Raises
-        ------
-        NotValidRunError
-            If directory can not be transformed into a run, an error is thrown.
         """
         # Try to get run from current runs
         if run_path in self.runs:

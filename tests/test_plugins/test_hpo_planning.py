@@ -134,7 +134,6 @@ def test_planner_normalization_uses_current_linear_or_logarithmic_space():
     assert planning._normalize_value(600, linear) == pytest.approx(1)
     assert planning._normalize_value(0.0001, logarithmic) == pytest.approx(-0.25)
     assert planning._normalize_value(100, logarithmic) == pytest.approx(1.25)
-    assert planning._denormalize_value(1.25, logarithmic) == pytest.approx(100)
 
 
 def test_top_trial_markers_are_toggled_per_parameter_and_limited_globally():
@@ -228,13 +227,9 @@ def test_top_trial_markers_are_toggled_per_parameter_and_limited_globally():
     assert planning._parameter_top_trial_count(None) == 5
     assert planning._parameter_top_trial_count(0) == 1
     assert planning._parameter_top_trial_count(1_000) == planning.TOP_TRIAL_LIMIT
-    assert planning._updated_top_trial_visibility([numeric, categorical], [], 0) == [0]
-    assert planning._updated_top_trial_visibility([numeric, categorical], [0], 1) == [0, 1]
-    assert planning._updated_top_trial_visibility([numeric, categorical], [0, 1], 0) == [1]
-    assert planning._updated_top_trial_visibility([numeric, categorical], [1, 99], None) == [1]
 
 
-def test_integer_step_snapping_and_extensions_are_not_clipped():
+def test_integer_extensions_are_not_clipped():
     parameter = {
         "index": 0,
         "name": "n_estimators",
@@ -244,17 +239,8 @@ def test_integer_step_snapping_and_extensions_are_not_clipped():
         "parameter_type": "integer",
         "step": 50,
     }
-    selection = {"n_estimators": {"min": 100, "max": 600}}
+    metrics = planning._selection_metrics(parameter, {"min": 450, "max": 850})
 
-    moved = planning._updated_selection(
-        [parameter],
-        selection,
-        {"type": "hpo-planner-range", "index": 0},
-        [0.674, 1.5],
-    )
-    metrics = planning._selection_metrics(parameter, moved["n_estimators"])
-
-    assert moved["n_estimators"] == {"min": 450, "max": 850}
     assert metrics["span_ratio"] == pytest.approx(0.8)
     assert metrics["right_extension"] == pytest.approx(0.5)
     assert metrics["extends"] is True

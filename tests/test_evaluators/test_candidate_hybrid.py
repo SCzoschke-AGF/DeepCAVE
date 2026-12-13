@@ -19,7 +19,6 @@ from deepcave.evaluators.candidate_selection import (
     configuration_key,
     rank_candidates,
     select_distance_candidates,
-    select_hybrid_candidates,
     select_ranked_hybrid,
 )
 from deepcave.evaluators.rashomon import pairwise_configuration_distances
@@ -143,8 +142,6 @@ def test_finite_and_degenerate_supply_fail_explicitly():
         assert not result["supply"]["ready"]
         assert len(result["candidates"]) == 2
         assert any(reason in b["reason"] for b in result["supply"]["bins"] if b["reason"])
-        with pytest.raises(ValueError, match="Insufficient candidate supply"):
-            select_hybrid_candidates([dict(c, kde_score=0) for c in result["candidates"]], 1)
 
 
 def test_restricted_shell_stops_at_sampling_budget(monkeypatch):
@@ -196,7 +193,7 @@ def test_distance_cycles_in_bin_order_skips_exhausted_bins_and_breaks_ties():
 @pytest.mark.parametrize("budget", [1, 10, 20, 27, 40, 5000])
 def test_hybrid_split_global_optimum_round_robin_and_exact_unique_budget(budget):
     pool = synthetic_pool()
-    selected = select_hybrid_candidates(pool, budget)
+    selected = select_ranked_hybrid(pool, pool, (budget + 1) // 2, budget)
     global_count = (budget + 1) // 2
     assert len(selected) == len({configuration_key(c["configuration"]) for c in selected}) == budget
     assert [c["id"] for c in selected[:global_count]] == [c["id"] for c in pool[:global_count]]
@@ -209,22 +206,24 @@ def test_hybrid_split_global_optimum_round_robin_and_exact_unique_budget(budget)
     assert [c["selection_rank"] for c in selected] == list(range(1, budget + 1))
 
 
-def test_ties_deduplication_and_insufficient_budget():
+def test_ties_and_deduplication():
     pool = synthetic_pool()
     for c in pool:
         c["kde_score"] = 1
-    expected = select_hybrid_candidates(pool, 27)
-    assert select_hybrid_candidates(list(reversed(pool)) + [pool[0]], 27) == expected
-    assert [c["kde_rank"] for c in rank_candidates(pool)] == list(range(1, 5001))
-    with pytest.raises(ValueError, match="only 5000 unique"):
-        select_hybrid_candidates(pool, 5001)
+    expected = select_ranked_hybrid(pool, pool, 14, 27)
+    shuffled = list(reversed(pool)) + [pool[0]]
+    assert select_ranked_hybrid(shuffled, shuffled, 14, 27) == expected
+    assert [c["kde_rank"] for c in rank_candidates(shuffled)] == list(range(1, 5001))
+    with pytest.raises(ValueError, match="Exploration pool exhausted"):
+        select_ranked_hybrid(pool, pool, 2501, 5001)
 
 
 def test_frozen_catboost_pool_reproduces_archived_14_13_selection_and_metrics():
     folder = Path(__file__).parent / "fixtures" / "candidate_hybrid"
     with gzip.open(folder / "cat38.json.gz", "rt") as stream:
         frozen = json.load(stream)
-    selected = select_hybrid_candidates(frozen["pool"], 27)
+    pool = rank_candidates(frozen["pool"])
+    selected = select_ranked_hybrid(pool, pool, 14, 27)
     assert [c["id"] for c in selected] == frozen["expected_ids"]
     assert sum(c["selection"] == "Global KDE" for c in selected) == 14
     assert sum(c["configuration"]["depth"] == 12 for c in selected) == 4

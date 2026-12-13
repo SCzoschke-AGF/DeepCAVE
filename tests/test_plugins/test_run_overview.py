@@ -189,16 +189,11 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
         samples.append((rows, kwargs.get("total_effect", False)))
         return {"objective": {"x": 0.75}, "cost": {"x": 0.25}, "errors": {}}
 
-    assert run_overview.calculate_importances is cost_efficiency.calculate_importances
     monkeypatch.setattr(run_overview, "calculate_importances", importance)
-    monkeypatch.setattr(cost_efficiency, "calculate_importances", importance)
     inputs = {"objective_id": objective_id, "budget_id": 1, "deactivate_tooltips": False}
     outputs = run_overview.RunOverview.process(run, inputs)
-    cost_inputs = {"objective_id": objective_id, "trials": "budget:1", "importance_view": 1}
-    cost_outputs = cost_efficiency.CostEfficiency.process(run, cost_inputs)
-    (overview_rows, overview_total_effect), (cost_rows, cost_total_effect) = samples
-    assert overview_total_effect and not cost_total_effect
-    assert overview_rows == cost_rows
+    (overview_rows, overview_total_effect), = samples
+    assert overview_total_effect
     assert [row["history_id"] for row in overview_rows] == [1, 2]
     rendered = run_overview.RunOverview.load_outputs(run, inputs, outputs)
     figure = rendered["graph"]["figure"]
@@ -248,8 +243,6 @@ def test_overview_reuses_cost_samples_and_plots_trial_durations(
     assert best_label.showarrow is False
     assert figure.layout.xaxis.type == ("log" if duration == 0.01 else "linear")
     importance = rendered["objective_importance"]["figure"]
-    reference = cost_efficiency.CostEfficiency.load_outputs(run, cost_inputs, cost_outputs)
-    assert reference["comparison"]["figure"].layout.xaxis.title.text == "Objective Importance"
     (bars,) = importance.data
     assert list(bars.x) == [0.75]
     assert list(bars.y) == ["x"]
@@ -388,7 +381,7 @@ def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
         run,
         {
             "importances": outputs["importances"],
-            "comparison": cost_efficiency.importance_comparison({"x": 0.25}, {"x": 0.75}),
+            "comparison": run_overview.importance_comparison({"x": 0.25}, {"x": 0.75}),
         },
         cost_label="Cost Total Effect Importance",
         objective_label="Objective Total Effect Importance",

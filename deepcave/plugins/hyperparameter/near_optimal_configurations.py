@@ -27,7 +27,7 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 from ConfigSpace.hyperparameters import CategoricalHyperparameter, Constant, NumericalHyperparameter
-from dash import Input, Output, State, dash_table, dcc, get_asset_url, html
+from dash import Input, Output, State, dcc, get_asset_url, html
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 from scipy.cluster.hierarchy import dendrogram, linkage
@@ -68,14 +68,11 @@ SILHOUETTE_ID = "near-optimal-silhouette"
 SILHOUETTE_INFO_ID = "near-optimal-silhouette-info"
 DIVERSITY_ID = "near-optimal-diversity"
 HEATMAP_ORDER_ID = "near-optimal-heatmap-order"
-CONSTRAINTS_ID = "near-optimal-constraints"
-CLUSTER_DETAIL_ID = "near-optimal-cluster-detail"
 CLUSTER_COORDINATES_ID = "near-optimal-cluster-coordinates"
 CLUSTER_COORDINATES_MODE_ID = "near-optimal-cluster-coordinates-mode"
 CLUSTER_COORDINATES_METRICS_ID = "near-optimal-cluster-coordinates-metrics"
 CLUSTER_COORDINATES_RANGE_ID = "near-optimal-cluster-coordinates-range"
 REGIME_STABILITY_ID = "near-optimal-regime-stability"
-TRIAL_TABLE_ID = "near-optimal-trials"
 DIVERSITY_PERCENT_PRESETS = (*TOP_PERCENT_PRESETS, 50, 75, 100)
 REGIME_STABILITY_FRACTIONS = (5, 10, 20)
 REGIME_STABILITY_HEIGHT = 260
@@ -1610,191 +1607,6 @@ def _constraints_panel_height(data: Dict[str, Any]) -> int:
     return max(380, 96 + visible_rows * 41)
 
 
-def _constraint_interval(row: Dict[str, Any]) -> Component:
-    """Render the selected trials' min/max interval in normalized search-space coordinates."""
-    lower = row.get("near_optimal_min")
-    median = row.get("near_optimal_median")
-    upper = row.get("near_optimal_max")
-    if lower is None or median is None or upper is None:
-        return html.Div("N/A", className="near-optimal-interval near-optimal-interval--empty")
-
-    lower = min(1.0, max(0.0, float(lower)))
-    median = min(1.0, max(0.0, float(median)))
-    upper = min(1.0, max(0.0, float(upper)))
-    range_class = "near-optimal-interval__range"
-    if abs(upper - lower) < 1e-12:
-        range_class += " near-optimal-interval__range--point"
-    return html.Div(
-        [
-            html.Div(
-                [
-                    html.Div(className=range_class),
-                    html.Div(className="near-optimal-interval__median"),
-                ],
-                className="near-optimal-interval__track",
-                style={
-                    "--interval-start": f"{lower * 100.0:.2f}%",
-                    "--interval-width": f"{(upper - lower) * 100.0:.2f}%",
-                    "--interval-median": f"{median * 100.0:.2f}%",
-                },
-            ),
-            html.Div(
-                [html.Span(f"{lower:.2f}"), html.Span(f"{upper:.2f}")],
-                className="near-optimal-interval__labels",
-            ),
-        ],
-        className="near-optimal-interval",
-    )
-
-
-def _constraints_table(data: Dict[str, Any]) -> Component:
-    """Render selected-trial intervals within each parameter's normalized search space."""
-    spreads = data["spreads"]
-    header_cells = [
-        html.Div("Parameter", className="near-optimal-constraints__heading"),
-        html.Div(
-            [
-                html.Span("Near-optimal region (min – max)"),
-                html.Div(
-                    [html.Span("0"), html.Span("1")],
-                    className="near-optimal-constraints__axis",
-                ),
-            ],
-            className="near-optimal-constraints__heading",
-        ),
-        html.Div("Coverage", className="near-optimal-constraints__heading text-end"),
-    ]
-
-    rows = []
-    for row in spreads:
-        lower = row.get("near_optimal_min")
-        median = row.get("near_optimal_median")
-        upper = row.get("near_optimal_max")
-        coverage = row.get("near_optimal_coverage")
-        tooltip = (
-            f"{row['parameter']}\n"
-            f"Minimum: {_format_number(lower)}\n"
-            f"Median: {_format_number(median)}\n"
-            f"Maximum: {_format_number(upper)}\n"
-            f"Coverage: {_format_number(coverage)}\n"
-            f"Selected trials: {data['summary']['selected']}\n"
-            f"Parameter type: {row.get('kind', 'unknown')}"
-        )
-        cells = [
-            html.Span(row["parameter"], className="near-optimal-constraints__parameter"),
-            _constraint_interval(row),
-            html.Span(
-                "N/A" if coverage is None else f"{float(coverage):.2f}",
-                className="near-optimal-constraints__coverage",
-            ),
-        ]
-        rows.append(
-            html.Button(
-                cells,
-                id={"type": "near-optimal-constraint-row", "parameter": row["parameter"]},
-                n_clicks=0,
-                type="button",
-                title=tooltip,
-                className="near-optimal-constraints__row",
-            )
-        )
-
-    scroll_modifier = " near-optimal-constraints__body--scrollable" if len(rows) > 15 else ""
-    return html.Div(
-        [
-            html.Div(
-                header_cells,
-                className="near-optimal-constraints__header",
-            ),
-            html.Div(rows, className=f"near-optimal-constraints__body{scroll_modifier}"),
-        ],
-        id=CONSTRAINTS_ID,
-        className="near-optimal-constraints",
-    )
-
-
-def _trial_table(data: Dict[str, Any]) -> Component:
-    columns = [
-        {"name": "Trial", "id": "trial_id", "type": "numeric"},
-        {
-            "name": objective_display_name(data["objective_name"]),
-            "id": "objective",
-            "type": "numeric",
-        },
-        {"name": "Cluster", "id": "cluster", "type": "numeric"},
-    ]
-    columns.extend({"name": name, "id": f"hp::{name}"} for name in data["parameters"])
-    return dash_table.DataTable(
-        id=TRIAL_TABLE_ID,
-        data=data["trials"],
-        columns=columns,
-        page_action="native",
-        page_size=10,
-        sort_action="native",
-        sort_mode="multi",
-        style_table={"overflowX": "auto"},
-        style_header={"fontWeight": "600", "backgroundColor": "#F8FAFC"},
-        style_cell={
-            "padding": "0.4rem",
-            "fontSize": 12,
-            "minWidth": "85px",
-            "maxWidth": "190px",
-            "overflow": "hidden",
-            "textOverflow": "ellipsis",
-        },
-    )
-
-
-def _cluster_detail(data: Dict[str, Any]) -> Component:
-    """Compare all cluster profiles side by side in one table."""
-    profiles = data["clusters"]["profiles"]
-    summaries = {
-        profile["cluster"]: {
-            row["parameter"]: row["summary"] for row in profile["parameters"]
-        }
-        for profile in profiles
-    }
-    rows = [
-        html.Tr(
-            [html.Th("Median objective", scope="row")]
-            + [html.Td(_format_number(profile["objective_median"])) for profile in profiles]
-        ),
-        html.Tr(
-            [html.Th("Objective range", scope="row")]
-            + [
-                html.Td(f"{profile['objective_min']:.4g} – {profile['objective_max']:.4g}")
-                for profile in profiles
-            ]
-        ),
-    ]
-    rows.extend(
-        html.Tr(
-            [html.Th(parameter, scope="row")]
-            + [html.Td(summaries[profile["cluster"]][parameter]) for profile in profiles]
-        )
-        for parameter in data["profile_parameters"]
-    )
-    return html.Div(
-        html.Table(
-            [
-                html.Thead(
-                    html.Tr(
-                        [html.Th("Parameter / metric")]
-                        + [
-                            html.Th(f"Cluster {profile['cluster']} (n = {profile['size']})")
-                            for profile in profiles
-                        ]
-                    )
-                ),
-                html.Tbody(rows),
-            ],
-            className="near-optimal-profile-table",
-        ),
-        id=CLUSTER_DETAIL_ID,
-        className="near-optimal-profile-table-wrap",
-    )
-
-
 def _cluster_distance_table(
     profiles: List[Dict[str, Any]], distances: List[List[Optional[float]]]
 ) -> Component:
@@ -2341,7 +2153,6 @@ class NearOptimalConfigurations(StaticPlugin):
             if not data:
                 raise PreventUpdate
             return cluster_coordinates_figure(data, mode or "summary", metrics or (), scale)
-
 
 
 def _walk_components(component: Component) -> Any:

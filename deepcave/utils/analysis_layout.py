@@ -16,8 +16,6 @@ PANEL_LEFT_MARGIN = 64
 PANEL_TOP_MARGIN = 44
 COLORBAR_CONTAINER_Y = 0.015
 COLORBAR_THICKNESS = 10
-COLORBAR_TICK_HEIGHT = 24
-COLORBAR_LABEL_PADDING = 7
 NONBREAKING_RANGE_SEPARATOR = "\u2060–\u2060"
 SUPERSCRIPT_TRANSLATION = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 
@@ -115,33 +113,6 @@ def horizontal_colorbar(title: Optional[str] = None) -> Dict[str, Any]:
             "font": {"size": 11},
         }
     return colorbar
-
-
-def add_colorbar_label(
-    figure: go.Figure,
-    text: str,
-    height: int,
-    bottom: int,
-    top: int = PANEL_TOP_MARGIN,
-) -> None:
-    """Place a centered caption immediately above a horizontal colorbar."""
-    above_figure_bottom = (
-        COLORBAR_CONTAINER_Y * height
-        + COLORBAR_TICK_HEIGHT
-        + COLORBAR_THICKNESS
-        + COLORBAR_LABEL_PADDING
-    )
-    figure.add_annotation(
-        text=text,
-        xref="paper",
-        yref="paper",
-        x=0.5,
-        xanchor="center",
-        y=-(bottom - above_figure_bottom) / (height - top - bottom),
-        yanchor="bottom",
-        showarrow=False,
-        font={"size": 11},
-    )
 
 
 def style_analysis(figure: go.Figure, height: int = 500, show_legend: bool = True) -> None:

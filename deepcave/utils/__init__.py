@@ -27,13 +27,11 @@ compression
 configs
     This module is for parsing the configurations from a filename.
 configspace
-    This module samples random as well as border configurations.
+    This module normalizes configurations and computes mixed-type distances.
 dash
     This module provides utilities to return and flash alerts.
 data_structure
     This module can be used for updating one dictionary with another dictionary inplace.
-docs
-    This module provides a function to convert reStructuredText (RST) to MarkDown (MD).
 files
     This module provides a utility to create directories from a filename.
 hash

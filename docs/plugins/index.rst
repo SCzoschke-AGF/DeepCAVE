@@ -9,13 +9,10 @@ Displaying Data with Plugins
    all_runs_overview
    run_overview
    configurations
-   configuration_footprint
    cost_over_time
    performance_cost
    multi_metrics_comparison
-   budget_correlation
    importances
-   ablation_paths
    one_dimensional_analysis
    two_dimensional_analysis
    select_candidates
@@ -23,12 +20,7 @@ Displaying Data with Plugins
    parameter_dependencies
    search_space_coverage
    near_optimal_configurations
-   configuration_neighborhood
-   configuration_cube
    hpo_planning
-   parallel_coordinates
-   partial_dependencies
-   symbolic_explanations
    custom_plugins
 
 

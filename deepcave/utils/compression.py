@@ -23,7 +23,6 @@ This module provides utilities for serializing and deserializing a dataframe fro
 
 ## Constants
     - JSON_DENSE_SEPARATORS: Tuple(str, str)
-    - JSON_DEFAULT_SEPARATORS: Tuple(str, str)
     - TYPE: TypeVar
 """
 
@@ -35,7 +34,6 @@ import numpy as np
 import pandas as pd
 
 JSON_DENSE_SEPARATORS = (",", ":")
-JSON_DEFAULT_SEPARATORS = (",", ": ")
 TYPE = TypeVar("TYPE")
 
 

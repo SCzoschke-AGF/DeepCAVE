@@ -64,15 +64,6 @@ from deepcave.plugins.hyperparameter.search_space_state import (
     categorical_choices as _categorical_choices,
 )
 from deepcave.plugins.hyperparameter.search_space_state import (
-    coerce_selection as _coerce_selection,
-)
-from deepcave.plugins.hyperparameter.search_space_state import (
-    denormalize_value as _denormalize_value,
-)
-from deepcave.plugins.hyperparameter.search_space_state import (
-    initial_selection as _initial_selection,
-)
-from deepcave.plugins.hyperparameter.search_space_state import (
     normalize_value as _normalize_value,
 )
 from deepcave.plugins.hyperparameter.search_space_state import (
@@ -906,28 +897,6 @@ def _q90_profile(
         ],
         className="planner-q90-profile-container",
     )
-
-
-def _updated_top_trial_visibility(
-    metadata: Sequence[Dict[str, Any]],
-    visible_indices: Sequence[Any],
-    parameter_index: Any,
-) -> List[int]:
-    """Toggle one valid parameter index while preserving the other active rows."""
-    valid_indices = {int(parameter["index"]) for parameter in metadata}
-    visible = {
-        int(index)
-        for index in (visible_indices or [])
-        if isinstance(index, (int, float)) and int(index) in valid_indices
-    }
-    if not isinstance(parameter_index, (int, float)) or int(parameter_index) not in valid_indices:
-        return sorted(visible)
-    parameter_index = int(parameter_index)
-    if parameter_index in visible:
-        visible.remove(parameter_index)
-    else:
-        visible.add(parameter_index)
-    return sorted(visible)
 
 
 def _top_trial_marker_components(
@@ -2076,74 +2045,6 @@ def _planner_layout(
         ],
         className="hpo-planning-grid",
     )
-
-
-def _updated_selection(
-    metadata: Sequence[Dict[str, Any]],
-    selection: Dict[str, Dict[str, Any]],
-    triggered_id: Any,
-    value: Any,
-) -> Dict[str, Dict[str, Any]]:
-    """Apply one UI edit to a copy of the central selection state."""
-    if triggered_id == RESET_ID:
-        return _initial_selection(metadata)
-
-    updated = {
-        name: {
-            key: list(item) if isinstance(item, list) else item for key, item in selected.items()
-        }
-        for name, selected in selection.items()
-    }
-    if not isinstance(triggered_id, dict) or value is None:
-        return updated
-
-    index = triggered_id.get("index")
-    parameter = next((item for item in metadata if item["index"] == index), None)
-    if parameter is None:
-        return updated
-    name = parameter["name"]
-    control_type = triggered_id.get("type")
-    try:
-        if control_type == "hpo-planner-range":
-            minimum = _denormalize_value(value[0], parameter)
-            maximum = _denormalize_value(value[1], parameter)
-            updated[name] = _coerce_selection(minimum, maximum, parameter)
-        elif control_type == "hpo-planner-categories":
-            choices = value or []
-            updated[name] = {
-                "choices": [choice for choice in parameter["choices"] if choice in choices]
-            }
-    except (TypeError, ValueError, OverflowError):
-        # A temporarily incomplete number input or an undefined logarithm keeps the last state.
-        return updated
-    return updated
-
-
-def _control_matches_selection(
-    metadata: Sequence[Dict[str, Any]],
-    selection: Dict[str, Dict[str, Any]],
-    triggered_id: Any,
-    value: Any,
-) -> bool:
-    """Return whether a triggering control already represents the central state."""
-    if not isinstance(triggered_id, dict):
-        return True
-    parameter = next(
-        (item for item in metadata if item["index"] == triggered_id.get("index")),
-        None,
-    )
-    if parameter is None:
-        return True
-    selected = selection[parameter["name"]]
-    control_type = triggered_id.get("type")
-    if control_type == "hpo-planner-range":
-        if value is None or len(value) != 2:
-            return False
-        metrics = _selection_metrics(parameter, selected)
-        return bool(np.allclose(value, [metrics["min_normalized"], metrics["max_normalized"]]))
-    if control_type == "hpo-planner-categories":
-        return list(value or []) == list(selected["choices"])
-    return True
 
 
 def _reference_style(domain: Tuple[float, float]) -> Dict[str, str]:

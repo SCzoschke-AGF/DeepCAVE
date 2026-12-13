@@ -366,35 +366,6 @@ class AbstractRun(ABC):
         """
         return list(range(len(self.get_objectives())))
 
-    def get_objective_name(self, objectives: Optional[List[Objective]] = None) -> str:
-        """
-        Get the cost name of given objective names.
-
-        Returns "Combined Cost" if multiple objective names were involved.
-
-        Parameters
-        ----------
-        objectives : Optional[List[Objective]]
-            A list of the objectives.
-            By default None.
-
-        Returns
-        -------
-        str
-            The name of the objective.
-            Returns "Combined Cost" if multiple objective names were involved.
-        """
-        available_objective_names = self.get_objective_names()
-
-        if objectives is None:
-            if len(available_objective_names) == 1:
-                return available_objective_names[0]
-        else:
-            if len(objectives) == 1:
-                return objectives[0].name
-
-        return COMBINED_COST_NAME
-
     def get_objective_names(self) -> List[str]:
         """
         Get the names of the objectives.
@@ -1261,27 +1232,6 @@ class AbstractRun(ABC):
             x += [value]
 
         return x
-
-    def encode_configs(self, configs: List[Configuration]) -> np.ndarray:
-        """
-        Encode a list of configurations into a corresponding numpy array.
-
-        Parameters
-        ----------
-        configs : List[Configuration]
-            A list containing the configurations to be encoded.
-
-        Returns
-        -------
-        np.ndarray
-            A numpy array with the encoded configurations.
-        """
-        x_set = []
-        for config in configs:
-            x = self.encode_config(config)
-            x_set.append(x)
-
-        return np.array(x_set)
 
     def get_encoded_data(
         self,

@@ -340,40 +340,6 @@ def test_legacy_heatmap_cache_recovers_missing_silhouettes(clusters):
     assert "silhouette" not in payload["heatmap"]
 
 
-def test_cluster_profiles_are_compared_in_columns_without_activity_or_graph():
-    payload = _payload()
-    payload["clusters"]["profiles"].append(
-        {
-            "cluster": 2,
-            "size": 3,
-            "objective_median": 0.82,
-            "objective_min": 0.78,
-            "objective_max": 0.86,
-            "parameters": [
-                {"parameter": "x", "summary": "0.2 [0.1 – 0.3]", "active": 0.5}
-            ],
-        }
-    )
-
-    detail = near_optimal._cluster_detail(payload)
-    components = list(near_optimal._walk_components(detail))
-    table = next(component for component in components if isinstance(component, html.Table))
-    header = table.children[0].children.children
-    rows = table.children[1].children
-
-    assert [cell.children for cell in header] == [
-        "Parameter / metric",
-        "Cluster 1 (n = 2)",
-        "Cluster 2 (n = 3)",
-    ]
-    assert [[cell.children for cell in row.children] for row in rows] == [
-        ["Median objective", "0.85", "0.82"],
-        ["Objective range", "0.8 – 0.9", "0.78 – 0.86"],
-        ["x", "0.5 [0.25 – 0.75]", "0.2 [0.1 – 0.3]"],
-    ]
-    assert not any(isinstance(component, dcc.Graph) for component in components)
-
-
 def test_profile_parameters_are_ordered_by_ascending_cluster_distinctness():
     records = [
         {"configuration": {"overlap": 0.0, "separated": 0.0}},
@@ -783,37 +749,6 @@ def test_heatmap_handles_sets_without_pairwise_distances(count):
     else:
         assert figure.layout.annotations[0].text == "No pairwise distances available."
         assert not silhouette.data
-
-
-def test_constraints_summary_shows_normalized_elite_interval_and_coverage():
-    summary = near_optimal._constraints_table(_payload())
-    components = list(near_optimal._walk_components(summary))
-    classes = [getattr(component, "className", "") or "" for component in components]
-    rows = [
-        component
-        for component in components
-        if isinstance(getattr(component, "id", None), dict)
-        and component.id.get("type") == "near-optimal-constraint-row"
-    ]
-    tracks = [
-        component
-        for component in components
-        if getattr(component, "className", None) == "near-optimal-interval__track"
-    ]
-
-    assert summary.id == near_optimal.CONSTRAINTS_ID
-    assert len(rows) == 1
-    assert rows[0].id["parameter"] == "x"
-    assert [track.style for track in tracks] == [
-        {
-            "--interval-start": "18.00%",
-            "--interval-width": "31.00%",
-            "--interval-median": "33.00%",
-        }
-    ]
-    assert "near-optimal-interval__range" in classes
-    assert "near-optimal-interval__median" in classes
-    assert "near-optimal-constraints__coverage" in classes
 
 
 def test_importance_plot_centers_coverage_quadrants_and_keeps_points_clear():

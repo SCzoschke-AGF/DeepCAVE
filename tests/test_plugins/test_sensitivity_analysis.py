@@ -30,9 +30,6 @@ from deepcave.utils.sensitivity import (
     global_sensitivity_figure,
     hyperparameter_figure,
     randomness_range_figure,
-    seed_distribution_figure,
-    seed_mean_figure,
-    seed_profile_figure,
     trials_by_seed_figure,
     seed_matrix_figure,
 )
@@ -216,7 +213,7 @@ def test_distribution_overlays_assigned_reference_without_changing_seed_statisti
     assert len(distribution_figure(design[1:], references=references).data) == 2
 
 
-def test_seed_aggregation_distributions_and_switchable_lines(make_run):  # noqa: F811
+def test_trials_by_seed_include_raw_points_and_means(make_run):  # noqa: F811
     design = groups(
         prepared(
             make_run,
@@ -230,20 +227,6 @@ def test_seed_aggregation_distributions_and_switchable_lines(make_run):  # noqa:
         ),
         "combined",
     )
-    distributions = seed_distribution_figure(design)
-    assert distributions.layout.boxmode == "group"
-    assert distributions.layout.xaxis.showgrid is False
-    assert [
-        (shape.x0, shape.x1) for shape in distributions.layout.shapes if shape.x0 == shape.x1
-    ] == [(0.5, 0.5)]
-    assert distributions.layout.xaxis.showticklabels is False
-    assert [label.text for label in distributions.layout.annotations[:3]] == [
-        "Data seeds",
-        "Model seeds",
-        f"<b>{design[0]['label']}</b>",
-    ]
-    assert list(distributions.data[0].y) == [11, 10, 30]
-    assert list(distributions.data[1].y) == [6, 20, 30]
     trials = trials_by_seed_figure(design)
     data_points, model_means, model_points, data_means = trials.data
     assert data_points.marker.color == "#2563eb"
@@ -282,16 +265,6 @@ def test_seed_aggregation_distributions_and_switchable_lines(make_run):  # noqa:
         [shape for shape in trials.layout.shapes if shape.yref == "paper" and shape.y0 < 0]
     ) == 2 * len(design)
     assert "Trial 0" in data_points.hovertext[0]
-    assert all(trace.boxpoints == "all" and trace.pointpos == 0 for trace in distributions.data)
-    for axis, expected in (("model_seed", [6, 20]), ("data_seed", [11, 10])):
-        lines = seed_mean_figure(design, axis)
-        assert len(lines.data) == 2
-        assert list(lines.data[0].x) == ["0", "1"]
-        assert list(lines.data[0].y) == expected
-        assert list(lines.data[1].y) == ([30, None] if axis == "model_seed" else [None, 30])
-        assert lines.data[0].mode == "lines+markers"
-        assert lines.layout.yaxis.title.text == "Mean objective"
-        assert lines.layout.xaxis.type == "category"
 
 
 def test_randomness_range_points_hover_and_scale(design):
@@ -396,28 +369,20 @@ def test_total_needle_has_its_own_head_and_label(model_effect, data_effect):
     assert head.x[0] < figure.data[5].x[0] < figure.data[8].x[0]
 
 
-def test_seed_means_and_randomness_ranges_share_horizontal_alignment(design):
+def test_randomness_ranges_preserve_horizontal_alignment(design):
     # Keep categories in their slots even when a configuration has no eligible ranges.
     sparse = copy.deepcopy(design[0])
     sparse["id"], sparse["label"] = "sparse", "Sparse configuration"
     sparse["replicates"] = sparse["replicates"][:1]
     for selected in (design, design[::-1], design[:1], [sparse, *design], []):
-        means = seed_distribution_figure(selected)
         ranges = randomness_range_figure(selected)
-        assert (
-            means.layout.xaxis.range
-            == ranges.layout.xaxis.range
-            == (-0.5, max(len(selected) - 0.5, 0.5))
-        )
+        assert ranges.layout.xaxis.range == (-0.5, max(len(selected) - 0.5, 0.5))
         assert ranges.layout.xaxis.type == "linear"
         assert ranges.layout.xaxis.tickvals == tuple(range(len(selected)))
         assert ranges.layout.xaxis.ticktext == tuple(f"<b>{group['label']}</b>" for group in selected)
-        assert means.layout.xaxis.categoryarray == tuple(group["id"] for group in selected)
-        assert means.layout.margin.l == ranges.layout.margin.l == 70
-        assert means.layout.margin.r == ranges.layout.margin.r == 35
-        assert means.layout.yaxis.automargin is ranges.layout.yaxis.automargin is False
-        assert means.layout.boxgap == ranges.layout.boxgap
-        assert means.layout.boxgroupgap == ranges.layout.boxgroupgap
+        assert ranges.layout.margin.l == 70
+        assert ranges.layout.margin.r == 35
+        assert ranges.layout.yaxis.automargin is False
         for source, stem in enumerate(trace for trace in ranges.data if trace.mode == "lines"):
             expected = [
                 index + (source - 1) * 0.7 / 3
@@ -425,46 +390,6 @@ def test_seed_means_and_randomness_ranges_share_horizontal_alignment(design):
                 if len(group["replicates"]) > 1
             ]
             assert list(stem.x[::3]) == pytest.approx(expected)
-
-
-def test_seed_profiles_share_scale_colors_and_keep_raw_evaluations(make_run):  # noqa: F811
-    records = [
-        {"x": x, "m": m, "d": d, "y": x + m + d}
-        for x, m, d in product((0.1, 0.2, 0.3, 0.4, 0.5), (0, 1), (2, 10))
-        if (m, d) != (1, 10)
-    ]
-    records.append({"x": 0.1, "m": 0, "d": 2, "y": 8})
-    design = groups(prepared(make_run, records), "combined")
-    figure = seed_profile_figure(design)
-    markers = [trace for trace in figure.data if trace.mode == "markers"]
-    lines = [trace for trace in figure.data if trace.mode == "lines"]
-    assert len(figure.layout.annotations) == 5
-    assert sum(len(trace.y) for trace in markers) == len(records)
-    assert {item[0] for trace in markers for item in trace.customdata} == {
-        row["id"] for group in design for row in group["rows"]
-    }
-    assert sum(trace.showlegend for trace in markers) == 2
-    for model in ("Model seed 0", "Model seed 1"):
-        assert len({trace.marker.color for trace in markers if trace.name == model}) == 1
-    assert figure.layout.xaxis.ticktext == ("2", "10")
-    assert figure.layout.yaxis.range == figure.layout.yaxis5.range
-    assert figure.layout.yaxis.range[0] < min(record["y"] for record in records)
-    assert figure.layout.yaxis.range[1] > max(record["y"] for record in records)
-    assert figure.layout.xaxis6.visible is False
-    assert list(lines[0].y) == pytest.approx([(2.1 + 8) / 2, 10.1])
-    assert list(lines[1].y) == [3.1, None]
-    swapped = seed_profile_figure(design, x_axis="model_seed")
-    swapped_markers = [trace for trace in swapped.data if trace.mode == "markers"]
-    swapped_lines = [trace for trace in swapped.data if trace.mode == "lines"]
-    assert swapped.layout.xaxis.ticktext == ("0", "1")
-    assert swapped.layout.xaxis5.title.text == "Model seed"
-    assert swapped.layout.yaxis.range == figure.layout.yaxis.range
-    assert sum(len(trace.y) for trace in swapped_markers) == len(records)
-    assert {trace.name for trace in swapped_markers} == {"Data seed 2", "Data seed 10"}
-    assert list(swapped_lines[0].y) == pytest.approx([(2.1 + 8) / 2, 3.1])
-    assert list(swapped_lines[1].y) == [10.1, None]
-    for seed in ("Data seed 2", "Data seed 10"):
-        assert len({trace.marker.color for trace in swapped_markers if trace.name == seed}) == 1
 
 
 def test_details_empty_states_and_methodological_messages(design):

@@ -9,14 +9,8 @@ import plotly.graph_objects as go
 from dash.dash_table.Format import Format, Scheme
 from plotly.subplots import make_subplots
 
-from deepcave.evaluators.sensitivity import (
-    canonical,
-    fold_diagnostics,
-    pareto_ids,
-    randomness_ranges,
-)
+from deepcave.evaluators.sensitivity import canonical, pareto_ids, randomness_ranges
 from deepcave.utils.analysis_layout import style_analysis
-from deepcave.utils.candidates import CANDIDATE_COLORS
 from deepcave.utils.sensitivity_references import reference_key, reference_objective
 
 
@@ -274,81 +268,6 @@ def align_seed_distributions(figure: go.Figure, groups: Sequence[Dict]) -> None:
         automargin=False,
     )
     figure.update_yaxes(automargin=False)
-
-
-def seed_distribution_figure(groups: Sequence[Dict]) -> go.Figure:
-    """Compare distributions of data-seed and model-seed means per configuration."""
-    figure = go.Figure()
-    for axis, label, color in (
-        ("data_seed", "Data seed means", "#2563eb"),
-        ("model_seed", "Model seed means", "#d97706"),
-    ):
-        x, y, seeds = [], [], []
-        for group in groups:
-            for level in seed_means(group, axis):
-                x.append(group["id"])
-                y.append(level["objective"])
-                seeds.append(str(level["seed"]))
-        figure.add_trace(
-            go.Box(
-                x=x,
-                y=y,
-                customdata=seeds,
-                name=label,
-                offsetgroup=axis,
-                boxpoints="all",
-                pointpos=0,
-                jitter=0.25,
-                marker_color=color,
-                hovertemplate="Seed: %{customdata}<br>Mean objective: %{y:.7g}<extra>%{fullData.name}</extra>",
-            )
-        )
-    styled(figure, "Configuration", "Objective")
-    align_seed_distributions(figure, groups)
-    figure.update_xaxes(showgrid=False, zeroline=False, showticklabels=False, title_text="")
-    figure.update_layout(
-        height=440,
-        margin={"b": 165},
-        legend={"orientation": "h", "x": 0, "y": -0.52, "groupclick": "togglegroup"},
-    )
-    for index, group in enumerate(groups):
-        for label, color, offset in (
-            ("Data seeds", "#2563eb", -0.175),
-            ("Model seeds", "#d97706", 0.175),
-        ):
-            figure.add_shape(
-                type="line",
-                xref="x",
-                yref="paper",
-                x0=index + offset - 0.1225,
-                x1=index + offset + 0.1225,
-                y0=-0.11,
-                y1=-0.11,
-                line={"color": color, "width": 1.5},
-            )
-            figure.add_annotation(
-                x=index + offset,
-                y=-0.15,
-                xref="x",
-                yref="paper",
-                text=label,
-                showarrow=False,
-                yanchor="top",
-                font={"size": 12, "color": color},
-            )
-        figure.add_annotation(
-            x=index,
-            y=-0.32,
-            xref="x",
-            yref="paper",
-            text=f"<b>{escape(group['label'])}</b>",
-            showarrow=False,
-            yanchor="top",
-            font={"size": 12},
-        )
-    for index in range(1, len(groups)):
-        figure.add_vline(x=index - 0.5, line_color="#cbd5e1", line_width=1)
-    return figure
 
 
 def trials_by_seed_figure(groups: Sequence[Dict]) -> go.Figure:
@@ -645,143 +564,6 @@ def randomness_range_figure(groups: Sequence[Dict]) -> go.Figure:
     return figure
 
 
-def seed_mean_figure(groups: Sequence[Dict], axis: str = "model_seed") -> go.Figure:
-    """Plot one configuration line over the observed seed-level means."""
-    figure = go.Figure()
-    seeds = sorted(
-        {r[axis] for g in groups for r in g["replicates"] if r[axis] is not None},
-        key=lambda seed: (isinstance(seed, str), seed),
-    )
-    for group in groups:
-        levels = {canonical(level["seed"]): level["objective"] for level in seed_means(group, axis)}
-        figure.add_trace(
-            go.Scatter(
-                x=[str(seed) for seed in seeds],
-                y=[levels.get(canonical(seed)) for seed in seeds],
-                mode="lines+markers",
-                name=group["label"],
-                line={"color": group["color"]},
-                connectgaps=False,
-                hovertemplate="Seed: %{x}<br>Mean objective: %{y:.7g}<extra>%{fullData.name}</extra>",
-            )
-        )
-    styled(figure, "Model seed" if axis == "model_seed" else "Data seed", "Mean objective")
-    figure.update_layout(showlegend=True)
-    figure.update_xaxes(
-        type="category", categoryorder="array", categoryarray=[str(seed) for seed in seeds]
-    )
-    return figure
-
-
-def seed_profile_figure(groups: Sequence[Dict], x_axis: str = "data_seed") -> go.Figure:
-    """Facet raw evaluations with interchangeable seed axes and line groups."""
-    columns = min(4, len(groups))
-    rows = (len(groups) + columns - 1) // columns
-    height = 100 + 200 * rows
-    evaluations = [row for group in groups for row in group["rows"]]
-    line_axis = "model_seed" if x_axis == "data_seed" else "data_seed"
-    x_seeds = {canonical(row[x_axis]): row[x_axis] for row in evaluations}
-    line_seeds = {canonical(row[line_axis]): row[line_axis] for row in evaluations}
-    x_keys = sorted(x_seeds, key=lambda key: (isinstance(x_seeds[key], str), x_seeds[key] or 0))
-    line_keys = sorted(
-        line_seeds, key=lambda key: (isinstance(line_seeds[key], str), line_seeds[key] or 0)
-    )
-    colors = {key: CANDIDATE_COLORS[i % len(CANDIDATE_COLORS)] for i, key in enumerate(line_keys)}
-    figure = make_subplots(
-        rows=rows,
-        cols=columns,
-        shared_yaxes="all",
-        horizontal_spacing=0.06,
-        vertical_spacing=min(0.15, 55 / height),
-        subplot_titles=[escape(g["label"]).replace(" · ", "<br>") for g in groups],
-    )
-    shown = set()
-    for i, group in enumerate(groups):
-        facet_row, facet_col = i // columns + 1, i % columns + 1
-        for key in line_keys:
-            raw = [row for row in group["rows"] if canonical(row[line_axis]) == key]
-            if not raw:
-                continue
-            name = ("Model seed " if line_axis == "model_seed" else "Data seed ") + str(
-                line_seeds[key]
-            )
-            pairs = {
-                canonical(rep[x_axis]): rep["objective"]
-                for rep in group["replicates"]
-                if canonical(rep[line_axis]) == key
-            }
-            figure.add_trace(
-                go.Scatter(
-                    x=list(range(len(x_keys))),
-                    y=[pairs.get(seed) for seed in x_keys],
-                    mode="lines",
-                    line={"color": colors[key], "width": 1.5},
-                    legendgroup=key,
-                    name=name,
-                    showlegend=False,
-                    connectgaps=False,
-                    hoverinfo="skip",
-                ),
-                row=facet_row,
-                col=facet_col,
-            )
-            figure.add_trace(
-                go.Scatter(
-                    x=[x_keys.index(canonical(row[x_axis])) for row in raw],
-                    y=[row["objective"] for row in raw],
-                    mode="markers",
-                    marker={"color": colors[key], "size": 5, "opacity": 0.85},
-                    name=name,
-                    legendgroup=key,
-                    showlegend=key not in shown,
-                    customdata=[[row["id"]] for row in raw],
-                    hovertext=[
-                        escape(trial_label(row)) + f"<br>Objective: {row['objective']:.7g}"
-                        for row in raw
-                    ],
-                    hoverinfo="text",
-                ),
-                row=facet_row,
-                col=facet_col,
-            )
-            shown.add(key)
-    values = [row["objective"] for row in evaluations]
-    low, high = min(values), max(values)
-    padding = (high - low) * 0.08 or max(abs(low) * 0.02, 0.01)
-    styled(figure, height=height)
-    figure.update_layout(
-        margin={"t": 45, "b": 110, "l": 65, "r": 25},
-        showlegend=True,
-        # Keep the legend below the axis titles at a fixed pixel distance for any row count.
-        legend={"orientation": "h", "x": 0, "y": -65 / (height - 155), "yanchor": "top"},
-    )
-    figure.update_xaxes(
-        tickmode="array",
-        tickvals=list(range(len(x_keys))),
-        ticktext=[str(x_seeds[key]) for key in x_keys],
-        range=[-0.25, len(x_keys) - 0.75],
-        tickfont={"size": 9},
-        showgrid=False,
-        zeroline=False,
-    )
-    figure.update_yaxes(
-        range=[low - padding, high + padding],
-        showticklabels=True,
-        nticks=3,
-        tickfont={"size": 9},
-        zeroline=False,
-    )
-    figure.update_xaxes(title_text="Data seed" if x_axis == "data_seed" else "Model seed", row=rows)
-    figure.update_yaxes(title_text="Objective", col=1)
-    for i in range(len(groups), rows * columns):
-        figure.update_xaxes(visible=False, row=i // columns + 1, col=i % columns + 1)
-        figure.update_yaxes(visible=False, row=i // columns + 1, col=i % columns + 1)
-    for i, annotation in enumerate(figure.layout.annotations):
-        axis = "xaxis" + (str(i + 1) if i else "")
-        annotation.update(x=figure.layout[axis].domain[0], xanchor="left", font={"size": 11})
-    return figure
-
-
 def seed_matrix_figure(group: Dict) -> go.Figure:
     """Retain missing cells and expose every cell's evaluation count in hover."""
     reps = group["replicates"]
@@ -816,28 +598,6 @@ def seed_matrix_figure(group: Dict) -> go.Figure:
     figure.update_yaxes(type="category")
     figure.update_layout(plot_bgcolor="#edf0f4")
     return figure
-
-
-def folds_figure(group: Dict, attribute: str) -> tuple:
-    """Show raw trial × fold results without pairing unrelated fold partitions."""
-    data = fold_diagnostics(group, attribute)
-    figure = go.Figure(
-        go.Heatmap(
-            x=data["labels"],
-            y=[trial_label(r["trial"]) for r in data["rows"]],
-            z=[[r["folds"].get(label) for label in data["labels"]] for r in data["rows"]],
-            colorscale="Cividis",
-            reversescale=group["direction"] == "lower",
-            hoverongaps=False,
-            hovertemplate="%{y}<br>Fold %{x}: %{z:.7g}<extra></extra>",
-            colorbar={"title": "Objective", "thickness": 12},
-        )
-    )
-    styled(figure, "CV fold", "Seed evaluation", max(390, min(750, 160 + len(data["rows"]) * 22)))
-    figure.update_xaxes(type="category")
-    figure.update_yaxes(type="category", automargin=True)
-    figure.update_layout(plot_bgcolor="#edf0f4")
-    return figure, data
 
 
 def global_sensitivity_figure(groups: Sequence[Dict]) -> go.Figure:

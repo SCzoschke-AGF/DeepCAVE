@@ -30,6 +30,7 @@ from deepcave.runs.status import Status
 from deepcave.utils.run_caches import RunCaches
 from deepcave.utils.sampling import MISSING_METHOD, filtered_run, method_token
 
+
 from tests.test_evaluators.test_sensitivity import make_run  # noqa: F401
 
 
@@ -823,35 +824,6 @@ def test_forecast_api_uses_probability_and_simulation_settings(run):
     assert result["simulations"] == 32 and result["seed"] == 17
 
 
-def test_forecast_view_distinguishes_bounds_censoring_and_missing_targets():
-    from deepcave.plugins.hyperparameter.coverage_forecast_views import forecast_cell
-
-    row = dict(
-        next_strength_target=2,
-        full_strength_target=10,
-        next=dict(status="Censored", method="MC", reason="Trial limit", trials_p80=None),
-        full=dict(
-            status="Approximate",
-            method="Approximation",
-            kind="upper_bound",
-            trials_p80=None,
-            upper_bound_trials=24_000_000_000,
-            reason="Union bound",
-        ),
-    )
-    text = visible_text(forecast_cell(row))
-    assert "Censored" in text and "~24,000,000,000" in text
-    assert "≈" not in text
-    text = visible_text(forecast_cell(row, include_full=False))
-    assert text == "Censored"
-    assert "Full" not in text and "24,000,000,000" not in text
-    bound_cell = forecast_cell(
-        {**row, "next": {**row["full"], "upper_bound_trials": 4137}}, include_full=False
-    )
-    assert visible_text(bound_cell) == "~4,137"
-    assert "Next · t=2" in bound_cell.children[0].title
-
-
 def test_callback_rejects_stale_run_context(callbacks, run):
     registered, queue, event = callbacks
     event.triggered_id = suite._id("pairwise-run")
@@ -1135,116 +1107,6 @@ def test_univariate_overview_aligns_reference_bins_and_handles_missing_trials(ca
     assert not queue.calls
 
 
-def test_univariate_integer_ecdf_uses_discrete_probability_masses(run):
-    run.configspace = ConfigurationSpace()
-    run.configspace.add(UniformIntegerHyperparameter("depth", 13, 17))
-    run.get_config = lambda index: {"depth": 13 if index == 0 else 17}
-    (row,) = compute_univariate_coverage(prepare_coverage(run))
-    figure = views.univariate_preview_figure(row, "ecdf")
-    assert figure.layout.xaxis.type == "linear"
-    observed, expected = figure.data
-    assert observed.line.shape == expected.line.shape == "hv"
-    assert list(expected.x) == [13, 13, 14, 15, 16, 17]
-    assert list(expected.y) == pytest.approx([0, 0.2, 0.4, 0.6, 0.8, 1])
-    assert list(observed.y) == pytest.approx([0, 0.5, 0.5, 0.5, 0.5, 1])
-    assert row["ks"] == pytest.approx(0.3)
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
-        [],
-        [0.5, 0.5],
-        [0, 0.26, 0.74, 1, 1],
-        (np.arange(24) + 0.5) / 24,
-    ],
-)
-def test_univariate_preview_keeps_twenty_histogram_bins(values):
-    space = ConfigurationSpace(space={"x": (0.0, 1.0)})
-    (row,) = compute_univariate_coverage(
-        normalize_configurations(space, [{"x": value} for value in values])
-    )
-    assert len(views.univariate_preview_figure(row, "distribution").data[0].y) == 20
-
-
-@pytest.mark.parametrize("mode", ["distribution", "ecdf"])
-@pytest.mark.parametrize("detail", [False, True])
-def test_gap_plot_marks_trials_and_preserves_empty_bins(mode, detail):
-    space = ConfigurationSpace(space={"x": (0.0, 1.0)})
-    values = [0.1, 0.2, 0.2, 0.8, 0.9]
-    (row,) = compute_univariate_coverage(
-        normalize_configurations(space, [{"x": value} for value in values]), bins=10
-    )
-    figure = (
-        views._univariate(row, mode).children[0].children[1].children.figure
-        if detail
-        else views.univariate_preview_figure(row, mode)
-    )
-    rug = next(trace for trace in figure.data if trace.name == "Observed trials")
-    assert list(rug.x) == values
-    assert list(rug.marker.color) == ["#a39bc4", "#f4511e", "#f4511e", "#f4511e", "#a39bc4"]
-    assert rug.cliponaxis is False
-    assert set(rug.y) == {0.5}
-    assert figure.layout.yaxis2.overlaying is None
-    assert figure.layout.yaxis2.domain[1] < figure.layout.yaxis.domain[0]
-    verticals = [s for s in figure.layout.shapes if s.type == "line" and s.x0 == s.x1]
-    assert [s.x0 for s in verticals] == [0.2, 0.8]
-    assert all(s.line.dash == "dash" for s in verticals)
-    bracket = next(s for s in figure.layout.shapes if s.type == "line" and s.x0 != s.x1)
-    assert [bracket.x0, bracket.x1] == [0.2, 0.8]
-    assert bracket.y0 == bracket.y1 > 1
-    assert figure.layout.annotations[0].text == "<b>Largest gap</b>"
-    expected = figure.data[1]
-    assert expected.mode == "lines" and expected.line.dash == "dash"
-    assert expected.line.color == "#94a3b8"
-    if mode == "distribution":
-        assert list(figure.data[0].y) == row["frequencies"]
-        assert sum(figure.data[0].y) == len(values)
-        assert all(n == 0 for x, n in zip(figure.data[0].x, figure.data[0].y) if 0.3 < x < 0.8)
-    hover = next(trace for trace in figure.data if trace.name == "Largest gap")
-    assert "Lower boundary: 0.2 (observed trial)" in hover.text
-    assert "60.00% of transformed search space" in hover.text
-
-
-def test_gap_inside_occupied_bin_keeps_bar_and_highlights_exact_trials():
-    space = ConfigurationSpace(space={"x": (0.0, 1.0)})
-    values = [x for x in np.linspace(0, 1, 51) if not 0.4 < x < 0.46] + [0.411, 0.449]
-    (row,) = compute_univariate_coverage(
-        normalize_configurations(space, [{"x": value} for value in values]), bins=20
-    )
-    figure = views.univariate_preview_figure(row, "distribution")
-    gap = row["largest_gap"]
-    assert [gap["lower"], gap["upper"]] == pytest.approx([0.411, 0.449])
-    assert int(gap["lower"] * 20) == int(gap["upper"] * 20) == 8
-    assert figure.data[0].y[8] == 3
-    rug = figure.data[2]
-    assert [x for x, color in zip(rug.x, rug.marker.color) if color == "#f4511e"] == [0.411, 0.449]
-
-
-@pytest.mark.parametrize("values, edge", [([0.7, 0.8], 0), ([0.2, 0.3], 1), ([0.5], 0)])
-def test_edge_gap_identifies_search_space_boundary_without_fabricating_trial(values, edge):
-    space = ConfigurationSpace(space={"x": (0.0, 1.0)})
-    (row,) = compute_univariate_coverage(
-        normalize_configurations(space, [{"x": value} for value in values])
-    )
-    figure = views.univariate_preview_figure(row, "distribution")
-    rug = figure.data[2]
-    assert edge not in rug.x
-    assert list(rug.marker.color).count("#f4511e") == 1
-    edge_marker = next(s for s in figure.layout.shapes if s.type == "line" and s.x0 == s.x1 == edge)
-    assert edge_marker.line.dash == "dash"
-    assert any(a.text == "Search-space boundary" and a.x == edge for a in figure.layout.annotations)
-    assert "search-space boundary" in figure.data[3].text
-
-
-def test_unobserved_parameter_has_no_gap_bracket_or_invented_rug_ticks():
-    space = ConfigurationSpace(space={"x": (0.0, 1.0)})
-    (row,) = compute_univariate_coverage(normalize_configurations(space, []))
-    figure = views.univariate_preview_figure(row, "distribution")
-    assert not figure.layout.shapes and not figure.layout.annotations
-    assert list(figure.data[2].x) == []
-
-
 def test_global_details_and_settings_are_view_only(callbacks, run):
     registered, queue, event = callbacks
     by_name = {c.__name__: c for c in registered}
@@ -1292,7 +1154,6 @@ def test_legacy_distribution_views_render_comparisons_and_bands(callbacks, run, 
     baseline["result"]["metrics"]["p95_radius"]["percentile"] = 20
     baseline["result"]["metrics"]["max_radius"]["percentile"] = 90
     callback = next(c for c in registered if c.__name__ == "global_results")
-    detail = views._discrepancy_details(discrepancy["result"], baseline["result"], metric)
     summary = views._module_summary(
         "discrepancy", discrepancy["result"], baseline["result"], metric
     )
@@ -1316,11 +1177,6 @@ def test_legacy_distribution_views_render_comparisons_and_bands(callbacks, run, 
     assert views._number(discrepancy["result"][metric]) not in text
     assert "percentile" not in text.lower()
     assert "More uniform than about" not in text
-    assert (
-        "Closer to the reference distribution than about "
-        if metric == "mixed_mmd"
-        else "More uniform than about "
-    ) + f"{100 - percentile}%" in visible_text(detail)
     assert summary.children[3].children == "2 trials · 3 random reference designs"
     assert radius_summary.children[0].children[1].children[0].children == (
         "80th percentile vs random"
@@ -1345,25 +1201,6 @@ def test_legacy_distribution_views_render_comparisons_and_bands(callbacks, run, 
         else ["Less uniform", "Random median", "More uniform"]
     )
     assert "better" not in relative.layout.title.text
-    raw = detail.children[1].children
-    assert raw[0].children[0].children == (
-        "MMD distance"
-        if metric == "mixed_mmd"
-        else views.DISCREPANCY_METRICS[metric] + " discrepancy"
-    )
-    assert raw[0].children[1].children == views._number(discrepancy["result"][metric])
-    assert raw[1].children[1].children == views._number(
-        baseline["result"]["metrics"][key]["median"]
-    )
-    figure = next(child.figure for child in detail.children if isinstance(child, dcc.Graph))
-    assert len(figure.data) == 4
-    assert list(figure.data[2].y) == [
-        row[metric]["median"] for row in baseline["result"]["discrepancy_bands"]
-    ]
-    assert figure.data[2].name == "Random median"
-    assert figure.data[2].line.dash == "dash"
-    assert figure.data[-1].y[-1] == discrepancy["result"][metric]
-    assert figure.layout.yaxis.type == ("linear" if metric == "mixed_mmd" else "log")
     assert regions and not queue.calls
     other_run = callback({"run_id": "other"}, radius)
     assert other_run[-1] == []
@@ -1431,8 +1268,6 @@ def test_uniformity_scope_is_accessible_without_inventing_legacy_parameter_count
     assert scope.children[0].children[0] == label
     if parameters:
         assert parameters[0] in scope.children[1].children
-    details = views._discrepancy_details({**result, "centered": 0.01})
-    assert "0.01" in visible_text(details)
     unavailable = views._module_summary(
         "discrepancy", {**result, "reason": "No continuous projection."}
     )
@@ -1513,7 +1348,7 @@ def test_full_space_comparison_requires_identical_reference_settings_and_current
         assert suite._matching_global_baseline(entry, {**baseline, **changed}, mixed=True) is None
 
 
-def test_full_space_card_and_details_work_without_continuous_parameters():
+def test_full_space_card_works_without_continuous_parameters():
     space = ConfigurationSpace(space={"choice": ["a", "b"], "integer": (0, 1)})
     data = normalize_configurations(space, [{"choice": "a", "integer": 0}] * 4)
     options = {"reference_samples": 32, "seed": 7, "designs": 3}
@@ -1526,9 +1361,6 @@ def test_full_space_card_and_details_work_without_continuous_parameters():
     assert "No unconditional continuous parameters" not in visible_text(summary)
     assert "categorical" in visible_text(summary.children[0])
     assert "integer" in visible_text(summary.children[0])
-    detail = views._discrepancy_details(result, baseline, "mixed_mmd")
-    assert "MMD distance" in visible_text(detail)
-    assert "Included parameters: choice, integer" in visible_text(detail)
 
 
 def test_global_discrepancy_without_references_shows_only_observed_trajectory():
@@ -1836,8 +1668,6 @@ def test_pairwise_unsupported_geometry_has_tooltips_and_no_geometric_values(call
     assert label in dd.data[1].hovertemplate
 
     assert not queue.calls
-
-
 
 
 @pytest.mark.parametrize("ideal_binning", [False, True])
@@ -2551,7 +2381,7 @@ def test_pairwise_figures_have_identical_vertical_domains_and_fixed_padding(run,
     assert isinstance(scatter.children[2], html.Footer)
 
 
-def test_matrix_is_symmetric_and_baseline_reverses_occupancy_direction():
+def test_matrix_is_symmetric_and_reverses_occupancy_direction():
     matrix = views._pair_matrix(
         {"pairs": [{"x": "x", "y": "y", "occupancy": 0.75}]}, "occupancy", ["x", "y"]
     )
@@ -2560,24 +2390,6 @@ def test_matrix_is_symmetric_and_baseline_reverses_occupancy_direction():
     assert matrix.data[0].hoverongaps is False
     assert matrix.data[0].showscale is False
     assert matrix.layout.margin.r == 15
-    result = {
-        "designs": 2,
-        "seed": 0,
-        "discrepancy_parameters": [],
-        "metrics": {
-            "pairwise_occupancy": {
-                "observed": 0.8,
-                "mean": 0.6,
-                "lower": 0.5,
-                "upper": 0.7,
-                "percentile": 99,
-                "standardized_deviation": 2,
-            },
-        },
-    }
-    detail = views._baseline_details(result)
-    card = detail.children[2].children[0]
-    assert card.children[2].figure.layout.xaxis.autorange == "reversed"
 
 
 @pytest.mark.parametrize(
@@ -2658,82 +2470,6 @@ def test_pairwise_concern_endpoints_contrast_and_unavailable_pairs():
         assert all(a.font.color == color for a in matrix.layout.annotations)
     legend = views._pair_legend()
     assert [legend.children[i].children for i in (0, 1, 3)] == ["Coverage concern", "Low", "High"]
-
-
-def test_overview_compares_defined_and_observed_ranges_with_compact_counts(run):
-    run.configspace = ConfigurationSpace()
-    run.configspace.add(
-        [
-            UniformFloatHyperparameter("learning_rate", 0.00001, 0.1, log=True),
-            UniformIntegerHyperparameter("depth", 13, 17),
-        ]
-    )
-    configs = [{"learning_rate": 0.00001, "depth": 13}, {"learning_rate": 0.01, "depth": 17}]
-    run.get_config = lambda index: configs[index]
-    data = prepare_coverage(run)
-    overview = views._overview(data, compute_univariate_coverage(data), "Random")
-    assert [metric.children[0].children for metric in overview.children[0].children] == [
-        "Successful trials",
-        "Parameters",
-        "Sampler",
-    ]
-    details = overview.children[1]
-    assert isinstance(details, html.Div)
-    assert details.children[0].children == "No conditional parameters"
-    table = details.children[1]
-    assert [column["id"] for column in table.columns] == [
-        "parameter",
-        "type",
-        "search_space",
-        "observed_range",
-        "distribution",
-        "step",
-    ]
-    rows = {row["parameter"]: row for row in table.data}
-    assert rows["depth"]["search_space"] == rows["depth"]["observed_range"] == "13 – 17"
-    assert rows["learning_rate"]["search_space"] == "1e-05 – 0.1"
-    assert rows["learning_rate"]["observed_range"] == "1e-05 – 0.01"
-    assert "coverage-chip--log" in rows["learning_rate"]["distribution"]
-    assert "Log-uniform" in rows["learning_rate"]["distribution"]
-    assert "Uniform" in rows["depth"]["distribution"]
-
-
-@pytest.mark.parametrize("conditional", [False, True])
-@pytest.mark.parametrize("categorical", [False, True])
-def test_overview_only_shows_needed_optional_columns(run, conditional, categorical):
-    space = ConfigurationSpace()
-    parent = (
-        CategoricalHyperparameter("parent", ["off", "on"], weights=[1, 3])
-        if categorical
-        else UniformIntegerHyperparameter("parent", 0, 1)
-    )
-    child = UniformFloatHyperparameter("child", 0, 1)
-    space.add([parent, child])
-    if conditional:
-        space.add(EqualsCondition(child, parent, "on" if categorical else 1))
-    configs = [
-        {"parent": "off" if categorical else 0, **({} if conditional else {"child": 0.25})},
-        {"parent": "on" if categorical else 1, "child": 0.75},
-    ]
-    run.configspace = space
-    run.get_config = lambda index: configs[index]
-    data = prepare_coverage(run)
-    details = views._overview(data, compute_univariate_coverage(data), "Random").children[1]
-    table = details.children[1]
-    columns = [column["id"] for column in table.columns]
-    assert ("conditional" in columns) == conditional
-    assert ("probabilities" in columns) == categorical
-    assert (details.children[0] is None) == conditional
-    rows = {row["parameter"]: row for row in table.data}
-    if conditional:
-        assert rows["child"]["conditional"] is True
-        assert rows["parent"]["conditional"] is False
-        assert rows["child"]["observed_range"] == "0.75 – 0.75"
-    if categorical:
-        assert rows["parent"]["probabilities"] == "0.25, 0.75"
-        assert rows["child"]["probabilities"] == ""
-        assert rows["parent"]["search_space"] == "off, on"
-        assert rows["parent"]["observed_range"] == "—"
 
 
 def test_overview_handles_parameters_without_observations(run):

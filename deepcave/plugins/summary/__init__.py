@@ -20,8 +20,6 @@
 ----------
 configurations
     This module provides utilities to visualize the characteristics of a configuration within a run.
-footprint
-    This module provides utilities to visualize a configuration footprint.
 overview
     This module provides utilities for visualizing an overview of the selected run.
 """

@@ -1,62 +1,35 @@
 from types import SimpleNamespace
 
 from deepcave.plugins import Plugin
-from deepcave.plugins.budget.budget_correlation import BudgetCorrelation
-from deepcave.plugins.cost_efficiency import CostEfficiency
-from deepcave.plugins.hyperparameter.ablation_paths import AblationPaths
-from deepcave.plugins.hyperparameter.configuration_cube import ConfigurationCube
 from deepcave.plugins.hyperparameter.hpo_planning import HPOPlanning
 from deepcave.plugins.hyperparameter.importances import Importances
 from deepcave.plugins.hyperparameter.one_dimensional_analysis import (
     OneDimensionalAnalysis,
 )
-from deepcave.plugins.hyperparameter.parallel_coordinates import ParallelCoordinates
-from deepcave.plugins.hyperparameter.pdp import PartialDependencies
-from deepcave.plugins.hyperparameter.symbolic_explanations import SymbolicExplanations
 from deepcave.plugins.hyperparameter.two_dimensional_analysis import (
     TwoDimensionalAnalysis,
 )
 from deepcave.plugins.objective.cost_over_time import CostOverTime
-from deepcave.plugins.objective.pareto_front import ParetoFront
 from deepcave.plugins.objective.performance_cost import PerformanceCost
-from deepcave.plugins.summary.footprint import FootPrint
 from deepcave.runs.objective import Objective
 
 
 def test_every_objective_selector_plugin_declares_its_primary_input() -> None:
     plugin_classes = (
-        BudgetCorrelation,
-        AblationPaths,
-        ConfigurationCube,
         HPOPlanning,
         Importances,
         OneDimensionalAnalysis,
-        ParallelCoordinates,
-        PartialDependencies,
-        SymbolicExplanations,
         TwoDimensionalAnalysis,
         CostOverTime,
-        ParetoFront,
         PerformanceCost,
-        CostEfficiency,
-        FootPrint,
     )
     expected_inputs = {
-        "budget_correlation": "objective_id",
-        "ablation_paths": "objective_id1",
-        "ccube": "objective_id",
         "hpo_planning": "objective_id",
         "importances": "objective_id1",
         "one_dimensional_analysis": "objective_id",
-        "parallel_coordinates": "objective_id",
-        "pdp": "objective_id",
-        "symbolic_explanations": "objective_id",
         "two_dimensional_analysis": "objective_id",
         "cost_over_time": "objective_id",
-        "pareto_front": "objective_id_1",
         "performance_cost": "objective_id",
-        "cost_efficiency": "objective_id",
-        "footprint": "objective_id",
     }
     assert {plugin.id: plugin.main_objective_input for plugin in plugin_classes} == expected_inputs
 

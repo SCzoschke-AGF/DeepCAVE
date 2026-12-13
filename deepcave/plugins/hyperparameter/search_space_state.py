@@ -25,7 +25,6 @@ from dash.development.base_component import Component
 
 PLANNED_SEARCH_SPACE_STORE_ID = "planned-search-space-state"
 PLANNED_SEARCH_SPACE_HYDRATION_ID = "planned-search-space-hydration"
-PLANNED_SEARCH_SPACE_INTENT_TYPE = "planned-search-space-intent"
 PLANNED_SEARCH_SPACE_CONTEXT_TYPE = "planned-search-space-context"
 PLANNED_SEARCH_SPACE_CACHE_KEY = "planned_search_space_state"
 LEGACY_SAVED_SEARCH_SPACES_KEY = "hpo_planning_saved_search_spaces"
@@ -61,14 +60,6 @@ def normalize_value(value: float, parameter: Mapping[str, Any]) -> float:
     if np.isclose(width, 0):
         return 0.5
     return float((transformed - lower) / width)
-
-
-def denormalize_value(position: float, parameter: Mapping[str, Any]) -> float:
-    """Map a normalized planner coordinate into the original parameter space."""
-    lower = transform_value(parameter["current_min"], bool(parameter["log"]))
-    upper = transform_value(parameter["current_max"], bool(parameter["log"]))
-    transformed = lower + float(position) * (upper - lower)
-    return float(np.exp(transformed)) if parameter["log"] else float(transformed)
 
 
 def snap_value(value: float, parameter: Mapping[str, Any]) -> Any:
@@ -330,113 +321,6 @@ def selection_from_state(
         objective_key = ""
     stored = run_scopes.get(objective_key, {}) if isinstance(run_scopes, dict) else {}
     return reconcile_selection(metadata, stored)
-
-
-def _intent_sequence(intent: Mapping[str, Any]) -> Optional[int]:
-    """Read an optional non-negative event sequence."""
-    value = intent.get("sequence")
-    if isinstance(value, bool):
-        return None
-    try:
-        sequence = int(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return sequence if sequence >= 0 else None
-
-
-def _valid_intent_selection(value: Any) -> bool:
-    """Reject malformed and non-finite values before they can damage browser state."""
-    if not isinstance(value, dict):
-        return False
-    if "min" in value or "max" in value:
-        if set(value) != {"min", "max"}:
-            return False
-        try:
-            return bool(np.isfinite(float(value["min"]))) and bool(np.isfinite(float(value["max"])))
-        except (TypeError, ValueError, OverflowError):
-            return False
-    choices = value.get("choices")
-    if set(value) != {"choices"} or not isinstance(choices, list):
-        return False
-    return all(
-        not isinstance(choice, (float, np.floating)) or bool(np.isfinite(choice))
-        for choice in choices
-    )
-
-
-def apply_planning_intent(state: Any, intent: Any) -> Dict[str, Any]:
-    """Apply one idempotent, ordered run/objective-local patch or reset."""
-    current = (
-        state
-        if isinstance(state, dict) and state.get("version") == PLANNED_SEARCH_SPACE_STATE_VERSION
-        else empty_planning_state()
-    )
-    if not isinstance(intent, dict) or not isinstance(intent.get("run_id"), str):
-        return current
-    run_id = intent["run_id"]
-    try:
-        objective_key = objective_persistence_key(intent.get("objective"))
-    except ValueError:
-        return current
-    selection = intent.get("selection")
-    if not isinstance(selection, dict):
-        return current
-
-    runs_value = current.get("runs", {})
-    runs = dict(runs_value) if isinstance(runs_value, dict) else {}
-    run_scopes_value = runs.get(run_id, {})
-    run_scopes = dict(run_scopes_value) if isinstance(run_scopes_value, dict) else {}
-    previous_value = run_scopes.get(objective_key, {})
-    previous = dict(previous_value) if isinstance(previous_value, dict) else {}
-
-    sequence = _intent_sequence(intent)
-    source = str(intent.get("source", "unknown"))
-    sequences_value = current.get("event_sequences", {})
-    sequences = dict(sequences_value) if isinstance(sequences_value, dict) else {}
-    sequence_scope = f"{run_id}:{objective_key}"
-    run_sequences_value = sequences.get(sequence_scope, {})
-    run_sequences = dict(run_sequences_value) if isinstance(run_sequences_value, dict) else {}
-
-    accepted: Dict[str, Any] = {}
-    for name, value in selection.items():
-        if not isinstance(name, str) or not _valid_intent_selection(value):
-            continue
-        event_key = f"{source}:{name}"
-        previous_sequence = run_sequences.get(event_key)
-        if (
-            sequence is not None
-            and isinstance(previous_sequence, int)
-            and sequence <= previous_sequence
-        ):
-            continue
-        accepted[name] = value
-        if sequence is not None:
-            run_sequences[event_key] = sequence
-
-    if intent.get("mode") == "replace" and len(accepted) != len(selection):
-        return current
-    if intent.get("mode") == "replace":
-        updated_run = accepted
-    else:
-        updated_run = dict(previous)
-        updated_run.update(accepted)
-
-    # Invalid or stale patches and semantically identical events are true no-ops. In particular,
-    # they must not cause downstream figures to render again merely by increasing a revision.
-    if updated_run == previous:
-        return current
-
-    run_scopes[objective_key] = updated_run
-    runs[run_id] = run_scopes
-    if sequence is not None:
-        sequences[sequence_scope] = run_sequences
-    return {
-        "version": PLANNED_SEARCH_SPACE_STATE_VERSION,
-        "revision": int(current.get("revision", 0)) + 1,
-        "runs": runs,
-        "event_sequences": sequences,
-        "last_change": {"run_id": run_id, "objective_key": objective_key},
-    }
 
 
 def selection_metrics(parameter: Mapping[str, Any], selection: Mapping[str, Any]) -> Dict[str, Any]:

@@ -7,7 +7,7 @@ from collections import deque
 
 import numpy as np
 
-from deepcave.evaluators.candidate_geometry import BIN_COUNT, MIN_BIN_CANDIDATES
+from deepcave.evaluators.candidate_geometry import BIN_COUNT
 
 SELECTION_VERSION = 2
 
@@ -46,35 +46,6 @@ def select_distance_candidates(candidates: List[Dict], budget: int) -> List[Dict
     """Cycle from nearest to farthest stratum, using every available slot up to budget."""
     ranked = rank_candidates([c for c in candidates if c.get("bin") in range(1, BIN_COUNT + 1)])
     return _round_robin(ranked, budget)
-
-
-def select_hybrid_candidates(candidates: List[Dict], budget: int) -> List[Dict]:
-    """Take ceil(N/2) global winners, then score-ordered bin 1..5 round robin.
-
-    Supply is mandatory even for small budgets. A short or unsupplied pool is an
-    explicit error, never a partial recommendation or a fallback strategy.
-    """
-    if isinstance(budget, bool) or not isinstance(budget, int) or budget < 1:
-        raise ValueError("Number of candidates must be a positive integer.")
-    unique = {}
-    for row in rank_candidates(candidates):
-        if row.get("bin") not in range(1, BIN_COUNT + 1):
-            raise ValueError("Hybrid selection requires distance bins 1..5.")
-        unique.setdefault(configuration_key(row["configuration"]), row)
-    ordered = list(unique.values())
-    counts = [sum(c["bin"] == b for c in ordered) for b in range(1, BIN_COUNT + 1)]
-    deficits = [
-        f"Bin {b}: {n}/{MIN_BIN_CANDIDATES}"
-        for b, n in enumerate(counts, 1)
-        if n < MIN_BIN_CANDIDATES
-    ]
-    if deficits:
-        raise ValueError("Insufficient candidate supply. " + "; ".join(deficits))
-    if len(ordered) < budget:
-        raise ValueError(
-            f"Requested {budget} recommendations, but only {len(ordered)} unique candidates exist."
-        )
-    return select_ranked_hybrid(ordered, ordered, (budget + 1) // 2, budget)
 
 
 def select_ranked_hybrid(
