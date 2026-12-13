@@ -80,14 +80,10 @@ class AbstractRun(ABC):
         Maps configuration tuples to configuration ids.
     origins: Dict[int, str]
         The origin of the configuration.
-    models: Dict[int, Optional[Union[str, "torch.nn.Module"]]]
-        Contains the modules.
     history: List[Trial]
         The history of Trials.
     trial_keys: Dict[Tuple[str, int], int]
         Contains config_id, budget and the corresponding trial_id.
-    models_dir : Path
-        The directory of the model.
     """
 
     prefix: str
@@ -112,9 +108,6 @@ class AbstractRun(ABC):
         self.configs: Dict[int, Union[Configuration, Dict[Any, Any]]] = {}
         self.config_id_mapping: Dict[Tuple, int] = {}
         self.origins: Dict[int, Optional[str]] = {}
-        self.models: Dict[  # type: ignore
-            int, Optional[Union[str, "torch.nn.Module"]]  # noqa: F821
-        ] = {}
 
         self.history: List[Trial] = []
         self.trial_keys: Dict[Tuple[int, Optional[Union[int, float]], Optional[int]], int] = (
@@ -1029,28 +1022,6 @@ class AbstractRun(ABC):
         cost = np.mean(costs).item()
 
         return cost
-
-    def get_model(self, config_id: int) -> Optional["torch.nn.Module"]:  # type: ignore # noqa: F821
-        """
-        Get a model associated with the configuration id.
-
-        Parameters
-        ----------
-        config_id : int
-            The configuration id.
-
-        Returns
-        -------
-        Optional["torch.nn.Module]
-            A model for the provided configuration id.
-        """
-        import torch
-
-        filename = self.models_dir / f"{str(config_id)}.pth"  # type: ignore
-        if not filename.exists():
-            return None
-
-        return torch.load(filename)
 
     def get_trajectory(
         self,

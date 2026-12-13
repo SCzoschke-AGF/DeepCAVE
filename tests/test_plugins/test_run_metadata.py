@@ -13,7 +13,7 @@ from ConfigSpace.hyperparameters import (
 from dash.development.base_component import Component
 
 from deepcave.plugins.summary.overview import Overview
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.group import Group
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
@@ -33,13 +33,13 @@ def rows(wrapper):
 
 @pytest.fixture
 def run(tmp_path):
-    study = DeepCAVERun(
+    study = OptunaRun(
         "metadata",
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
         objectives=[Objective("score", optimize="upper"), Objective("loss")],
     )
     study.path = tmp_path
-    (tmp_path / "history.jsonl").touch()
+    (tmp_path / "optuna_study.pkl").touch()
     study.meta.update({"optuna_sampler": "Unknown sampler", "custom": "full-value-" * 30})
     return study
 
@@ -154,4 +154,4 @@ def test_group_retains_maximum_runtime_semantics(run):
     rendered = Overview.load_outputs(group)
     assert "Maximum Runtime" in text(rendered[0])
     assert "312.3 h" in text(rendered[0])
-    assert "DeepCAVE" in text(rendered[1])
+    assert "Optuna" in text(rendered[1])

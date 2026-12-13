@@ -22,11 +22,11 @@ import pytest
 
 from deepcave.evaluators.ped_anova import PEDANOVA
 from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.converters.smac3v1 import SMAC3v1Run
+from tests.run_fixtures import make_analysis_run
 
 
 def test_ped_anova_is_normalized_and_deterministic() -> None:
-    run = SMAC3v1Run.from_path("logs/SMAC3v1/mlp/run_1")
+    run = make_analysis_run()
     hp_names = list(run.configspace.keys())
     evaluator = PEDANOVA(run)
     objective = run.get_objective(0)
@@ -45,7 +45,7 @@ def test_ped_anova_is_normalized_and_deterministic() -> None:
 
 @pytest.mark.parametrize("target_quantile", [0.0, 1.0, -0.1, 1.1])
 def test_ped_anova_rejects_invalid_target_quantile(target_quantile: float) -> None:
-    run = SMAC3v1Run.from_path("logs/SMAC3v1/mlp/run_1")
+    run = make_analysis_run()
     evaluator = PEDANOVA(run)
 
     with pytest.raises(RuntimeError, match="target_quantile"):

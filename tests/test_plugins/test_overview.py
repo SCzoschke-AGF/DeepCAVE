@@ -1,7 +1,8 @@
 from types import SimpleNamespace
 
 import dash_bootstrap_components as dbc
-from dash import dcc
+from ConfigSpace import ConfigurationSpace
+from dash import dcc, html
 
 from deepcave.plugins.summary.overview import Overview
 from deepcave.runs.status import Status
@@ -29,7 +30,7 @@ def test_status_layout_only_contains_summary_and_details():
 
     assert "status_statistics" not in registered
     assert "config_statistics" not in registered
-    assert "status_text" in registered
+    assert "card" in registered
     assert "status_details" in registered
     assert not any(isinstance(component, (dbc.Tabs, dbc.Tab, dcc.Graph)) for component in components)
 
@@ -65,13 +66,20 @@ def test_status_summary_counts_successful_and_failed_trials():
         prefix="Optuna",
         latest_change=0,
         history=trials,
-        configspace=SimpleNamespace(get_hyperparameters_dict=lambda: {}),
+        configspace=ConfigurationSpace(),
         get_objectives=lambda: [],
         get_num_configs=lambda: 3,
         get_meta=lambda: {},
         get_trials=lambda: trials,
     )
 
-    outputs = Overview.load_outputs(run)
+    card, _, _, details, _ = Overview.load_outputs(run)
 
-    assert outputs[3] == "Successful trials: 1 · Failed trials: 2"
+    assert card[2].children[1].children[1].children == "1"
+    assert card[3].children[1].children[1].children == "2"
+    rendered = [
+        component.children for component in _walk_components(details)
+        if isinstance(component, html.Span)
+    ]
+    assert Status.FAILED.to_text() in rendered
+    assert Status.PRUNED.to_text() in rendered

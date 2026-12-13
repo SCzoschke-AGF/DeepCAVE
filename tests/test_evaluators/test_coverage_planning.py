@@ -27,7 +27,7 @@ from deepcave.evaluators.coverage import (
     prepare_coverage,
     run_coverage_analysis,
 )
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.group import Group
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
@@ -220,7 +220,7 @@ def test_failed_and_pruned_trials_do_not_close_gaps_and_duplicates_add_no_covera
 def test_group_uses_merged_ranges_independently_of_member_sampler_metadata():
     runs = []
     for index, bounds in enumerate([(0.0, 0.4), (0.6, 1.0)]):
-        run = DeepCAVERun(
+        run = OptunaRun(
             f"random-{index}",
             configspace=ConfigurationSpace(space={"x": bounds}),
             objectives=Objective("Score", lower=0, upper=1),

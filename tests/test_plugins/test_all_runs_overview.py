@@ -21,7 +21,7 @@ from deepcave.plugins.summary.all_runs_overview import (
     summarize_runs,
     table_view,
 )
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
 from deepcave.utils.cache import Cache
@@ -34,7 +34,7 @@ def column(source, name, statistic):
 
 
 def make_run(tmp_path, name="run"):
-    run = DeepCAVERun(
+    run = OptunaRun(
         name,
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
         objectives=[Objective("score", optimize="upper")],

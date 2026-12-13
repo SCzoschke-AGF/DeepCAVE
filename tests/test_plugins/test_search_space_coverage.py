@@ -179,7 +179,7 @@ def test_combinatorial_profile_and_random_reference_are_view_only(callbacks, run
     )
     assert mismatch is None
     other = callback({"run_id": "other"}, baseline)
-    assert "Run combinatorial coverage" in visible_text(other)
+    assert other == ([], [])
     detail = next(c for c in registered if c.__name__ == "combinatorial_detail")
     assert detail([], context, baseline)[0] is None
     assert detail([2], context, baseline)[:2] == (None, [2])
@@ -446,7 +446,7 @@ def test_shared_coverage_refresh_updates_measurement_and_baseline_in_one_job(
     context = {"run_id": run.id}
     render = next(c for c in registered if c.__name__ == "combinatorial_results")
     old_profile = render(context, None)[0].children[0].children[1]
-    assert old_profile.options[0]["label"].children[5].children == "1"
+    assert old_profile.options[0]["label"].children[4].children == "1"
     updates = [c for c in registered if c.__name__ == "update"]
     refresh = dict(zip(suite.UI_ANALYSES, updates))["combinatorial_baseline"]
     event.triggered_id = suite._id("combinatorial_baseline-run")
@@ -455,7 +455,7 @@ def test_shared_coverage_refresh_updates_measurement_and_baseline_in_one_job(
     assert len(queue.calls) == 1
     assert queue.calls[0]["analysis"] == "combinatorial_baseline"
     running_profile = render(context, started[0])[0].children[0].children[1]
-    assert running_profile.options[0]["label"].children[5].children == "1"
+    assert running_profile.options[0]["label"].children[4].children == "1"
     queue.finish(started[4]["job"]["id"])
     event.triggered_id = suite._id("tick")
     completed = refresh(1, 0, 2, context, 2, 32, 0, started[4], run.id)
@@ -718,7 +718,7 @@ def _coverage_refresh_call(callback, run, **overrides):
     return callback(**values)
 
 
-def _forecast_text(view):
+def _profile_text(view):
     selector = view.children[0].children[1]
     return (
         visible_text(view)
@@ -766,14 +766,14 @@ def test_refresh_computes_coverage_and_forecast_in_one_cached_job(
     assert result["forecast"]["simulations"] == 32
     render = next(c for c in registered if c.__name__ == "combinatorial_results")
     view, explanations = render({"run_id": run.id}, finished[0])
-    assert "Needed random trials for next strength" in _forecast_text(view)
+    assert "Minimum trials to next strength" in _profile_text(view)
     cell = view.children[0].children[1].options[0]["label"].children[3]
-    assert isinstance(cell.children[0].children[0], html.Strong)
-    assert "probability of reaching 100% coverage" in visible_text(explanations)
+    assert cell.className == "coverage-strength-count"
+    assert explanations == []
 
     changed = _coverage_refresh_call(refresh, run, probability=0.95, previous=finished[4])
     assert changed[0]["status"] == "stale" and len(queue.calls) == 1
-    assert "80%" in visible_text(render({"run_id": run.id}, changed[0])[1])
+    assert _profile_text(render({"run_id": run.id}, changed[0])[0]) == _profile_text(view)
     monkeypatch.setattr(suite, "FORECAST_VERSION", suite.FORECAST_VERSION + 1)
     assert _coverage_refresh_call(refresh, run)[0]["status"] == "stale"
 
@@ -796,7 +796,7 @@ def test_combined_refresh_validates_forecast_controls_and_cancels_one_job(callba
     assert cancelled[3] is False
 
 
-def test_combined_forecast_does_not_mix_different_histories(callbacks, run):
+def test_coverage_profile_uses_observed_data_with_an_outdated_forecast(callbacks, run):
     registered, _, _ = callbacks
     result = suite.SearchSpaceCoverage.process(
         run, {"analysis": "combinatorial_baseline", "designs": 2}
@@ -804,10 +804,13 @@ def test_combined_forecast_does_not_mix_different_histories(callbacks, run):
     result["forecast"] = suite.SearchSpaceCoverage.process(
         run, {"analysis": "forecast", "simulations": 32}
     )
-    result["forecast"]["source_fingerprint"] = "different-history"
     render = next(c for c in registered if c.__name__ == "combinatorial_results")
     entry = dict(run_id=run.id, fingerprint=prepare_coverage(run).fingerprint, result=result)
-    assert "Not computed" in _forecast_text(render({"run_id": run.id}, entry)[0])
+    expected, _ = render({"run_id": run.id}, entry)
+    result["forecast"]["source_fingerprint"] = "different-history"
+    view, explanations = render({"run_id": run.id}, entry)
+    assert _profile_text(view) == _profile_text(expected)
+    assert explanations == []
 
 
 def test_forecast_api_uses_probability_and_simulation_settings(run):
@@ -2549,8 +2552,7 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     assert suite._id("pairwise-note") not in ids
     assert tab_ids["univariate"] == {suite._id("univariate-overview")}
     assert "Univariate Coverage" not in labels
-    visible_analyses = set(suite.UI_ANALYSES) - {"radius", "growth", "growth_baseline"}
-    assert sum(label == "Run analysis" for label in labels) == len(visible_analyses) - 1
+    assert labels.count("Run analysis") == 2
     assert not any("update-button" in name for name in ids)
     tabs = next(c for c in components if getattr(c, "id", None) == suite._id("tabs"))
     assert [tab.label for tab in tabs.children] == [
@@ -2716,12 +2718,14 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
     actions = job_controls.children[-1]
     assert actions.children[0].id == suite._id("pairwise-run")
     assert elite_controls.children[1] is elite_proportion
-    assert tabs.children[1].active_tab_class_name == "coverage-pair-tab-active"
+    pairwise_tab = next(tab for tab in tabs.children if tab.tab_id == "pairwise")
+    assert pairwise_tab.active_tab_class_name == "coverage-pair-tab-active"
     assert elite_proportion.value == 0.1
     assert [option["value"] for option in elite_proportion.options] == [0.2, 0.1, 0.05, 0.02, 0.01]
     settings = next(c for c in components if getattr(c, "id", None) == suite._id("settings"))
     assert settings.is_open is False
-    assert all(suite._id(f"{analysis}-cancel") in ids for analysis in visible_analyses)
+    assert suite._id("pairwise-cancel") in ids
+    assert suite._id("combinatorial_baseline-cancel") in ids
     assert "Coverage status" not in labels
     assert suite._id("coverage-status") not in ids
     assert len(app.callback_map) == 33
@@ -2732,7 +2736,7 @@ def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypa
         "planning_job",
         "planning_detail",
         "performance_job",
-        "performance_mode",
+        "performance_select",
         "performance_chart",
         "performance_export",
         "performance_results",

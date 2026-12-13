@@ -23,10 +23,10 @@ from deepcave.utils.cache import Cache
 from deepcave.utils.run_caches import RunCaches
 
 
-def test_plugin_is_first_hyperparameter_analysis_without_ablation_paths():
+def test_hyperparameter_analyses_start_with_planning_and_one_dimensional_analysis():
     plugin_ids = [plugin.id for plugin in config.PLUGINS["Hyperparameter Analysis"]]
 
-    assert plugin_ids[0] == "one_dimensional_analysis"
+    assert plugin_ids[:2] == ["hpo_planning", "one_dimensional_analysis"]
     assert "ablation_paths" not in plugin_ids
 
 
@@ -638,10 +638,10 @@ def test_importance_click_selects_parameter_and_ignores_stale_events(monkeypatch
 
 
 def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
-    from deepcave.runs.converters.deepcave import DeepCAVERun
+    from deepcave.runs.converters.optuna import OptunaRun
 
     analysis.clear_one_dimensional_figure_cache()
-    run = DeepCAVERun(
+    run = OptunaRun(
         "importance",
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0), "kind": ["a", "b"]}),
         objectives=[Objective("score")],
@@ -885,10 +885,10 @@ def test_conditional_variance_uses_integer_support():
 
 
 def test_conditional_variance_accepts_none_as_an_explicit_category(monkeypatch):
-    from deepcave.runs.converters.deepcave import DeepCAVERun
+    from deepcave.runs.converters.optuna import OptunaRun
 
     monkeypatch.setattr(analysis, "save_image", lambda *_args: None)
-    run = DeepCAVERun(
+    run = OptunaRun(
         "nullable category",
         configspace=ConfigurationSpace(
             space=[
@@ -928,7 +928,7 @@ def test_optuna_studies_and_optuna_only_groups_are_compatible():
     )
     mixed_group = SimpleNamespace(
         prefix="group",
-        runs=[optuna_run, SimpleNamespace(prefix="SMAC3")],
+        runs=[optuna_run, SimpleNamespace(prefix="other")],
         empty=lambda: False,
         configspace={"x": 1},
     )

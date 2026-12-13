@@ -8,7 +8,7 @@ import pytest
 from ConfigSpace import ConfigurationSpace, Constant, EqualsCondition
 
 from deepcave.runs import Status
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 from deepcave.plugins.hyperparameter.importances import Importances
 from deepcave.utils.cost_efficiency import (
@@ -121,7 +121,7 @@ def test_elite_summary_and_zero_duration_ratio_are_json_safe():
 def test_fanova_adapter_preserves_constant_parent_conditions_and_source_run(total_effect):
     cs = ConfigurationSpace(space={"fixed": Constant("fixed", "on"), "x": (0.0, 1.0)})
     cs.add(EqualsCondition(cs["x"], cs["fixed"], "on"))
-    run = DeepCAVERun("importance", configspace=cs, objectives=[Objective("score")])
+    run = OptunaRun("importance", configspace=cs, objectives=[Objective("score")])
     before = copy.deepcopy(cs.to_serialized_dict())
     rows = [
         {
@@ -143,7 +143,7 @@ def test_fanova_adapter_preserves_constant_parent_conditions_and_source_run(tota
 
 @pytest.mark.parametrize("objective_id", [0, 1])
 def test_normalized_targets_match_importances_for_objective_and_duration(objective_id):
-    run = DeepCAVERun(
+    run = OptunaRun(
         "normalized",
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)}),
         objectives=[
@@ -172,7 +172,7 @@ def test_normalized_targets_match_importances_for_objective_and_duration(objecti
 
 
 def test_importance_insufficient_data_and_constant_targets():
-    run = DeepCAVERun("empty", configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}))
+    run = OptunaRun("empty", configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}))
     assert calculate_importances(run, [])["cost"] == {}
     rows = [
         {"configuration": {"x": index / 10}, "duration": 1, "objective": 0} for index in range(10)

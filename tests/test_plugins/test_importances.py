@@ -25,10 +25,10 @@ import pytest
 from deepcave.plugins.hyperparameter import importances as importances_module
 from deepcave.plugins.hyperparameter.importances import Importances
 from deepcave.plugins.static import _processing_inputs_key
-from deepcave.runs.converters.deepcave import DeepCAVERun
-from deepcave.runs.converters.smac3v1 import SMAC3v1Run
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
+from tests.run_fixtures import make_analysis_run
 
 
 def _dependency_run() -> MagicMock:
@@ -208,7 +208,7 @@ def test_interaction_inputs_are_part_of_processing_cache_key() -> None:
 
 @pytest.mark.parametrize("method", ["global", "local", "ped_anova"])
 def test_importances_ignore_unsuccessful_and_invalid_trials(method: str) -> None:
-    run = DeepCAVERun(
+    run = OptunaRun(
         "valid-trials",
         configspace=ConfigSpace.ConfigurationSpace(space={"x": (0.0, 1.0), "y": (0.0, 1.0)}),
         objectives=[Objective("loss", lower=0.0, upper=1.0)],
@@ -244,7 +244,7 @@ def test_importances_ignore_unsuccessful_and_invalid_trials(method: str) -> None
 
 
 def test_process_serializes_main_and_pairwise_importances() -> None:
-    run = SMAC3v1Run.from_path("logs/SMAC3v1/mlp/run_1")
+    run = make_analysis_run()
     hp_names = list(run.configspace.keys())
     inputs = {
         "objective_id1": 0,
@@ -269,7 +269,7 @@ def test_process_serializes_main_and_pairwise_importances() -> None:
 
 
 def test_process_calculates_ped_anova_importances() -> None:
-    run = SMAC3v1Run.from_path("logs/SMAC3v1/mlp/run_1")
+    run = make_analysis_run()
     inputs = {
         "objective_id1": 0,
         "objective_id2": -1,
@@ -290,7 +290,7 @@ def test_process_calculates_ped_anova_importances() -> None:
 
 
 def test_process_rejects_multi_objective_ped_anova() -> None:
-    run = SMAC3v1Run.from_path("logs/SMAC3v1/mlp/run_1")
+    run = make_analysis_run()
     inputs = {
         "objective_id1": 0,
         "objective_id2": 0,
@@ -315,7 +315,7 @@ def test_process_rejects_multi_objective_ped_anova() -> None:
 def test_process_rejects_invalid_interaction_inputs(
     method: str, objective_id2: int, interaction_hp_names: List[str], message: str
 ) -> None:
-    run = SMAC3v1Run.from_path("logs/SMAC3v1/mlp/run_1")
+    run = make_analysis_run()
     inputs = {
         "objective_id1": 0,
         "objective_id2": objective_id2,
@@ -366,7 +366,7 @@ def test_global_plot_aligns_effects_across_budgets_and_ignores_old_parameter_sel
 
 
 def test_screening_then_selected_exact_pairs_reuse_fitted_forest(tmp_path, monkeypatch):
-    run = DeepCAVERun(
+    run = OptunaRun(
         "screening",
         configspace=ConfigSpace.ConfigurationSpace(space={name: (0.0, 1.0) for name in "abcde"}),
         objectives=[Objective("loss", lower=-1.0, upper=1.0)],

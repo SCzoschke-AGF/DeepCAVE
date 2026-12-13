@@ -14,13 +14,15 @@
 
 import pickle
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import optuna
 import pytest
 from optuna.storages import InMemoryStorage
 
 from deepcave.runs.converters.optuna import OptunaRun
+from deepcave.runs.handler import RunHandler
+from deepcave.utils.cache import Cache
 from deepcave.utils.optuna import (
     SNAPSHOT_FILENAME,
     create_optuna_snapshot,
@@ -84,7 +86,7 @@ def test_list_studies_does_not_load_trial_history(tmp_path: Path) -> None:
     names = ["second", "first"]
     _create_database(database, names)
 
-    with patch("deepcave.utils.optuna._import_optuna", side_effect=AssertionError):
+    with patch("deepcave.utils.optuna.optuna.load_study", side_effect=AssertionError):
         assert list_optuna_studies(database) == sorted(names)
 
 
@@ -116,6 +118,25 @@ def test_snapshot_is_detached_and_tracks_skipped_trials(tmp_path: Path) -> None:
         pickle.dump(snapshot, file)
     legacy_run = OptunaRun.from_path(result.run_path)
     assert legacy_run.meta["optuna_study_id"] is None
+
+
+def test_handler_reloads_optuna_snapshot_and_discards_unsupported_path(tmp_path: Path) -> None:
+    database = tmp_path / "optuna.db"
+    _create_database(database, ["study"])
+    snapshot = create_optuna_snapshot(database, "study", tmp_path).run_path
+    unsupported = tmp_path / "other-run"
+    unsupported.mkdir()
+    cache = Cache(
+        defaults={"selected_run_paths": [str(unsupported), str(snapshot)], "groups": {}},
+        write_file=False,
+    )
+
+    handler = RunHandler(cache, Mock())
+
+    assert handler.is_run(str(snapshot))
+    assert not handler.is_run(str(unsupported))
+    assert handler.get_selected_run_paths() == [str(snapshot)]
+    assert [run.name for run in handler.get_runs()] == ["study"]
 
 
 @pytest.mark.parametrize("sampler_name", [None, "RandomSampler", "TPESampler", "", 42])

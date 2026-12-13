@@ -6,7 +6,6 @@ services:
       - "${DEEPCAVE_BIND_ADDRESS:-0.0.0.0}:${DEEPCAVE_PORT:-8050}:8050"
     volumes:
       - deepcave-cache:/app/deepcave/cache
-      - ./logs:/app/logs:ro
       - ./data:/app/data
       - ../streamingmodel_NonRouterHHs/optuna.db:/app/data/optuna.db
     depends_on:

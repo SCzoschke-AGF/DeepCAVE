@@ -17,10 +17,8 @@ import unittest
 import ConfigSpace
 import pytest
 
-from deepcave.runs import AbstractRun, check_equality
-from deepcave.runs.converters.deepcave import DeepCAVERun
-from deepcave.runs.converters.smac3v1 import SMAC3v1Run
-from deepcave.runs.converters.smac3v2 import SMAC3v2Run
+from deepcave.runs import check_equality
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.exceptions import NotMergeableError
 from deepcave.runs.group import Group
 from deepcave.runs.objective import Objective
@@ -29,7 +27,7 @@ from deepcave.runs.objective import Objective
 def _make_run(name, hyperparameter, value, model_family="xgboost"):
     configspace = ConfigSpace.ConfigurationSpace()
     configspace.add(hyperparameter)
-    run = DeepCAVERun(
+    run = OptunaRun(
         name,
         configspace=configspace,
         objectives=Objective("score", lower=0.0, upper=1.0, optimize="upper"),
@@ -39,35 +37,13 @@ def _make_run(name, hyperparameter, value, model_family="xgboost"):
     return run
 
 
-class TestRun(unittest.TestCase):
-    def setUp(self) -> None:
-        # Initiate run here
-        self.run1: AbstractRun = SMAC3v1Run.from_path(
-            "logs/SMAC3v1/outlier-detection/SMAC-pendigits-015-0-0"
-        )
-        self.run2: AbstractRun = SMAC3v1Run.from_path(
-            "logs/SMAC3v1/outlier-detection/DEHB-pendigits-015-0-25"
-        )
-        self.run3: AbstractRun = SMAC3v1Run.from_path(
-            "logs/SMAC3v1/outlier-detection/SMAC-pendigits-015-0-50"
-        )
-        self.run1_v2: AbstractRun = SMAC3v2Run.from_path("logs/SMAC3v2/mlp/run_1")
-        self.run2_v2: AbstractRun = SMAC3v2Run.from_path("logs/SMAC3v2/mlp/run_2")
-        self.run3_v2: AbstractRun = SMAC3v2Run.from_path("logs/SMAC3v2/mlp/run_3")
+def test_strict_group_merges_congruent_runs() -> None:
+    parameter = ConfigSpace.Float("learning_rate", bounds=(0.005, 0.3), log=True)
+    runs = [_make_run(f"run{index}", parameter, rate) for index, rate in enumerate([0.01, 0.05, 0.2])]
 
-    def test_group_v1(self) -> None:
-        group1 = Group("blub", runs=[self.run1, self.run2])
-        check_equality([self.run1, group1])
-
-        group2 = Group("blub", runs=[self.run1, self.run2, self.run3])
-        check_equality([self.run1, self.run2, self.run3, group2])
-
-    def test_group_v2(self) -> None:
-        group1 = Group("blub", runs=[self.run1_v2, self.run2_v2])
-        check_equality([self.run1_v2, group1])
-
-        group2 = Group("blub", runs=[self.run1_v2, self.run2_v2, self.run3_v2])
-        check_equality([self.run1_v2, self.run2_v2, self.run3_v2, group2])
+    group = Group("strict", runs)
+    check_equality([*runs, group])
+    assert len(group.history) == 3
 
 
 def test_relaxed_group_combines_numeric_search_space_ranges() -> None:

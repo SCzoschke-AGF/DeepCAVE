@@ -84,15 +84,8 @@ def candidate_options(inputs: Optional[Dict[str, Any]] = None) -> Dict[str, int]
 
 def numeric_space(run: Any) -> Dict[str, Any]:
     """Adapt a fixed numerical ConfigSpace to the benchmark's Optuna encoding."""
-    try:
-        from optuna.distributions import FloatDistribution, IntDistribution
-        from statsmodels.nonparametric.kernel_density import (  # noqa: F401
-            KDEMultivariate,
-        )
-    except ImportError as error:
-        raise ValueError(
-            "KDE scoring requires Optuna and statsmodels. Install deepcave[optuna]."
-        ) from error
+    from optuna.distributions import FloatDistribution, IntDistribution
+
     configspace = run.configspace
     source_error = getattr(run, "meta", {}).get("optuna_space_error")
     if source_error:

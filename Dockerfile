@@ -12,17 +12,15 @@ ENV PATH="/app/.venv/bin:${PATH}"
 ENV UV_LINK_MODE=copy
 
 # Keep dependency installation cached when only application code changes.
-COPY requirements.txt .
+COPY pyproject.toml uv.lock LICENSE.txt ./
+COPY deepcave/__init__.py ./deepcave/__init__.py
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv venv --python /usr/local/bin/python /app/.venv \
-    && uv pip install --python /app/.venv/bin/python \
-        -r requirements.txt 'optuna==3.6.1'
+    uv sync --locked --python /usr/local/bin/python --no-install-project
 
 COPY . /app
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python \
-        --no-deps --no-build-isolation -e .
+    uv sync --locked --python /usr/local/bin/python
 
 EXPOSE 8050
 
-CMD ["uv", "run", "--no-sync", "deepcave", "--config", "configs/docker.py"]
+CMD ["deepcave", "--config", "configs/docker.py"]

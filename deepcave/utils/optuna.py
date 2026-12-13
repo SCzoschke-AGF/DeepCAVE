@@ -14,7 +14,7 @@
 
 """Utilities for importing Optuna studies from local SQLite databases."""
 
-from typing import Any, List
+from typing import List
 
 import hashlib
 import os
@@ -24,6 +24,10 @@ import sqlite3
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+import optuna
+from optuna.storages import InMemoryStorage
+from optuna.trial import TrialState
 
 from deepcave.runs.converters.optuna import OptunaRun
 
@@ -40,19 +44,6 @@ class OptunaSnapshotResult:
     imported_trials: int
     skipped_trials: int
     refreshed: bool
-
-
-def _import_optuna() -> Any:
-    """Import Optuna lazily so it remains an optional dependency."""
-    try:
-        import optuna
-    except ImportError:
-        raise ImportError(
-            "The Optuna package is required to import Optuna studies. "
-            "Please install it via `pip install deepcave[optuna]`."
-        )
-
-    return optuna
 
 
 def resolve_optuna_database(database: str, working_directory: Path) -> Path:
@@ -110,10 +101,6 @@ def create_optuna_snapshot(
     working_directory: Path,
 ) -> OptunaSnapshotResult:
     """Create and atomically publish a self-contained Optuna study snapshot."""
-    optuna = _import_optuna()
-    from optuna.storages import InMemoryStorage
-    from optuna.trial import TrialState
-
     storage_url = _storage_url(database)
     study_names = list_optuna_studies(database)
     if study_name not in study_names:

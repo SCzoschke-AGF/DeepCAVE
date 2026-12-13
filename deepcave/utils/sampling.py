@@ -127,7 +127,6 @@ def filtered_run(run: AbstractRun, attribute: Optional[str], methods: Sequence[s
         key: value for key, value in run.config_id_mapping.items() if value in config_ids
     }
     view.origins = {key: value for key, value in run.origins.items() if key in config_ids}
-    view.models = {key: value for key, value in run.models.items() if key in config_ids}
     view.trial_keys = {trial.get_key(): index for index, trial in enumerate(view.history)}
     view._highest_budget = {}
     for trial in view.history:

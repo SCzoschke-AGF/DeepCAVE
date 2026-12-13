@@ -4,12 +4,13 @@
 
 Die getestete Kombination ist Plotly 6.1.2, Kaleido 1.4.0, Dash 2.18.2
 und dash-extensions 0.1.13.
-Die Versionen sind in `requirements.txt` festgelegt. Dash verwendet damit auch im
-Browser das zu Plotly passende JavaScript-Bundle.
+Die Abhängigkeiten stehen in `pyproject.toml`, die aufgelösten Versionen in
+`uv.lock`. Dash verwendet damit auch im Browser das zu Plotly passende
+JavaScript-Bundle.
 
 ```bash
-uv pip install --python .venv/bin/python -e '.[dev,optuna]'
-.venv/bin/python -c 'import kaleido; kaleido.get_chrome_sync()'
+uv sync --locked --extra dev
+uv run --no-sync python -c 'import kaleido; kaleido.get_chrome_sync()'
 ```
 
 Kaleido benötigt Chrome auch auf Servern für PNG-/PDF-Exporte. Der zweite Befehl
@@ -21,8 +22,7 @@ Der manuelle Smoke-Test prüft die vier überarbeiteten Diagramme im Browser,
 einen Slider-Callback sowie PNG- und PDF-Exporte mit synthetischen Daten:
 
 ```bash
-uv pip install --python .venv/bin/python playwright
-.venv/bin/python -m tests.plotting_smoke
+uv run --locked --extra dev --with playwright python -m tests.plotting_smoke
 ```
 
 Die Vorschaubilder und PDFs liegen danach unter `cache/plotting-smoke/`.
@@ -49,8 +49,7 @@ werden: `DEEPCAVE_BIND_ADDRESS=127.0.0.1 docker compose up -d --build`.
 Für dauerhaft gesetzte Werte eine `.env`-Datei im Projektverzeichnis verwenden,
 zum Beispiel mit `DEEPCAVE_PORT=18050` und `DEEPCAVE_BIND_ADDRESS=127.0.0.1`.
 
-`./logs` steht im Container schreibgeschützt unter `/app/logs` bereit. Eigene
-Optuna-Datenbanken und weitere Dateien nach `./data` legen; sie sind in DeepCAVE
+Eigene Optuna-Datenbanken und weitere Dateien nach `./data` legen; sie sind in DeepCAVE
 unter `/app/data` erreichbar. Die Anwendung speichert ihren Cache und die
 Auswahl der Runs im Docker-Volume `deepcave-cache`. `docker compose down -v`
 entfernt dieses Volume und damit die gespeicherte Auswahl.
@@ -65,5 +64,5 @@ Host- beziehungsweise Cloud-Firewall erreichbar sein.
 
 ```bash
 docker compose up -d redis
-uv run deepcave
+uv run --locked deepcave
 ```

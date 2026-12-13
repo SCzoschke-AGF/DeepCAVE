@@ -25,16 +25,14 @@ It provides utilities to update and remove runs as well as groups of runs.
     - RunHandler: Handle the runs.
 """
 
-from typing import Dict, List, Optional, Type, Union
+from typing import Dict, List, Optional, Union
 
-import time
 from pathlib import Path
 from threading import RLock
 
-from deepcave.config import Config
 from deepcave.runs import AbstractRun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.group import Group
-from deepcave.runs.run import Run
 from deepcave.utils.cache import Cache
 from deepcave.utils.logs import get_logger
 from deepcave.utils.run_caches import RunCaches
@@ -66,8 +64,7 @@ class RunHandler:
     """
     Handle the runs.
 
-    Based on the meta data in the cache, automatically selects the right converter
-    and switches to the right (plugin) cache.
+    Loads selected Optuna runs and updates their plugin caches.
 
     Provides utilities to retrieve working directories, run paths, run names, and groups of runs.
     Also update and remove runs as well a groups of runs.
@@ -80,17 +77,13 @@ class RunHandler:
         The caches for the selected runs.
     logger : Logger
         The logger for the run handler.
-    available_run_yfes : List[Type[Run]]
-        A list of the available converters.
     runs : Dict[str, AbstractRun]
         A dictionary of runs with their path as key.
     groups : Dict[str, Group]
         A dictionary of the groups.
-    available_run_classes : List[Type[Run]]
-        Contains the available run classes.
     """
 
-    def __init__(self, config: Config, cache: "Cache", run_cache: "RunCaches") -> None:
+    def __init__(self, cache: "Cache", run_cache: "RunCaches") -> None:
         self.c = cache
         self.rc = run_cache
         # Dash executes callbacks concurrently.  Updating the shared run dictionaries must be
@@ -98,9 +91,6 @@ class RunHandler:
         self._update_lock = RLock()
         # Fields set by self.update()
         self.logger = get_logger("RunHandler")
-
-        # Available converters
-        self.available_run_classes: List[Type[Run]] = config.CONVERTERS
 
         # Internal state
         self.runs: Dict[str, AbstractRun] = {}  # run_name -> Run
@@ -458,13 +448,11 @@ class RunHandler:
             runs: Dict[str, AbstractRun] = {}  # run_path: Run
             success = True
 
-            class_hint = None
             updated_paths = []
             for run_path in self.get_selected_run_paths():
-                run = self.update_run(run_path, class_hint=class_hint)
+                run = self.update_run(run_path)
                 if run is not None:
                     runs[run_path] = run
-                    class_hint = run.__class__
                     updated_paths += [run_path]
                 else:
                     success = False
@@ -478,75 +466,19 @@ class RunHandler:
 
             return success
 
-    def update_run(
-        self, run_path: str, class_hint: Optional[Type[Run]] = None
-    ) -> Optional[AbstractRun]:
-        """
-        Load the run from `self.runs` or create a new one.
-
-        Parameters
-        ----------
-        run_path : str
-            The path of the run.
-        class_hint : Optional[Type[Run]], optional
-            A hint/suggestion of what the Type of the Run is.
-            Default is None.
-
-        Returns
-        -------
-        Optional[AbstractRun]
-            The Run added to the cache.
-        """
-        # Try to get run from current runs
-        if run_path in self.runs:
-            run = self.runs[run_path]
-
-            self._apply_optuna_sampler(run)
-            self._apply_optuna_run_name(run)
-
-            # Create cache file and set name/hash. Clear cache if hash got changed.
-            self.rc.update(run)
-            return run
-        else:
-            run = None
-            self.logger.debug(f'Run "{Path(run_path).stem}" needs to be initialized.')
-
-        # Load run
-        if class_hint is not None:
-            self.available_run_classes.remove(class_hint)
-            self.available_run_classes.insert(0, class_hint)
-
-        # Go through all converter classes found in the order of
-        # how many runs have already been converted.
-        exceptions = {}
-        for run_class in self.available_run_classes:
-            try:
-                t1 = time.perf_counter()
-                run = run_class.from_path(Path(run_path))
-                t2 = time.perf_counter()
-                self.logger.debug(
-                    f'Run "{Path(run_path).stem}" was successfully loaded (took {round(t2 - t1, 2)}'
-                    f" seconds)."
-                )
-            except KeyboardInterrupt:
-                # Pass KeyboardInterrupt through try-except, so it can actually interrupt.
-                raise
-            except Exception as e:
-                exceptions[run_class] = e
-
-        # Run could not be loaded
+    def update_run(self, run_path: str) -> Optional[AbstractRun]:
+        """Load a selected Optuna run or reuse its in-memory instance."""
+        run = self.runs.get(run_path)
         if run is None:
-            self.logger.warning(f"Run {run_path} could not be loaded. Please check the logs.")
+            try:
+                run = OptunaRun.from_path(Path(run_path))
+            except Exception as error:
+                self.logger.warning(f"Optuna run {run_path} could not be loaded: {error}")
+                return None
 
-            # Print all exceptions
-            for run_class, exception in exceptions.items():
-                self.logger.warning(f"{run_class.prefix}: {exception}.")
-        else:
-            # Add to run cache
-            self._apply_optuna_sampler(run)
-            self._apply_optuna_run_name(run)
-            self.rc.update(run)
-
+        self._apply_optuna_sampler(run)
+        self._apply_optuna_run_name(run)
+        self.rc.update(run)
         return run
 
     def update_groups(
@@ -705,7 +637,4 @@ class RunHandler:
             True if path is valid run.
             False otherwise.
         """
-        for run_class in self.available_run_classes:
-            if run_class.is_valid_run(path_name):
-                return True
-        return False
+        return OptunaRun.is_valid_run(path_name)

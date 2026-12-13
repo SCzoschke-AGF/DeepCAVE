@@ -38,6 +38,15 @@ from ConfigSpace import (
     Uniform,
 )
 from ConfigSpace.hyperparameters import Hyperparameter
+from optuna.distributions import (
+    CategoricalDistribution,
+    FloatDistribution,
+    IntDistribution,
+    distribution_to_json,
+)
+from optuna.search_space import IntersectionSearchSpace
+from optuna.study import StudyDirection
+from optuna.trial import TrialState
 
 from deepcave.runs import Status
 from deepcave.runs.objective import Objective
@@ -89,7 +98,6 @@ class OptunaRun(Run):
     """
 
     prefix = "Optuna"
-    _initial_order = 2
 
     @staticmethod
     def _get_pickle_file(path: Path) -> Path:
@@ -169,22 +177,6 @@ class OptunaRun(Run):
             Instances are not supported.
         """
         path = Path(path)
-
-        try:
-            from optuna.distributions import (
-                CategoricalDistribution,
-                FloatDistribution,
-                IntDistribution,
-                distribution_to_json,
-            )
-            from optuna.search_space import IntersectionSearchSpace
-            from optuna.study import StudyDirection
-            from optuna.trial import TrialState
-        except ImportError:
-            raise ImportError(
-                "The Optuna package is required to load Optuna runs. "
-                "Please install it via `pip install deepcave[optuna]`"
-            )
 
         # Load the optuna study from the file path
         pickle_file_path = OptunaRun._get_pickle_file(path)
@@ -390,8 +382,7 @@ class OptunaRun(Run):
 
         run = OptunaRun(name=study_name, configspace=configspace, objectives=obj_list, meta=meta)
 
-        # The path has to be set manually
-        run._path = path
+        run.path = path
 
         start_times = [
             trial.datetime_start for trial in supported_trials if trial.datetime_start is not None

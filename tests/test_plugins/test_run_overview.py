@@ -12,7 +12,7 @@ from deepcave.config import Config
 from deepcave.plugins import cost_efficiency
 from deepcave.plugins.objective import cost_over_time, performance_cost
 from deepcave.plugins.summary import run_overview
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
 
@@ -22,7 +22,7 @@ def run(monkeypatch):
     for module in (run_overview, cost_over_time, performance_cost):
         monkeypatch.setattr(module, "save_image", lambda *_: None)
     monkeypatch.setattr(performance_cost.Configurations, "get_link", lambda *_: "/config")
-    study = DeepCAVERun(
+    study = OptunaRun(
         "overview",
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
         objectives=[Objective("score", optimize="upper"), Objective("loss")],
@@ -51,7 +51,7 @@ def run(monkeypatch):
 def test_summary_registration_and_single_run_controls(run):
     plugins = Config().PLUGINS
     assert [plugin.name for plugin in plugins["Summary"]] == [
-        "All Runs Overview", "Run Metadata", "Run Overview"
+        "Load Runs", "Run Metadata", "Run Overview"
     ]
     plugin = plugins["Summary"][2]
     assert plugin.activate_run_selection and not plugin.allow_additional_runs
@@ -409,7 +409,7 @@ def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
 
 def test_importance_includes_three_way_interactions_for_both_targets():
     names = ("x", "y", "z")
-    study = DeepCAVERun(
+    study = OptunaRun(
         "parity",
         configspace=ConfigurationSpace(space={name: ["0", "1"] for name in names}),
         objectives=[Objective("parity")],

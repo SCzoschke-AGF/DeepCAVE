@@ -10,14 +10,14 @@ from deepcave.plugins.cost_efficiency import (
     parameter_figure,
 )
 from deepcave.plugins.objective.performance_cost import Configurations
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 from deepcave.utils.performance_cost import extract_trial_data
 
 
 def _run(name="study"):
     cs = ConfigurationSpace(space={"x": (0.0, 1.0), "kind": ["slow", "fast"]})
-    run = DeepCAVERun(
+    run = OptunaRun(
         name, configspace=cs, objectives=[Objective("score", optimize="upper"), Objective("loss")]
     )
     for index in range(20):
@@ -146,7 +146,7 @@ def test_zero_importance_parameter_has_clickable_label_in_bar_order():
 def test_conditional_parameter_omits_inactive_trials_and_keeps_numeric_plot():
     cs = ConfigurationSpace(space={"x": (0.0, 1.0), "kind": ["on", "off"]})
     cs.add(EqualsCondition(cs["x"], cs["kind"], "on"))
-    run = DeepCAVERun("conditional", configspace=cs)
+    run = OptunaRun("conditional", configspace=cs)
     rows = [
         {"trial_id": 1, "configuration": {"kind": "on", "x": 0.3}, "duration": 1, "objective": 1},
         {"trial_id": 2, "configuration": {"kind": "off"}, "duration": 100, "objective": 1},

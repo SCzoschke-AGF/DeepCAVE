@@ -231,22 +231,34 @@ def test_all_runs_overview_opens_without_an_active_run_or_worker(monkeypatch):
     assert plugin.calls == 0  # Mounted once in the application layout, independent of a run.
 
 
-def test_optuna_metadata_route_opens_without_an_active_run_or_worker(monkeypatch):
+def test_optuna_metadata_route_opens_without_an_active_run_or_worker(monkeypatch, tmp_path):
     fake_app = _FakeApp()
     handler = SimpleNamespace()
     monkeypatch.setattr(main_module, "app", fake_app)
     monkeypatch.setattr(main_module, "queue", SimpleNamespace(ready=lambda: False))
     monkeypatch.setattr(main_module, "run_handler", handler)
     monkeypatch.setattr(main_module, "c", SimpleNamespace(get=lambda _: "source.db"))
+    monkeypatch.setattr(main_module, "config", SimpleNamespace(CACHE_DIR=tmp_path))
     monkeypatch.setattr(
-        main_module, "optuna_metadata_page",
-        lambda identifier, run_handler, database: (identifier, run_handler, database),
+        main_module,
+        "optuna_metadata_page",
+        lambda identifier, run_handler, database, lineage: (
+            identifier,
+            run_handler,
+            database,
+            lineage,
+        ),
     )
     layout = object.__new__(main_module.MainLayout)
     layout.plugins = {}
     layout.register_callbacks()
     display = next(c for c in fake_app.callbacks if c.__name__ == "display_page")
-    assert display("/runs/optuna/study-key", 0, None) == ("study-key", handler, "source.db")
+    assert display("/runs/optuna/study-key", 0, None) == (
+        "study-key",
+        handler,
+        "source.db",
+        tmp_path / main_module.LINEAGE_FILENAME,
+    )
 
 
 def test_same_run_data_invalidation_replaces_warm_analysis_context(monkeypatch):

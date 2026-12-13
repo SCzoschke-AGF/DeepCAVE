@@ -14,7 +14,7 @@ from optuna.trial import create_trial
 import deepcave
 from deepcave.config import Config
 from deepcave.plugins.objective import performance_cost as plugin
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.group import Group
 from deepcave.runs.objective import Objective
@@ -23,7 +23,7 @@ from deepcave.utils.performance_cost import extract_trial_data
 
 
 def _run(name="study", optimize="upper"):
-    run = DeepCAVERun(
+    run = OptunaRun(
         name,
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
         objectives=[Objective("score", optimize=optimize), Objective("loss")],

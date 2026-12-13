@@ -7,14 +7,14 @@ import numpy as np
 import pytest
 
 from deepcave.runs import AbstractRun, Status
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 
 
-def _make_run(optimize: str = "lower") -> DeepCAVERun:
+def _make_run(optimize: str = "lower") -> OptunaRun:
     configspace = ConfigSpace.ConfigurationSpace()
     configspace.add(ConfigSpace.Float("x", bounds=(0.0, 1.0)))
-    return DeepCAVERun(
+    return OptunaRun(
         "trajectory",
         configspace=configspace,
         objectives=Objective("score", lower=0.0, upper=1.0, optimize=optimize),

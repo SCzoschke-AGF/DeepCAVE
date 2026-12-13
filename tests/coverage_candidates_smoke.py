@@ -73,7 +73,7 @@ class LocalQueue:
 def main():
     """Compute real data, render the dashboard and exercise its interactions."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", default="logs/Optuna/nn_fashionmnist_mo/run_1")
+    parser.add_argument("--run", type=Path, required=True, help="Optuna snapshot directory")
     parser.add_argument("--objective", type=int, default=0)
     parser.add_argument("--output", type=Path, default=Path("cache/coverage-candidates-demo"))
     args = parser.parse_args()

@@ -23,26 +23,16 @@ The Dash application gets created.
 
 from typing import Any, Callable, TypeVar, cast
 
-import datetime
 import os
 import sys
 import warnings
 from functools import wraps
 from pathlib import Path
 
-name = "DeepCAVE"
-package_name = "deepcave"
-author = (
-    "S. Segel and H. Graf and E. Bergman and K. Thieme and L. Fehring and M. Wever"
-    " and A. Tornede and R. Sass and A. Biedenkapp and F. Hutter and M. Lindauer"
-)
-author_email = "m.wever@ai.uni-hannover.de"
-description = "A Visualization and Analysis Tool for Automated Machine Learning."
-copyright = f"Copyright {datetime.date.today().strftime('%Y')}, {author}"
 version = "1.4.1"
 
 _exec_file = sys.argv[0]
-_exec_files = ["server.py", "worker.py", "sphinx-build"]
+_exec_files = ["server.py", "worker.py"]
 
 ROOT_DIR = Path(__file__).parent
 
@@ -110,7 +100,6 @@ if any(file in _exec_file for file in _exec_files):
     from deepcave.custom_queue import Queue
     from deepcave.runs.handler import RunHandler
     from deepcave.runs.objective import Objective
-    from deepcave.runs.recorder import Recorder
     from deepcave.utils.cache import Cache
     from deepcave.utils.configs import parse_config
     from deepcave.utils.notification import Notification
@@ -147,7 +136,7 @@ if any(file in _exec_file for file in _exec_files):
             warnings.simplefilter("ignore")
 
             # Run Handler
-            run_handler = RunHandler(config, c, rc)
+            run_handler = RunHandler(c, rc)
 
         # Notifications
         notification = Notification()
@@ -161,13 +150,11 @@ if any(file in _exec_file for file in _exec_files):
         "run_handler",
         "notification",
         "config",
-        "Recorder",
         "Objective",
     ]
 else:
     try:
         from deepcave.runs.objective import Objective  # noqa
-        from deepcave.runs.recorder import Recorder  # noqa
         from deepcave.utils.configs import parse_config
         from deepcave.utils.notification import Notification
 
@@ -179,7 +166,7 @@ else:
         # Notifications
         notification = Notification()
 
-        __all__ = ["version", "Recorder", "Objective", "notification", "config"]
+        __all__ = ["version", "Objective", "notification", "config"]
     except ModuleNotFoundError:
         __all__ = ["version"]
 

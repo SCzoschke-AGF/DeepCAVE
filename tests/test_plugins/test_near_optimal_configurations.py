@@ -116,7 +116,7 @@ def test_configuration_analysis_navigation_order():
 def test_plugin_is_optuna_only():
     compatible = SimpleNamespace(prefix="Optuna", empty=lambda: False, configspace={"x": object()})
     incompatible = SimpleNamespace(
-        prefix="SMAC3v2", empty=lambda: False, configspace={"x": object()}
+        prefix="other", empty=lambda: False, configspace={"x": object()}
     )
     assert near_optimal.NearOptimalConfigurations.check_run_compatibility(compatible)
     assert not near_optimal.NearOptimalConfigurations.check_run_compatibility(incompatible)

@@ -9,6 +9,7 @@ from ConfigSpace import ConfigurationSpace
 
 from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.group import Group
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.handler import (
     OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY,
     RUN_ABBREV_AS_NAME_CACHE_KEY,
@@ -101,7 +102,9 @@ def test_active_run_setter_accepts_only_loaded_runs():
         (True, ["missing", "empty", "unset"], "original study"),
     ],
 )
-def test_run_abbrev_name_applies_to_fresh_and_cached_runs(cached, enabled, attributes, expected):
+def test_run_abbrev_name_applies_to_fresh_and_cached_runs(
+    cached, enabled, attributes, expected, monkeypatch
+):
     handler = _handler()
     handler.c.set(RUN_ABBREV_AS_NAME_CACHE_KEY, value=enabled)
     handler.c.set(RUN_ABBREV_ATTRIBUTES_CACHE_KEY, value=attributes)
@@ -115,7 +118,7 @@ def test_run_abbrev_name_applies_to_fresh_and_cached_runs(cached, enabled, attri
     handler.runs = {"/run-a": run} if cached else {}
     handler.rc = SimpleNamespace(update=lambda _run: False)
     handler.logger = SimpleNamespace(debug=Mock())
-    handler.available_run_classes = [SimpleNamespace(from_path=lambda _path: run)]
+    monkeypatch.setattr(OptunaRun, "from_path", lambda _path: run)
 
     assert handler.update_run("/run-a") is run
     assert run.name == expected
@@ -243,7 +246,9 @@ def test_group_configspace_congruence_is_forwarded_and_persisted(monkeypatch):
         ("study:missing", None),
     ],
 )
-def test_optuna_sampler_mapping_applies_to_fresh_and_cached_runs(cached, attribute, expected):
+def test_optuna_sampler_mapping_applies_to_fresh_and_cached_runs(
+    cached, attribute, expected, monkeypatch
+):
     handler = _handler()
     handler.c.set(OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY, value=attribute)
     run = SimpleNamespace(
@@ -266,7 +271,7 @@ def test_optuna_sampler_mapping_applies_to_fresh_and_cached_runs(cached, attribu
     handler.runs = {"/run-a": run} if cached else {}
     handler.rc = SimpleNamespace(update=lambda _run: False)
     handler.logger = SimpleNamespace(debug=Mock())
-    handler.available_run_classes = [SimpleNamespace(from_path=lambda _path: run)]
+    monkeypatch.setattr(OptunaRun, "from_path", lambda _path: run)
 
     assert handler.update_run("/run-a") is run
     assert run.meta["optuna_sampler"] == expected

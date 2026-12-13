@@ -10,7 +10,7 @@ from ConfigSpace import ConfigurationSpace, Float
 import deepcave
 from deepcave.plugins.objective import cost_over_time
 from deepcave.plugins.objective import performance_cost
-from deepcave.runs.converters.deepcave import DeepCAVERun
+from deepcave.runs.converters.optuna import OptunaRun
 from deepcave.runs.objective import Objective
 from deepcave.runs.status import Status
 from deepcave.utils.run_comparison import (
@@ -51,7 +51,6 @@ def test_all_controls_share_the_compact_input_toolbar():
     from deepcave.config import Config
 
     plugins = Config().PLUGINS
-    assert plugins["Summary"][0].name == "Run Metadata"
     assert plugins["Objective Analysis"][0].name == "Multi-Run Comparison"
     assert all(plugin.id != "performance_cost" for plugin in plugins["Objective Analysis"])
     registrations = []
@@ -237,7 +236,7 @@ def _comparison_run(name, metrics=("score", "loss"), score_direction="upper"):
         "loss": Objective("loss"),
         "extra": Objective("extra"),
     }
-    run = DeepCAVERun(
+    run = OptunaRun(
         name,
         configspace=ConfigurationSpace(space={"x": (0.0, 1.0)}),
         objectives=[objectives[metric] for metric in metrics],
@@ -258,7 +257,6 @@ def _comparison_run(name, metrics=("score", "loss"), score_direction="upper"):
 
 @pytest.mark.parametrize("derived", [False, True])
 def test_comparison_resolves_selected_metric_per_run(monkeypatch, derived):
-    monkeypatch.setattr(DeepCAVERun, "prefix", "Optuna")
     primary = _comparison_run("primary")
     reordered = _comparison_run("reordered", ("loss", "extra", "score"))
     opposite = _comparison_run("opposite", score_direction="lower" if not derived else "upper")

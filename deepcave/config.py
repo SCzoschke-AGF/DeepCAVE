@@ -17,17 +17,15 @@
 # Config
 
 This module defines the config object and its constants.
-Also defines multiple constants for directories, the server name, available plugins and converters.
+Also defines constants for directories, the server name, and available plugins.
 
 ## Classes
     - Config: Describe the config object.
 """
 
-from typing import Any, Dict, List, Type
+from typing import Any, Dict, List
 
 from pathlib import Path
-
-from deepcave.runs.run import Run
 
 
 class Config:
@@ -35,7 +33,7 @@ class Config:
     Describe the config object.
 
     Also define the constants of the config object.
-    Includes multiple constants for directories, the server name, available plugins and converters.
+    Includes constants for directories, the server name, and available plugins.
 
     Constants
     ---------
@@ -83,17 +81,12 @@ class Config:
 
     # Default Meta information which are used across the platform
     META_DEFAULT: Dict[str, Any] = {
-        "working_dir": None,  # str(DEFAULT_WORKING_DIRECTORY),
+        "working_dir": None,
         "selected_run_paths": [],
         "groups": {},  # {group_name: [run_path, ...]}
         "groups_configspace_congruence": {},  # {group_name: bool}
         "active_run_id": None,
     }
-
-    @property
-    def DEFAULT_WORKING_DIRECTORY(self) -> Path:
-        """Specifies the default working directory."""
-        return Path.cwd() / "logs"
 
     @property
     def CACHE_DIR(self) -> Path:
@@ -155,26 +148,3 @@ class Config:
             ],
         }
         return plugins
-
-    @property
-    def CONVERTERS(self) -> List[Type["Run"]]:
-        """Get a list of available run converters."""
-        from deepcave.runs.converters.amltk import AMLTKRun
-        from deepcave.runs.converters.bohb import BOHBRun
-        from deepcave.runs.converters.dataframe import DataFrameRun
-        from deepcave.runs.converters.deepcave import DeepCAVERun
-        from deepcave.runs.converters.optuna import OptunaRun
-        from deepcave.runs.converters.raytune import RayTuneRun
-        from deepcave.runs.converters.smac3v1 import SMAC3v1Run
-        from deepcave.runs.converters.smac3v2 import SMAC3v2Run
-
-        return [
-            AMLTKRun,
-            BOHBRun,
-            DeepCAVERun,
-            OptunaRun,
-            RayTuneRun,
-            SMAC3v1Run,
-            SMAC3v2Run,
-            DataFrameRun,
-        ]

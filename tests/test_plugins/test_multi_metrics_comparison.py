@@ -83,7 +83,7 @@ def test_plugin_accepts_only_individual_optuna_studies():
         SimpleNamespace(prefix="Optuna")
     )
     assert not comparison.MultiMetricsComparison.check_run_compatibility(
-        SimpleNamespace(prefix="SMAC3")
+        SimpleNamespace(prefix="other")
     )
     assert not comparison.MultiMetricsComparison.check_run_compatibility(
         SimpleNamespace(prefix="group")

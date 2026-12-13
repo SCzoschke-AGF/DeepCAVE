@@ -72,28 +72,23 @@ OPTIONS = dict(
 
 
 @pytest.mark.parametrize("maximize", [True, False])
-def test_production_matches_benchmark_encoding_fit_split_and_reference(tmp_path, maximize):
-    from tests.test_tpe_kde_benchmark import benchmark
-
+def test_candidate_scoring_uses_shared_kde_encoding_and_training_split(tmp_path, maximize):
     run = make_run(maximize)
     space = scoring.numeric_space(run)
     trials = [SimpleNamespace(params=run.get_config(i)) for i in range(len(run.history))]
-    encoded, var_type, _ = benchmark.kde_encoding(trials, space)
+    encoded, var_type, _ = kde.kde_encoding(trials, space)
     values = np.array([t.costs[0] for t in run.history])
-    good, bad = benchmark.split_good_bad(values, np.arange(len(trials)), maximize)
+    good, bad = kde.split_good_bad(values, np.arange(len(trials)), maximize)
     fitted = scoring.fit_candidate_kde(run, 0, str(tmp_path))
     assert fitted.metadata["good_trials"] == [int(i + 100) for i in good]
     assert fitted.metadata["bad_trials"] == [int(i + 100) for i in bad]
     assert fitted.metadata["reference_trial_number"] == int(good[0] + 100)
     assert fitted.metadata["reference_objective"] == values[good[0]]
-    assert benchmark.kde_encoding is kde.kde_encoding
-    assert benchmark.kde_logpdf is kde.kde_logpdf
-    assert benchmark.loo_objective is kde.loo_objective
     for model, indices in ((fitted.good, good), (fitted.bad, bad)):
-        reference, _ = benchmark.fit_kde(encoded[indices], var_type, space)
+        reference, _ = kde.fit_kde(encoded[indices], var_type, space)
         np.testing.assert_array_equal(model.bw, reference.bw)
         np.testing.assert_array_equal(
-            kde.kde_logpdf(model, encoded), benchmark.kde_logpdf(reference, encoded)
+            kde.kde_logpdf(model, encoded), kde.kde_logpdf(reference, encoded)
         )
     assert fitted.metadata["reference_score"] == fitted.score([run.get_config(int(good[0]))])[0]
 
