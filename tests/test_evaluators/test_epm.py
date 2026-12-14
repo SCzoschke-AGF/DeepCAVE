@@ -14,11 +14,11 @@
 
 import unittest
 
-from deepcave.constants import COMBINED_COST_NAME
-from deepcave.evaluators.epm.fanova_forest import FanovaForest
-from deepcave.evaluators.epm.random_forest import RandomForest
-from deepcave.runs import AbstractRun
-from deepcave.runs.status import Status
+from lighthouse.constants import COMBINED_COST_NAME
+from lighthouse.evaluators.epm.fanova_forest import FanovaForest
+from lighthouse.evaluators.epm.random_forest import RandomForest
+from lighthouse.runs import AbstractRun
+from lighthouse.runs.status import Status
 from tests.run_fixtures import make_analysis_run
 
 

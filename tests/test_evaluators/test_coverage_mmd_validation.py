@@ -14,7 +14,7 @@ from ConfigSpace import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.evaluators import coverage
+from lighthouse.evaluators import coverage
 
 
 @pytest.mark.parametrize("width", [0.05, 0.2, 0.5])

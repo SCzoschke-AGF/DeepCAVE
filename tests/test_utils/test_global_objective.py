@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
-from deepcave.runs.objective import Objective
-from deepcave.utils.global_objective import (
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.global_objective import (
     apply_main_objective_direction,
     is_user_attr_objective,
     main_objective_options,

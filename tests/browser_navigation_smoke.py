@@ -1,9 +1,9 @@
 """Read-only browser smoke/latency probe for the persistent analysis lifecycle.
 
-For an isolated, reproducible run, start DeepCAVE in a second terminal::
+For an isolated, reproducible run, start Lighthouse in a second terminal::
 
     .venv/bin/python -m tests.latency_fixture
-    PYTHONPATH=$PWD .venv/bin/python deepcave/server.py --config tests/latency_config.py
+    PYTHONPATH=$PWD .venv/bin/python lighthouse/server.py --config tests/latency_config.py
 
 Then run::
 
@@ -161,7 +161,7 @@ def main() -> None:
         bound = page.locator(".planner-bound-input").first
         proposal = float(bound.input_value())
 
-        # A full reload must hydrate the committed value from DeepCAVE's metacache.
+        # A full reload must hydrate the committed value from Lighthouse's metacache.
         page.reload(wait_until="domcontentloaded")
         bound = page.locator(".planner-bound-input").first
         bound.wait_for()

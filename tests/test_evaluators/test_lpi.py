@@ -14,8 +14,8 @@
 
 import unittest
 
-from deepcave.evaluators.lpi import LPI as Evaluator
-from deepcave.runs import AbstractRun
+from lighthouse.evaluators.lpi import LPI as Evaluator
+from lighthouse.runs import AbstractRun
 from tests.run_fixtures import make_analysis_run
 
 

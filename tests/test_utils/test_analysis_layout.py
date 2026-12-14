@@ -1,7 +1,7 @@
 import plotly.graph_objects as go
 import pytest
 
-from deepcave.utils.analysis_layout import bin_label, bin_scale_exponent, style_analysis
+from lighthouse.utils.analysis_layout import bin_label, bin_scale_exponent, style_analysis
 
 
 @pytest.mark.parametrize(

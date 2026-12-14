@@ -7,18 +7,18 @@ import numpy as np
 import pytest
 from ConfigSpace import ConfigurationSpace, Constant, EqualsCondition
 
-from deepcave.runs import Status
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.plugins.hyperparameter.importances import Importances
-from deepcave.utils.cost_efficiency import (
+from lighthouse.runs import Status
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.plugins.hyperparameter.importances import Importances
+from lighthouse.utils.cost_efficiency import (
     calculate_importances,
     duration_trend,
     elite_summary,
     importance_comparison,
     select_elite_indices,
 )
-from deepcave.utils.performance_cost import extract_trial_data, extract_trial_duration
+from lighthouse.utils.performance_cost import extract_trial_data, extract_trial_duration
 
 
 @pytest.mark.parametrize(

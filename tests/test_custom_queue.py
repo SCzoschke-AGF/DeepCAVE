@@ -16,7 +16,7 @@ from unittest.mock import Mock
 
 from rq.exceptions import NoSuchJobError
 
-from deepcave.custom_queue import Queue
+from lighthouse.custom_queue import Queue
 
 
 def test_jobs_for_run_are_filtered_and_inactive_jobs_are_deleted() -> None:

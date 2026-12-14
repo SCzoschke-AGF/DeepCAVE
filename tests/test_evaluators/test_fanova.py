@@ -14,8 +14,8 @@
 
 import unittest
 
-from deepcave.evaluators.fanova import fANOVA as Evaluator
-from deepcave.runs import AbstractRun
+from lighthouse.evaluators.fanova import fANOVA as Evaluator
+from lighthouse.runs import AbstractRun
 from tests.run_fixtures import make_analysis_run
 
 

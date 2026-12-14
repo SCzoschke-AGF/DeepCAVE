@@ -20,10 +20,10 @@ from optuna.trial import create_trial
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-import deepcave
-from deepcave.plugins.select_candidates import SelectCandidates, table_data
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.utils.candidates import candidate_data, central_objective, scatter_figure
+import lighthouse
+from lighthouse.plugins.select_candidates import SelectCandidates, table_data
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.utils.candidates import candidate_data, central_objective, scatter_figure
 
 try:
     import tomllib
@@ -121,14 +121,14 @@ def main(selectors_only=False):
             runs.append(OptunaRun.from_path(path))
         app = Dash(
             __name__,
-            assets_folder=str(deepcave.ROOT_DIR / "assets"),
+            assets_folder=str(lighthouse.ROOT_DIR / "assets"),
             suppress_callback_exceptions=True,
         )
         cache = {}
-        deepcave._api_mode = False
-        deepcave.app = app
-        deepcave.run_handler = SimpleNamespace(get_runs=lambda: runs)
-        deepcave.rc = SimpleNamespace(
+        lighthouse._api_mode = False
+        lighthouse.app = app
+        lighthouse.run_handler = SimpleNamespace(get_runs=lambda: runs)
+        lighthouse.rc = SimpleNamespace(
             get=lambda run, plugin, key: cache.get((run.id, plugin, key)),
             set=lambda run, plugin, key, value: cache.update({(run.id, plugin, key): value}),
         )

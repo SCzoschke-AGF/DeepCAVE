@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from ConfigSpace import ConfigurationSpace
 
-from deepcave.evaluators.epm.fanova_forest import FanovaForest
-from deepcave.evaluators.fanova import fANOVA
-from deepcave.evaluators.interaction_screening import (
+from lighthouse.evaluators.epm.fanova_forest import FanovaForest
+from lighthouse.evaluators.fanova import fANOVA
+from lighthouse.evaluators.interaction_screening import (
     _grid,
     estimate_pair,
     screen_interactions,

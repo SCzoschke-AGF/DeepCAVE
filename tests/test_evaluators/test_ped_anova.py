@@ -20,8 +20,8 @@ import pickle
 import numpy as np
 import pytest
 
-from deepcave.evaluators.ped_anova import PEDANOVA
-from deepcave.runs.converters.optuna import OptunaRun
+from lighthouse.evaluators.ped_anova import PEDANOVA
+from lighthouse.runs.converters.optuna import OptunaRun
 from tests.run_fixtures import make_analysis_run
 
 

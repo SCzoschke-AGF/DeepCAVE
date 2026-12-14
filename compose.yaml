@@ -1,11 +1,11 @@
 services:
-  deepcave:
+  lighthouse:
     build: .
-    image: deepcave:local
+    image: lighthouse:local
     ports:
-      - "${DEEPCAVE_BIND_ADDRESS:-0.0.0.0}:${DEEPCAVE_PORT:-8050}:8050"
+      - "${LIGHTHOUSE_BIND_ADDRESS:-0.0.0.0}:${LIGHTHOUSE_PORT:-8050}:8050"
     volumes:
-      - deepcave-cache:/app/deepcave/cache
+      - lighthouse-cache:/app/lighthouse/cache
       - ./data:/app/data
       - ../streamingmodel_NonRouterHHs/optuna.db:/app/data/optuna.db
     depends_on:
@@ -22,7 +22,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: deepcave-redis
+    container_name: lighthouse-redis
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       - "127.0.0.1:6379:6379"
@@ -34,4 +34,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  deepcave-cache:
+  lighthouse-cache:

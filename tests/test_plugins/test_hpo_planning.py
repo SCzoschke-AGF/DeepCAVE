@@ -14,11 +14,11 @@ from ConfigSpace.hyperparameters import (
 )
 from dash import dcc, html
 
-from deepcave import config
-from deepcave.plugins.hyperparameter import hpo_planning as planning
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
-from deepcave.runs.trial import Trial
+from lighthouse import config
+from lighthouse.plugins.hyperparameter import hpo_planning as planning
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
+from lighthouse.runs.trial import Trial
 
 
 def test_plugin_is_registered_for_hyperparameter_analysis():
@@ -472,7 +472,7 @@ def test_best_profile_uses_best_objective_per_bin(optimize, expected):
 
 
 def test_objective_profile_buttons_switch_all_microplots(monkeypatch):
-    import deepcave
+    import lighthouse
 
     callbacks = {}
 
@@ -484,7 +484,7 @@ def test_objective_profile_buttons_switch_all_microplots(monkeypatch):
         return register
 
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "app",
         SimpleNamespace(callback=callback, clientside_callback=lambda *args, **kwargs: None),
         raising=False,
@@ -621,29 +621,31 @@ def test_process_keeps_repeated_trials_and_creates_no_interactions():
     assert outputs["optimize"] == "upper"
     assert [trial["rank"] for trial in outputs["trials"]] == [1, 2]
     assert [trial["trial_number"] for trial in outputs["trials"]] == [0, 1]
-    assert outputs["total_trials"] == 2
     assert [insight["name"] for insight in outputs["insights"]] == ["x", "y"]
     assert len(outputs["summary"]) == 6
     assert all("×" not in row["feature"] for row in outputs["summary"])
     assert max(row["n"] for row in outputs["summary"] if row["feature"] == "x") == 2
 
 
-def test_process_ranks_in_objective_direction_and_retains_top_100_candidates():
+@pytest.mark.parametrize(("trial_count", "expected_count"), [(35, 35), (105, 100)])
+def test_process_ranks_in_objective_direction_and_retains_top_100_candidates(
+    trial_count, expected_count
+):
     objective = Objective("Loss", optimize="lower")
-    configspace = ConfigurationSpace(space={"x": (0.0, 40.0)})
+    configspace = ConfigurationSpace(space={"x": (0.0, float(trial_count))})
     history = [
         Trial(
             index,
             0,
             -1,
-            [float(34 - index)],
+            [float(trial_count - 1 - index)],
             0.0,
             float(index),
             float(index + 1),
             Status.SUCCESS,
             {"optuna_trial_number": 100 + index},
         )
-        for index in range(35)
+        for index in range(trial_count)
     ]
     run = SimpleNamespace(
         history=history,
@@ -662,33 +664,10 @@ def test_process_ranks_in_objective_direction_and_retains_top_100_candidates():
         },
     )
 
-    assert len(outputs["trials"]) == 35
-    assert outputs["total_trials"] == 35
+    assert len(outputs["trials"]) == expected_count
     assert outputs["trials"][0]["objective"] == pytest.approx(0)
-    assert outputs["trials"][0]["trial_number"] == 134
-    assert outputs["trials"][-1]["rank"] == 35
-
-
-def test_top_trial_coverage_is_capped_at_100_trials():
-    assert planning._coverage_trial_count(1) == 1
-    assert planning._coverage_trial_count(35) == 35
-    assert planning._coverage_trial_count(1_000) == 100
-    assert planning._coverage_trial_count(10_000) == 100
-    assert planning._coverage_trial_count(35, 1) == 1
-    assert planning._coverage_trial_count(35, 100) == 35
-    assert planning._coverage_trial_count(1_000, 5) == 5
-    assert planning._coverage_trial_count(1_000, 101) == 100
-    coverage_data = {
-        "total_trials": 1_000,
-        "trials": [{"rank": rank} for rank in range(1, 101)],
-    }
-    assert len(planning._visible_coverage_trials(coverage_data, 1)) == 1
-    assert len(planning._visible_coverage_trials(coverage_data, 100)) == 100
-
-
-def test_spread_is_enabled_and_selected_with_an_attribute():
-    assert planning._spread_control_state(None) == (True, False)
-    assert planning._spread_control_state("folds") == (False, True)
+    assert outputs["trials"][0]["trial_number"] == 100 + trial_count - 1
+    assert outputs["trials"][-1]["rank"] == expected_count
 
 
 def test_dependencies_exclude_time_from_objectives():
@@ -795,7 +774,6 @@ def test_user_attr_main_objective_controls_all_direction_aware_outputs():
                 "optuna_trial_number": 10 + index,
                 "user_attrs": {
                     "score": score,
-                    "folds": [score - 0.1, score + 0.1],
                 },
             },
         )
@@ -825,7 +803,6 @@ def test_user_attr_main_objective_controls_all_direction_aware_outputs():
     assert minimized["optimize"] == "lower"
     assert minimized["trials"][0]["trial_number"] == 11
     assert minimized["insights"][0]["top_trials"][0]["trial_number"] == 11
-    assert minimized["spread_attributes"] == ["folds"]
 
 
 def test_planner_layout_uses_separate_metadata_and_selection_stores():
@@ -994,52 +971,13 @@ def test_planner_layout_uses_separate_metadata_and_selection_stores():
         if getattr(component, "id", None) == planning.COVERAGE_BADGE_ID
     )
     assert coverage_badge.children == "Included top trials: 2 / 2"
-    spread_dropdown = next(
+    coverage_card = next(
         component
         for component in components
-        if isinstance(component, dcc.Dropdown) and component.id == planning.SPREAD_ATTRIBUTE_ID
+        if getattr(component, "className", "") == "analysis-card planner-coverage-card"
     )
-    spread_toggle = next(
-        component
-        for component in components
-        if isinstance(component, dbc.Checkbox) and component.id == planning.SPREAD_TOGGLE_ID
-    )
-    spread_mode = next(
-        component
-        for component in components
-        if isinstance(component, dbc.RadioItems) and component.id == planning.SPREAD_MODE_ID
-    )
-    spread_scatter = next(
-        component
-        for component in components
-        if isinstance(component, dbc.Checkbox) and component.id == planning.SPREAD_SCATTER_ID
-    )
-    option_label = next(
-        component
-        for component in components
-        if isinstance(component, dbc.Label) and component.children == "Options"
-    )
-    top_trial_count = next(
-        component
-        for component in components
-        if isinstance(component, dcc.Slider) and component.id == planning.TOP_TRIAL_COUNT_ID
-    )
-    assert spread_dropdown.options == []
-    assert spread_dropdown.value is None
-    assert spread_dropdown.disabled is True
-    assert spread_toggle.value is False
-    assert spread_toggle.disabled is True
-    assert spread_mode.value == "sd"
-    assert all(option["disabled"] is True for option in spread_mode.options)
-    assert spread_scatter.value is False
-    assert spread_scatter.disabled is True
-    assert option_label.className == "small text-muted mb-1"
-    assert top_trial_count.min == 1
-    assert top_trial_count.max == 100
-    assert top_trial_count.step == 1
-    assert top_trial_count.value == 100
-    assert top_trial_count.marks == {1: "1", 10: "10", 25: "25", 50: "50", 100: "100"}
-    assert components.index(top_trial_count) < components.index(spread_dropdown)
+    assert len(coverage_card.children) == 2
+    assert coverage_card.children[-1] is coverage_graph
     insight_buttons = [
         component
         for component in components
@@ -1309,93 +1247,6 @@ def test_top_trial_coverage_reports_all_violated_active_parameters():
     assert figure.data[1].marker.color == planning.EXCLUDED_TRIAL_COLOR
     assert figure.layout.showlegend is True
     assert list(figure.data[1].customdata[0]) == [9, 2, "depth, booster"]
-
-
-def test_complete_list_user_attrs_require_numeric_values_on_every_successful_trial():
-    trials = [
-        Trial(
-            index,
-            0,
-            -1,
-            [0.8],
-            0.0,
-            0.0,
-            1.0,
-            Status.SUCCESS,
-            {
-                "user_attrs": {
-                    "folds": [0.7, 0.8 + index / 10],
-                    "contains_bool": [0.7, True],
-                    "empty": [],
-                    **({"incomplete": [0.5, 0.6]} if index == 0 else {}),
-                }
-            },
-        )
-        for index in range(2)
-    ]
-
-    assert planning._complete_user_attr_names(trials, list_values=True) == ["folds"]
-
-
-def test_coverage_spread_uses_population_standard_deviation_and_hover_values():
-    trials = [
-        {
-            "trial_number": 1,
-            "rank": 1,
-            "objective": 0.8,
-            "configuration": {},
-            "spread_values": {"folds": [0.7, 0.8, 0.9]},
-        }
-    ]
-
-    hidden = planning._coverage_figure(trials, [], {}, "AP", "upper")
-    visible = planning._coverage_figure(
-        trials,
-        [],
-        {},
-        "AP",
-        "upper",
-        spread_attribute="folds",
-        show_spread=True,
-    )
-
-    assert hidden.data[0].error_y.visible is None
-    assert list(visible.data[0].error_y.array) == pytest.approx([float(np.std([0.7, 0.8, 0.9]))])
-    assert visible.data[0].customdata[0][3] == pytest.approx(float(np.std([0.7, 0.8, 0.9])))
-    assert visible.data[0].customdata[0][4] == "[0.7, 0.8, 0.9]"
-    assert "folds SD" in visible.data[0].hovertemplate
-
-
-def test_coverage_spread_supports_range_and_scatter_values():
-    trials = [
-        {
-            "trial_number": 1,
-            "rank": 1,
-            "objective": 1.0,
-            "configuration": {},
-            "spread_values": {"folds": [0.7, 0.8, 0.9]},
-        }
-    ]
-
-    figure = planning._coverage_figure(
-        trials,
-        [],
-        {},
-        "AP",
-        "upper",
-        spread_attribute="folds",
-        show_spread=True,
-        spread_mode="range",
-        show_scatter=True,
-    )
-
-    assert list(figure.data[0].y) == [1.0]
-    assert figure.data[0].error_y.visible is None
-    assert "folds range" in figure.data[0].hovertemplate
-    assert list(figure.data[2].y) == pytest.approx([0.8])
-    assert list(figure.data[2].error_y.array) == pytest.approx([0.1])
-    assert list(figure.data[3].x) == pytest.approx([0.88, 1.0, 1.12])
-    assert list(figure.data[3].y) == pytest.approx([0.7, 0.8, 0.9])
 
 
 def test_coverage_uses_log_scale_only_for_positive_wide_objective_ranges():

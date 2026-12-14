@@ -14,13 +14,13 @@ from ConfigSpace.hyperparameters import (
 )
 from dash import html
 
-import deepcave
-from deepcave import config
-from deepcave.plugins.hyperparameter import one_dimensional_analysis as analysis
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.utils.cache import Cache
-from deepcave.utils.run_caches import RunCaches
+import lighthouse
+from lighthouse import config
+from lighthouse.plugins.hyperparameter import one_dimensional_analysis as analysis
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.run_caches import RunCaches
 
 
 def test_hyperparameter_analyses_start_with_planning_and_one_dimensional_analysis():
@@ -330,9 +330,10 @@ def test_variance_plots_are_rendered_after_button_click(monkeypatch):
     assert [trace.name for trace in relative_view.data[:2]] == ["x", "Residual Interactions"]
     assert relative_view.data[0].fillcolor == analysis.get_color(1, alpha=0.25)
     assert list(relative_view.data[0].y) == [1, 0, None]
-    assert "x: 100.0%" in relative_view.data[-1].text[0]
-    assert "x: undefined" in relative_view.data[-1].text[1]
-    assert "Conditional surrogate variance:" not in relative_view.data[-1].text[0]
+    assert relative_view.layout.hovermode is False
+    assert relative_view.layout.meta == {"variance_band_count": 2}
+    assert len(relative_view.data) == 4
+    assert list(relative_view.data[2].y) == [1, None]
     _, restored, *_ = analysis.OneDimensionalAnalysis.load_outputs(
         run, {**base_inputs, "variance_view_clicks": 2}, outputs
     )
@@ -638,7 +639,7 @@ def test_importance_click_selects_parameter_and_ignores_stale_events(monkeypatch
 
 
 def test_parameter_and_elite_changes_reuse_importance_estimates(monkeypatch):
-    from deepcave.runs.converters.optuna import OptunaRun
+    from lighthouse.runs.converters.optuna import OptunaRun
 
     analysis.clear_one_dimensional_figure_cache()
     run = OptunaRun(
@@ -762,14 +763,14 @@ def test_plot_callbacks_can_respond_while_objective_importance_is_running(monkey
             end_time=index + 1,
         )
 
-    app = deepcave.get_app("Independent 1-D plots")
+    app = lighthouse.get_app("Independent 1-D plots")
     cache = RunCaches(SimpleNamespace(CACHE_DIR=tmp_path, DEBUG=False))
-    monkeypatch.setattr(deepcave, "_api_mode", False)
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
-    monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
-    monkeypatch.setattr(deepcave, "rc", cache, raising=False)
+    monkeypatch.setattr(lighthouse, "_api_mode", False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "c", Cache(), raising=False)
+    monkeypatch.setattr(lighthouse, "rc", cache, raising=False)
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
     )
     plugin = analysis.OneDimensionalAnalysis()
     app.layout = html.Div(
@@ -885,7 +886,7 @@ def test_conditional_variance_uses_integer_support():
 
 
 def test_conditional_variance_accepts_none_as_an_explicit_category(monkeypatch):
-    from deepcave.runs.converters.optuna import OptunaRun
+    from lighthouse.runs.converters.optuna import OptunaRun
 
     monkeypatch.setattr(analysis, "save_image", lambda *_args: None)
     run = OptunaRun(

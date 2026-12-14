@@ -6,8 +6,8 @@ from urllib.parse import unquote
 import pytest
 from dash.exceptions import PreventUpdate
 
-from deepcave.plugins.hyperparameter import performance_coverage_views as views
-from deepcave.plugins.hyperparameter import search_space_coverage as suite
+from lighthouse.plugins.hyperparameter import performance_coverage_views as views
+from lighthouse.plugins.hyperparameter import search_space_coverage as suite
 
 from tests.test_evaluators.test_coverage_candidates import OPTIONS, make_run
 from tests.test_plugins.test_coverage_planning_views import tomllib

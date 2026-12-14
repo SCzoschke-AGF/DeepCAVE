@@ -6,8 +6,8 @@ from ConfigSpace.hyperparameters import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.plugins.hyperparameter import search_space_state as state
-from deepcave.utils.cache import Cache
+from lighthouse.plugins.hyperparameter import search_space_state as state
+from lighthouse.utils.cache import Cache
 
 
 def _metadata():

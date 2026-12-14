@@ -11,15 +11,15 @@ from dash import dcc
 from optuna.distributions import FloatDistribution
 from optuna.trial import create_trial
 
-import deepcave
-from deepcave.config import Config
-from deepcave.plugins.objective import performance_cost as plugin
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.group import Group
-from deepcave.runs.objective import Objective
-from deepcave.utils.cache import Cache
-from deepcave.utils.performance_cost import extract_trial_data
+import lighthouse
+from lighthouse.config import Config
+from lighthouse.plugins.objective import performance_cost as plugin
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.group import Group
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.performance_cost import extract_trial_data
 
 
 def _run(name="study", optimize="upper"):
@@ -139,7 +139,7 @@ def test_global_objective_change_updates_values_direction_and_plot_label(monkeyp
     assert figure.layout.yaxis.title.text == "loss"
     assert inputs["_global_main_objective"]["value"] == "objective:1"
     monkeypatch.setattr(
-        deepcave, "c", Cache(defaults={"objective_labels": {"loss": "Loss"}}), raising=False
+        lighthouse, "c", Cache(defaults={"objective_labels": {"loss": "Loss"}}), raising=False
     )
     relabeled = instance.load_outputs(run, clean, outputs)
     assert relabeled.layout.yaxis.title.text == "Loss"

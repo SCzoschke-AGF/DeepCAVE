@@ -7,18 +7,18 @@ from unittest.mock import Mock
 import pytest
 from ConfigSpace import ConfigurationSpace
 
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.group import Group
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.handler import (
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.group import Group
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.handler import (
     OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY,
     RUN_ABBREV_AS_NAME_CACHE_KEY,
     RUN_ABBREV_ATTRIBUTES_CACHE_KEY,
     RunHandler,
 )
-from deepcave.runs.objective import Objective
-from deepcave.utils.cache import Cache
-from deepcave.utils.run_caches import RunCaches
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.run_caches import RunCaches
 
 
 def _handler(active_run_id=None):
@@ -140,7 +140,7 @@ def test_run_abbrev_name_toggle_preserves_identity_groups_and_cached_results(tmp
     (snapshot / "study.pkl").write_bytes(b"unchanged snapshot")
     run.path = snapshot
     group = Group("Comparison", [run])
-    other = SimpleNamespace(prefix="DeepCAVE", name="manual name")
+    other = SimpleNamespace(prefix="Lighthouse", name="manual name")
     handler = _handler(run.id)
     handler.runs = {str(snapshot): run, "other": other}
     handler.groups = {"Comparison": group}
@@ -220,7 +220,7 @@ def test_group_configspace_congruence_is_forwarded_and_persisted(monkeypatch):
         "/run-b": SimpleNamespace(id="run-b"),
     }
     handler.rc = SimpleNamespace(update=lambda _group: False)
-    monkeypatch.setattr("deepcave.runs.handler.Group", FakeGroup)
+    monkeypatch.setattr("lighthouse.runs.handler.Group", FakeGroup)
 
     handler.update_groups(
         {"comparison": ["/run-a", "/run-b"]},
@@ -286,7 +286,7 @@ def test_sampler_setting_updates_loaded_runs_and_can_be_cleared():
         prefix="Optuna",
         meta={"optuna_sampler": "TPESampler", "optuna_user_attrs": {"sampler": "random"}},
     )
-    other_run = SimpleNamespace(id="other", prefix="DeepCAVE", meta={"sampler": "manual"})
+    other_run = SimpleNamespace(id="other", prefix="Lighthouse", meta={"sampler": "manual"})
     handler.runs = {"optuna": optuna_run, "other": other_run}
     handler.rc = SimpleNamespace(update=lambda _run: False)
 

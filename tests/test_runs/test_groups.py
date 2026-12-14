@@ -17,11 +17,11 @@ import unittest
 import ConfigSpace
 import pytest
 
-from deepcave.runs import check_equality
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.exceptions import NotMergeableError
-from deepcave.runs.group import Group
-from deepcave.runs.objective import Objective
+from lighthouse.runs import check_equality
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.exceptions import NotMergeableError
+from lighthouse.runs.group import Group
+from lighthouse.runs.objective import Objective
 
 
 def _make_run(name, hyperparameter, value, model_family="xgboost"):

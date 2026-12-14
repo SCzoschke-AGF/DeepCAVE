@@ -22,12 +22,12 @@ import ConfigSpace
 import numpy as np
 import pytest
 
-from deepcave.plugins.hyperparameter import importances as importances_module
-from deepcave.plugins.hyperparameter.importances import Importances
-from deepcave.plugins.static import _processing_inputs_key
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
+from lighthouse.plugins.hyperparameter import importances as importances_module
+from lighthouse.plugins.hyperparameter.importances import Importances
+from lighthouse.plugins.static import _processing_inputs_key
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
 from tests.run_fixtures import make_analysis_run
 
 
@@ -352,7 +352,7 @@ def test_global_plot_aligns_effects_across_budgets_and_ignores_old_parameter_sel
         "n_hps": 3,
     }
 
-    with patch("deepcave.plugins.hyperparameter.importances.save_image"):
+    with patch("lighthouse.plugins.hyperparameter.importances.save_image"):
         figure = Importances.load_outputs(run, inputs, outputs)["graph"]["figure"]
 
     assert list(figure.data[0].y) == ["a × b", "a", "b"]
@@ -360,7 +360,7 @@ def test_global_plot_aligns_effects_across_budgets_and_ignores_old_parameter_sel
     assert list(figure.data[1].x) == [0.9, 0.4, 0.1]
 
     inputs["hyperparameter_names"] = ["a"]
-    with patch("deepcave.plugins.hyperparameter.importances.save_image"):
+    with patch("lighthouse.plugins.hyperparameter.importances.save_image"):
         filtered_figure = Importances.load_outputs(run, inputs, outputs)["graph"]["figure"]
     assert list(filtered_figure.data[0].y) == ["a × b", "a", "b"]
 

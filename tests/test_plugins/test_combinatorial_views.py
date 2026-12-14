@@ -1,6 +1,6 @@
 """Coverage labels for each available and unavailable resolution."""
 
-from deepcave.plugins.hyperparameter.combinatorial_views import combinatorial_view
+from lighthouse.plugins.hyperparameter.combinatorial_views import combinatorial_view
 
 
 def test_next_strength_coverage_for_each_resolution():

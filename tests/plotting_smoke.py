@@ -16,11 +16,11 @@ from dash import Input, Output, dcc, html
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from deepcave import get_app
-from deepcave.plugins.hyperparameter import one_dimensional_analysis as analysis
-from deepcave.plugins.hyperparameter.importances import Importances
-from deepcave.plugins.objective.cost_over_time import CostOverTime
-from deepcave.utils.layout import get_slider_marks
+from lighthouse import get_app
+from lighthouse.plugins.hyperparameter import one_dimensional_analysis as analysis
+from lighthouse.plugins.hyperparameter.importances import Importances
+from lighthouse.plugins.objective.cost_over_time import CostOverTime
+from lighthouse.utils.layout import get_slider_marks
 
 
 def main():

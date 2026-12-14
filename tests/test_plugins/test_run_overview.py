@@ -7,14 +7,14 @@ import pytest
 from ConfigSpace import ConfigurationSpace
 from dash import dcc
 
-import deepcave
-from deepcave.config import Config
-from deepcave.plugins import cost_efficiency
-from deepcave.plugins.objective import cost_over_time, performance_cost
-from deepcave.plugins.summary import run_overview
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
+import lighthouse
+from lighthouse.config import Config
+from lighthouse.plugins import cost_efficiency
+from lighthouse.plugins.objective import cost_over_time, performance_cost
+from lighthouse.plugins.summary import run_overview
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
 
 
 @pytest.fixture
@@ -113,16 +113,16 @@ def test_callback_registration_only_requires_comparison_controls_on_comparison_p
 
         return decorator
 
-    monkeypatch.setattr(deepcave, "_api_mode", False)
+    monkeypatch.setattr(lighthouse, "_api_mode", False)
     clientside_callback = Mock()
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "app",
         SimpleNamespace(callback=register_callback, clientside_callback=clientside_callback),
         raising=False,
     )
     for name in ("c", "rc", "run_handler"):
-        monkeypatch.setattr(deepcave, name, SimpleNamespace(), raising=False)
+        monkeypatch.setattr(lighthouse, name, SimpleNamespace(), raising=False)
     comparison_callbacks = Mock()
     monkeypatch.setattr(cost_over_time, "register_comparison_callbacks", comparison_callbacks)
 
@@ -136,7 +136,7 @@ def test_callback_registration_only_requires_comparison_controls_on_comparison_p
     else:
         comparison_callbacks.assert_not_called()
         assert run_overview.HIGHLIGHT_ID not in input_ids
-        assert run_overview.TOP_PERCENT_ID not in input_ids
+        assert run_overview.TOP_PERCENT_ID in input_ids
         _, target, base, mode, percent = clientside_callback.call_args.args
         assert target.component_id == run_overview.GRAPH_ID
         assert base.component_id == plugin.get_internal_output_id("graph_base")
@@ -155,19 +155,21 @@ def test_output_layout_keeps_full_figures_in_separate_graphs():
     layout = run_overview.RunOverview.get_output_layout(
         lambda name, *_: registered.append(name) or name
     )
-    assert registered == ["objective_importance", "importance_legend", "graph_base"]
-    performance, importance, base = layout.children
+    assert registered == ["objective_importance", "elite_band", "graph_base"]
+    performance, lower_row, base = layout.children
     assert performance.children[0].children == "Performance vs. Computational Cost"
     assert isinstance(performance.children[1], dcc.Graph)
     assert performance.children[1].id == run_overview.GRAPH_ID
     assert isinstance(base, dcc.Store)
     assert base.id == "graph_base"
+    importance, elite_band = (column.children for column in lower_row.children)
     assert importance.children[0].children == "Total Effect Importance"
-    chart_column, legend_column = importance.children[1].children
-    importance_graph, view_control = chart_column.children
+    importance_graph, view_control = importance.children[1].children
     assert importance_graph.id == "objective_importance"
     assert importance_graph.style["height"] == "500px"
-    assert legend_column.children.id == "importance_legend"
+    assert elite_band.children[0].children == "Elite Band Over Trials"
+    assert isinstance(elite_band.children[1], dcc.Graph)
+    assert elite_band.children[1].id == "elite_band"
     label, selector = view_control.children
     assert label.children == "Importance"
     assert selector.id == "run_overview-importance_view-input"
@@ -325,7 +327,7 @@ def test_top_percent_highlights_objective_elite_without_filtering(
     "highlight_mode, importance_view",
     [("pareto", "objective"), ("top", "cost"), ("none", "comparison")],
 )
-def test_tooltip_switch_only_controls_histogram_and_importance(
+def test_tooltip_switch_controls_histogram_importance_and_elite_band(
     run, monkeypatch, highlight_mode, importance_view
 ):
     plugin = run_overview.RunOverview()
@@ -359,7 +361,7 @@ def test_tooltip_switch_only_controls_histogram_and_importance(
             assert trace.type == "scatter"
             assert trace.hovertext is None
             assert trace.hoverinfo == "none"
-    for name in ("graph", "objective_importance"):
+    for name in ("graph", "objective_importance", "elite_band"):
         assert disabled[name]["figure"].layout.hovermode is False
         assert enabled[name]["figure"].layout.hovermode is not False
 
@@ -394,17 +396,55 @@ def test_importance_views_reuse_computational_cost_figures(run, monkeypatch):
             run, {**inputs, "importance_view": view}, outputs
         )
         assert rendered["objective_importance"]["figure"].to_json() == expected.to_json()
-        title, legend = rendered["importance_legend"]["children"]
-        assert title.children == "Parameters"
-        assert [item.children[1].children for item in legend.children] == list(
-            expected.data[0].customdata
-        )
-        assert [item.children[0].style["backgroundColor"] for item in legend.children] == list(
-            expected.data[0].marker.color
-        )
     assert len(calls) == 1
     assert list(comparison.data[0].x) == [0.25]
     assert list(comparison.data[0].y) == [0.75]
+
+
+@pytest.mark.parametrize(
+    "objective_id, best, bounds",
+    [(0, list(range(1, 21)), (20, 19)), (1, [1] * 20, (2, 1))],
+)
+def test_elite_band_follows_trial_completion_order_and_rounds_down(
+    run, monkeypatch, objective_id, best, bounds
+):
+    monkeypatch.setattr(
+        run_overview, "calculate_importances",
+        lambda *_, **_kwargs: {"objective": {}, "cost": {}, "errors": {}},
+    )
+    study = OptunaRun("elite", configspace=run.configspace, objectives=run.get_objectives())
+    study.path = Path("/tmp/elite")
+    for score in range(20, 0, -1):
+        study.add(
+            config={"x": score / 20},
+            costs=[score, score],
+            start_time=0,
+            end_time=score,
+            status=Status.SUCCESS,
+            budget=1,
+            seed=0,
+        )
+    inputs = {"objective_id": objective_id, "budget_id": 0, "top_percent": 10}
+    outputs = run_overview.RunOverview.process(study, inputs)
+    rendered = run_overview.RunOverview.load_outputs(study, inputs, outputs)
+    maximum, minimum = rendered["elite_band"]["figure"].data
+    assert (maximum.name, minimum.name) == ("Max", "Min")
+    assert (minimum.line.color, minimum.line.dash) == ("#1e3a8a", "solid")
+    assert list(maximum.x) == list(minimum.x) == list(range(1, 21))
+    assert list(maximum.y[:-1]) == list(minimum.y[:-1]) == best[:-1]
+    assert (maximum.y[-1], minimum.y[-1]) == bounds
+
+    rendered = run_overview.RunOverview.load_outputs(study, {**inputs, "top_percent": 5}, outputs)
+    maximum, minimum = rendered["elite_band"]["figure"].data
+    assert list(maximum.y) == list(minimum.y) == best
+
+
+def test_elite_band_uses_exact_decimal_percentage(run):
+    rows = [{"history_id": 0, "objective": score} for score in range(1, 751)]
+    figure = run_overview._elite_band_figure(run, rows, objective_id=0, percent=9.2)
+    maximum, minimum = figure.data
+    assert maximum.y[-1] == 750
+    assert minimum.y[-1] == 682  # The 69th best of 750 trials.
 
 
 def test_importance_includes_three_way_interactions_for_both_targets():
@@ -452,7 +492,9 @@ def test_unavailable_importance_is_explained(run, monkeypatch, view):
     outputs = run_overview.RunOverview.process(run, inputs)
     outputs["performance_cost"]["trials"] = []
     rendered = run_overview.RunOverview.load_outputs(run, inputs, outputs)
-    assert rendered["importance_legend"]["children"] == []
+    assert rendered["elite_band"]["figure"].layout.annotations[0].text == (
+        "No valid completed trials available."
+    )
     figure = rendered["objective_importance"]["figure"]
     expected = "Insufficient duration trials." if view == "cost" else "Insufficient objective trials."
     message = next(a for a in figure.layout.annotations if a.text == expected)

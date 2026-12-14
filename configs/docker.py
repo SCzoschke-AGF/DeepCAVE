@@ -1,6 +1,6 @@
 """Configuration for the Docker Compose deployment."""
 
-from deepcave.config import Config as BaseConfig
+from lighthouse.config import Config as BaseConfig
 
 
 class Config(BaseConfig):

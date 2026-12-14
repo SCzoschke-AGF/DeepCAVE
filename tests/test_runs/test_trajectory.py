@@ -6,9 +6,9 @@ import ConfigSpace
 import numpy as np
 import pytest
 
-from deepcave.runs import AbstractRun, Status
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
+from lighthouse.runs import AbstractRun, Status
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
 
 
 def _make_run(optimize: str = "lower") -> OptunaRun:

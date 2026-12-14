@@ -4,8 +4,8 @@ import dash_bootstrap_components as dbc
 from ConfigSpace import ConfigurationSpace
 from dash import dcc, html
 
-from deepcave.plugins.summary.overview import Overview
-from deepcave.runs.status import Status
+from lighthouse.plugins.summary.overview import Overview
+from lighthouse.runs.status import Status
 
 
 def _walk_components(component):

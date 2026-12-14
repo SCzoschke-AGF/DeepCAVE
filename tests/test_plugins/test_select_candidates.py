@@ -8,17 +8,17 @@ import pytest
 from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 from optuna.trial import TrialState, create_trial
 
-from deepcave.config import Config
-from deepcave.plugins.select_candidates import SelectCandidates, table_data
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.utils.candidates import (
+from lighthouse.config import Config
+from lighthouse.plugins.select_candidates import SelectCandidates, table_data
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.utils.candidates import (
     candidate_data,
     central_objective,
     parallel_figure,
     scatter_figure,
     selected_trials_toml,
 )
-from deepcave.utils.optuna import create_optuna_snapshot
+from lighthouse.utils.optuna import create_optuna_snapshot
 
 try:
     import tomllib

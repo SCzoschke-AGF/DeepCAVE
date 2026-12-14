@@ -17,9 +17,9 @@ import unittest
 
 import pytest
 
-from deepcave.runs.exceptions import NotMergeableError
-from deepcave.runs.objective import Objective
-from deepcave.utils.compression import Encoder
+from lighthouse.runs.exceptions import NotMergeableError
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.compression import Encoder
 
 
 @pytest.mark.parametrize("optimize,expected", [("lower", [0, 0.25, 1]), ("upper", [1, 0.75, 0])])

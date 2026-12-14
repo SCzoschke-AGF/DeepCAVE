@@ -20,10 +20,10 @@ import optuna
 import pytest
 from optuna.storages import InMemoryStorage
 
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.handler import RunHandler
-from deepcave.utils.cache import Cache
-from deepcave.utils.optuna import (
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.handler import RunHandler
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.optuna import (
     SNAPSHOT_FILENAME,
     create_optuna_snapshot,
     get_optuna_snapshot_path,
@@ -86,7 +86,7 @@ def test_list_studies_does_not_load_trial_history(tmp_path: Path) -> None:
     names = ["second", "first"]
     _create_database(database, names)
 
-    with patch("deepcave.utils.optuna.optuna.load_study", side_effect=AssertionError):
+    with patch("lighthouse.utils.optuna.optuna.load_study", side_effect=AssertionError):
         assert list_optuna_studies(database) == sorted(names)
 
 
@@ -176,7 +176,7 @@ def test_failed_refresh_preserves_previous_snapshot(tmp_path: Path) -> None:
 
     assert snapshot_file.read_bytes() == previous_snapshot
 
-    with patch("deepcave.utils.optuna.os.replace", side_effect=OSError("publish failed")):
+    with patch("lighthouse.utils.optuna.os.replace", side_effect=OSError("publish failed")):
         with pytest.raises(OSError, match="publish failed"):
             create_optuna_snapshot(database, "study", tmp_path)
 

@@ -8,7 +8,7 @@ import pytest
 from dash import html
 from dash.development.base_component import Component
 
-from deepcave.layouts.optuna_metadata import (
+from lighthouse.layouts.optuna_metadata import (
     optuna_metadata_page,
     optuna_trial_details,
     read_study_metadata,

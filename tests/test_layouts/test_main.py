@@ -5,17 +5,17 @@ from types import SimpleNamespace
 
 from dash import Patch, html, no_update
 
-import deepcave
+import lighthouse
 
 _temporary_globals = []
 for _name in ("app", "c", "notification", "queue", "rc", "run_handler"):
-    if not hasattr(deepcave, _name):
-        setattr(deepcave, _name, SimpleNamespace())
+    if not hasattr(lighthouse, _name):
+        setattr(lighthouse, _name, SimpleNamespace())
         _temporary_globals.append(_name)
 
-main_module = importlib.import_module("deepcave.layouts.main")
+main_module = importlib.import_module("lighthouse.layouts.main")
 for _name in _temporary_globals:
-    delattr(deepcave, _name)
+    delattr(lighthouse, _name)
 
 
 class _FakeApp:

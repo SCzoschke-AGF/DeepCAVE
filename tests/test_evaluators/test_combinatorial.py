@@ -16,8 +16,8 @@ from ConfigSpace import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.evaluators import combinatorial as ccm
-from deepcave.evaluators.coverage import normalize_configurations, run_coverage_analysis
+from lighthouse.evaluators import combinatorial as ccm
+from lighthouse.evaluators.coverage import normalize_configurations, run_coverage_analysis
 
 
 def binary_data(values):

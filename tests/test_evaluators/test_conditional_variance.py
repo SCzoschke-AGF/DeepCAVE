@@ -5,13 +5,13 @@ import pytest
 from ConfigSpace import Categorical, Float, Integer
 from scipy.stats import qmc
 
-from deepcave.evaluators.conditional_variance import (
+from lighthouse.evaluators.conditional_variance import (
     BASE_POWER,
     _sample,
     _support,
     _variance_components,
 )
-from deepcave.evaluators.coverage import CoverageAxis
+from lighthouse.evaluators.coverage import CoverageAxis
 
 
 def test_sobol_components_separate_main_effects_and_interaction():

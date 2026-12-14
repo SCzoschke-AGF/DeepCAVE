@@ -20,17 +20,17 @@ from ConfigSpace import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.evaluators import coverage_planning as planner
-from deepcave.evaluators.combinatorial import compute_combinatorial_coverage, discretize_combinatorial
-from deepcave.evaluators.coverage import (
+from lighthouse.evaluators import coverage_planning as planner
+from lighthouse.evaluators.combinatorial import compute_combinatorial_coverage, discretize_combinatorial
+from lighthouse.evaluators.coverage import (
     normalize_configurations,
     prepare_coverage,
     run_coverage_analysis,
 )
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.group import Group
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.group import Group
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
 
 
 def binary_data(rows, dimensions=3):

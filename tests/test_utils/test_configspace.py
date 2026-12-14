@@ -9,7 +9,7 @@ from ConfigSpace.hyperparameters import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.utils.configspace import (
+from lighthouse.utils.configspace import (
     compute_configuration_distances,
     normalized_configuration_distance_components,
     normalized_configuration_matrix,

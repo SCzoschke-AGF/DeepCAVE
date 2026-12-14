@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from deepcave.config import Config as BaseConfig
+from lighthouse.config import Config as BaseConfig
 
 
 class Config(BaseConfig):
@@ -23,5 +23,5 @@ class Config(BaseConfig):
 
     @property
     def CACHE_DIR(self) -> Path:
-        """Use a disposable cache without touching normal DeepCAVE state."""
+        """Use a disposable cache without touching normal Lighthouse state."""
         return Path(os.environ.get("DEEPCAVE_LATENCY_CACHE", "/tmp/deepcave-latency/cache"))

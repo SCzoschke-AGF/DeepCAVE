@@ -12,12 +12,12 @@ from ConfigSpace import (
 )
 from scipy.spatial.distance import pdist
 
-from deepcave.evaluators import performance_coverage as coverage
-from deepcave.evaluators.rashomon import (
+from lighthouse.evaluators import performance_coverage as coverage
+from lighthouse.evaluators.rashomon import (
     cached_pairwise_configuration_distances,
     pairwise_configuration_distances,
 )
-from deepcave.runs.status import Status
+from lighthouse.runs.status import Status
 
 
 def make_run(configs=None, costs=None):

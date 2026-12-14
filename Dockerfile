@@ -13,7 +13,7 @@ ENV UV_LINK_MODE=copy
 
 # Keep dependency installation cached when only application code changes.
 COPY pyproject.toml uv.lock LICENSE.txt ./
-COPY deepcave/__init__.py ./deepcave/__init__.py
+COPY lighthouse/__init__.py ./lighthouse/__init__.py
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --python /usr/local/bin/python --no-install-project
 
@@ -23,4 +23,4 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 EXPOSE 8050
 
-CMD ["deepcave", "--config", "configs/docker.py"]
+CMD ["lighthouse", "--config", "configs/docker.py"]

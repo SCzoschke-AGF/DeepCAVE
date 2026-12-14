@@ -163,7 +163,7 @@ cython_debug/
 # SMAC
 smac3-output*
 
-# DeepCAVE 
+# Lighthouse
 cache
 /diagnostics/
 data/

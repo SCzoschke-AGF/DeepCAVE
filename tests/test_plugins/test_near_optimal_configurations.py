@@ -6,11 +6,11 @@ import pytest
 from ConfigSpace import ConfigurationSpace, Float
 from dash import Dash, dcc, html
 
-from deepcave import config
-from deepcave.plugins.hyperparameter import near_optimal_configurations as near_optimal
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
+from lighthouse import config
+from lighthouse.plugins.hyperparameter import near_optimal_configurations as near_optimal
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
 
 
 def _payload():

@@ -8,9 +8,9 @@ import pytest
 from ConfigSpace import CategoricalHyperparameter, ConfigurationSpace
 from dash import dash_table, dcc, html
 
-from deepcave.evaluators.coverage import normalize_configurations
-from deepcave.evaluators.coverage_planning import generate_coverage_trial_plan
-from deepcave.plugins.hyperparameter.coverage_planning_views import (
+from lighthouse.evaluators.coverage import normalize_configurations
+from lighthouse.evaluators.coverage_planning import generate_coverage_trial_plan
+from lighthouse.plugins.hyperparameter.coverage_planning_views import (
     plan_toml,
     plan_view,
     planning_panel,

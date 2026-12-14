@@ -9,9 +9,9 @@ import pytest
 from ConfigSpace import CategoricalHyperparameter, ConfigurationSpace, UniformFloatHyperparameter
 from dash import dcc, html
 
-from deepcave.evaluators import combinatorial as ccm
-from deepcave.evaluators.coverage import normalize_configurations
-from deepcave.plugins.hyperparameter import combinatorial_groups as views
+from lighthouse.evaluators import combinatorial as ccm
+from lighthouse.evaluators.coverage import normalize_configurations
+from lighthouse.plugins.hyperparameter import combinatorial_groups as views
 
 
 def text(component):

@@ -13,17 +13,17 @@ from ConfigSpace.hyperparameters import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.evaluators import candidate_geometry as geometry
-from deepcave.evaluators import coverage_candidates as scoring
-from deepcave.evaluators.candidate_selection import (
+from lighthouse.evaluators import candidate_geometry as geometry
+from lighthouse.evaluators import coverage_candidates as scoring
+from lighthouse.evaluators.candidate_selection import (
     configuration_key,
     rank_candidates,
     select_distance_candidates,
     select_ranked_hybrid,
 )
-from deepcave.evaluators.rashomon import pairwise_configuration_distances
-from deepcave.runs.status import Status
-from deepcave.utils.configspace import normalized_configuration_matrix
+from lighthouse.evaluators.rashomon import pairwise_configuration_distances
+from lighthouse.runs.status import Status
+from lighthouse.utils.configspace import normalized_configuration_matrix
 
 from tests.test_evaluators.test_coverage_candidates import OPTIONS, make_run
 

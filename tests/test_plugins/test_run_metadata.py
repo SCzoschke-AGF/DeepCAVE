@@ -12,11 +12,11 @@ from ConfigSpace.hyperparameters import (
 )
 from dash.development.base_component import Component
 
-from deepcave.plugins.summary.overview import Overview
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.group import Group
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
+from lighthouse.plugins.summary.overview import Overview
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.group import Group
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
 
 
 def text(node):

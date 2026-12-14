@@ -22,8 +22,8 @@ import pytest
 from optuna.distributions import FloatDistribution, IntDistribution
 from optuna.trial import TrialState, create_trial
 
-from deepcave.runs import Status
-from deepcave.runs.converters.optuna import OptunaRun
+from lighthouse.runs import Status
+from lighthouse.runs.converters.optuna import OptunaRun
 
 
 def _write_study(path: Path, study: Any) -> Path:

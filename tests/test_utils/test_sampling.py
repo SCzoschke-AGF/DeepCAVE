@@ -7,15 +7,15 @@ from types import SimpleNamespace
 import pytest
 from optuna.trial import TrialState
 
-import deepcave
-from deepcave.plugins import Plugin
-from deepcave.plugins.static import _processing_inputs_key
-from deepcave.runs.group import Group
-from deepcave.runs.handler import OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY, RunHandler
-from deepcave.utils.cache import Cache
-from deepcave.utils.candidates import candidate_data
-from deepcave.utils.run_caches import RunCaches
-from deepcave.utils.sampling import (
+import lighthouse
+from lighthouse.plugins import Plugin
+from lighthouse.plugins.static import _processing_inputs_key
+from lighthouse.runs.group import Group
+from lighthouse.runs.handler import OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY, RunHandler
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.candidates import candidate_data
+from lighthouse.utils.run_caches import RunCaches
+from lighthouse.utils.sampling import (
     MISSING_METHOD,
     SAMPLING_METHODS_CACHE_KEY,
     filtered_run,
@@ -136,7 +136,7 @@ def test_caches_and_static_job_signatures_are_isolated(study, tmp_path, monkeypa
     assert cache.get(study, "analysis", "same") == {"value": "all"}
     assert cache.get(random, "analysis", "same") == {"value": "random"}
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda run_id: random), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda run_id: random), raising=False
     )
     plugin = SimpleNamespace(activate_run_selection=True, allow_additional_runs=False, inputs=[])
     inputs = {"run": {"value": study.id}}

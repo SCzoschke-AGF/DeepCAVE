@@ -18,12 +18,12 @@ from ConfigSpace import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.evaluators import coverage_forecast as forecast
-from deepcave.evaluators.combinatorial import (
+from lighthouse.evaluators import coverage_forecast as forecast
+from lighthouse.evaluators.combinatorial import (
     CoverageSpec,
     compute_combinatorial_coverage,
 )
-from deepcave.evaluators.coverage import normalize_configurations, run_coverage_analysis
+from lighthouse.evaluators.coverage import normalize_configurations, run_coverage_analysis
 
 
 def binary_data(rows, dimensions=3, weights=None):

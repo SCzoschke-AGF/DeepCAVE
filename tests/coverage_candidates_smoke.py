@@ -16,21 +16,21 @@ from dash import Dash, dcc, html
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
-from deepcave import ROOT_DIR
-from deepcave.evaluators.coverage import prepare_coverage, run_coverage_analysis
-from deepcave.evaluators.coverage_candidates import score_coverage_candidates
-from deepcave.evaluators.coverage_planning import generate_coverage_trial_plan
-from deepcave.plugins.hyperparameter.combinatorial_views import combinatorial_view
-from deepcave.plugins.hyperparameter.coverage_planning_views import plan_view
-from deepcave.plugins.hyperparameter.coverage_views import _id
-from deepcave.plugins.hyperparameter.performance_coverage_views import (
+from lighthouse import ROOT_DIR
+from lighthouse.evaluators.coverage import prepare_coverage, run_coverage_analysis
+from lighthouse.evaluators.coverage_candidates import score_coverage_candidates
+from lighthouse.evaluators.coverage_planning import generate_coverage_trial_plan
+from lighthouse.plugins.hyperparameter.combinatorial_views import combinatorial_view
+from lighthouse.plugins.hyperparameter.coverage_planning_views import plan_view
+from lighthouse.plugins.hyperparameter.coverage_views import _id
+from lighthouse.plugins.hyperparameter.performance_coverage_views import (
     register_performance_callbacks,
 )
-from deepcave.plugins.hyperparameter.search_space_coverage import (
+from lighthouse.plugins.hyperparameter.search_space_coverage import (
     CoverageJobs,
     SearchSpaceCoverage,
 )
-from deepcave.runs.converters.optuna import OptunaRun
+from lighthouse.runs.converters.optuna import OptunaRun
 
 
 def walk(component):

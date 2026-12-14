@@ -20,20 +20,20 @@ from pathlib import Path
 
 import pandas as pd
 
-from deepcave.utils.cache import Cache
-from deepcave.utils.compression import deserialize, serialize
-from deepcave.utils.data_structures import update_dict
-from deepcave.utils.files import make_dirs
-from deepcave.utils.hash import file_to_hash, string_to_hash
-from deepcave.utils.layout import (
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.compression import deserialize, serialize
+from lighthouse.utils.data_structures import update_dict
+from lighthouse.utils.files import make_dirs
+from lighthouse.utils.hash import file_to_hash, string_to_hash
+from lighthouse.utils.layout import (
     get_checklist_options,
     get_radio_options,
     get_select_options,
     get_slider_marks,
 )
-from deepcave.utils.logs import get_logger
-from deepcave.utils.styled_plotty import get_color, hex_to_rgb
-from deepcave.utils.util import get_random_string
+from lighthouse.utils.logs import get_logger
+from lighthouse.utils.styled_plotty import get_color, hex_to_rgb
+from lighthouse.utils.util import get_random_string
 
 
 class TestCache(unittest.TestCase):

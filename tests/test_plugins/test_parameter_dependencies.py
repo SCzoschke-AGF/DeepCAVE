@@ -15,19 +15,19 @@ from ConfigSpace.hyperparameters import (
 from plotly.utils import PlotlyJSONEncoder
 from sklearn.feature_selection import mutual_info_regression
 
-from deepcave import config
-from deepcave.evaluators import parameter_dependencies as evaluator
-from deepcave.evaluators.parameter_dependencies import (
+from lighthouse import config
+from lighthouse.evaluators import parameter_dependencies as evaluator
+from lighthouse.evaluators.parameter_dependencies import (
     conditional_effect,
     encode_parameter,
     orient_pair,
     pair_summary,
     sampling_dependency,
 )
-from deepcave.plugins.hyperparameter import parameter_dependencies as analysis
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
-from deepcave.runs.trial import Trial
+from lighthouse.plugins.hyperparameter import parameter_dependencies as analysis
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
+from lighthouse.runs.trial import Trial
 
 
 def _pair(objectives, counts=None):

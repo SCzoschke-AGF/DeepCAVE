@@ -1,17 +1,17 @@
 from types import SimpleNamespace
 
-from deepcave.plugins import Plugin
-from deepcave.plugins.hyperparameter.hpo_planning import HPOPlanning
-from deepcave.plugins.hyperparameter.importances import Importances
-from deepcave.plugins.hyperparameter.one_dimensional_analysis import (
+from lighthouse.plugins import Plugin
+from lighthouse.plugins.hyperparameter.hpo_planning import HPOPlanning
+from lighthouse.plugins.hyperparameter.importances import Importances
+from lighthouse.plugins.hyperparameter.one_dimensional_analysis import (
     OneDimensionalAnalysis,
 )
-from deepcave.plugins.hyperparameter.two_dimensional_analysis import (
+from lighthouse.plugins.hyperparameter.two_dimensional_analysis import (
     TwoDimensionalAnalysis,
 )
-from deepcave.plugins.objective.cost_over_time import CostOverTime
-from deepcave.plugins.objective.performance_cost import PerformanceCost
-from deepcave.runs.objective import Objective
+from lighthouse.plugins.objective.cost_over_time import CostOverTime
+from lighthouse.plugins.objective.performance_cost import PerformanceCost
+from lighthouse.runs.objective import Objective
 
 
 def test_every_objective_selector_plugin_declares_its_primary_input() -> None:

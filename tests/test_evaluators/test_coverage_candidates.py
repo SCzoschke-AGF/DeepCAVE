@@ -10,15 +10,15 @@ from ConfigSpace.hyperparameters import (
     UniformIntegerHyperparameter,
 )
 
-from deepcave.evaluators import coverage_candidates as scoring
-from deepcave.evaluators import kde
-from deepcave.evaluators.coverage import (
+from lighthouse.evaluators import coverage_candidates as scoring
+from lighthouse.evaluators import kde
+from lighthouse.evaluators.coverage import (
     _nearest_distances,
     normalize_configurations,
     prepare_coverage,
     sample_reference_design,
 )
-from deepcave.runs.status import Status
+from lighthouse.runs.status import Status
 
 
 def make_run(maximize=True):

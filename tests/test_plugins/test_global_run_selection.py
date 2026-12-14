@@ -1,8 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-import deepcave
-from deepcave.plugins import Plugin, _should_initialize_inputs
+import lighthouse
+from lighthouse.plugins import Plugin, _should_initialize_inputs
 
 
 class MultiRunPlugin(Plugin):
@@ -32,7 +32,7 @@ def test_multi_run_selection_keeps_global_run_first_and_sanitizes_additions(monk
     additional = SimpleNamespace(id="additional")
     runs = {run.id: run for run in [active, additional]}
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "run_handler",
         SimpleNamespace(get_run=lambda run_id: runs[run_id]),
         raising=False,

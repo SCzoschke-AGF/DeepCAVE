@@ -14,13 +14,13 @@ from ConfigSpace.hyperparameters import (
 from dash import dcc
 from plotly.colors import get_colorscale, sample_colorscale
 
-from deepcave import config
-from deepcave.plugins.hyperparameter import analysis_utils
-from deepcave.plugins.hyperparameter import two_dimensional_analysis as analysis
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
-from deepcave.runs.trial import Trial
+from lighthouse import config
+from lighthouse.plugins.hyperparameter import analysis_utils
+from lighthouse.plugins.hyperparameter import two_dimensional_analysis as analysis
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
+from lighthouse.runs.trial import Trial
 
 
 def test_plugin_is_registered_directly_after_one_dimensional_analysis():
@@ -186,7 +186,7 @@ def test_interactions_are_top_left_next_to_trials_above_the_binned_views():
 
 
 def test_coverage_projection_follows_selected_pair_and_shared_bin_count(monkeypatch):
-    import deepcave
+    import lighthouse
 
     callbacks = {}
 
@@ -212,13 +212,13 @@ def test_coverage_projection_follows_selected_pair_and_shared_bin_count(monkeypa
         get_objective=lambda index: Objective(f"Objective{index}", optimize="upper"),
     )
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "app",
         SimpleNamespace(callback=callback, clientside_callback=lambda *args, **kwargs: None),
         raising=False,
     )
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
     )
     monkeypatch.setattr(analysis.DynamicPlugin, "register_callbacks", lambda self: None)
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)
@@ -344,7 +344,7 @@ def test_cell_performance_uses_best_finite_successful_trial(optimize, objective_
 
 
 def test_cost_callbacks_show_duration_of_best_trial(monkeypatch, tmp_path):
-    import deepcave
+    import lighthouse
 
     callbacks = {}
 
@@ -379,13 +379,13 @@ def test_cost_callbacks_show_duration_of_best_trial(monkeypatch, tmp_path):
             status=status,
         )
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "app",
         SimpleNamespace(callback=callback, clientside_callback=lambda *args, **kwargs: None),
         raising=False,
     )
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
     )
     monkeypatch.setattr(analysis.DynamicPlugin, "register_callbacks", lambda self: None)
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)
@@ -711,7 +711,7 @@ def test_heatmap_click_selects_both_axes_through_dependency_updates(event):
 
 
 def test_interaction_callback_calculates_automatically_for_each_study_and_objective(monkeypatch):
-    import deepcave
+    import lighthouse
 
     callbacks = {}
     dependencies = {}
@@ -727,13 +727,13 @@ def test_interaction_callback_calculates_automatically_for_each_study_and_object
     run = object()
     clientside_callback = Mock()
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "app",
         SimpleNamespace(callback=callback, clientside_callback=clientside_callback),
         raising=False,
     )
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
     )
     monkeypatch.setattr(analysis.DynamicPlugin, "register_callbacks", lambda self: None)
     plugin = object.__new__(analysis.TwoDimensionalAnalysis)

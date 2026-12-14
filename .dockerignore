@@ -7,7 +7,7 @@
 **/*.pyc
 *.egg-info
 cache
-deepcave/cache
+lighthouse/cache
 logs
 data
 docs/_build

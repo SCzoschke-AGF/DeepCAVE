@@ -24,14 +24,14 @@ from ConfigSpace import (
 from scipy.integrate import trapezoid
 from scipy.stats import beta, qmc, truncnorm
 
-from deepcave.evaluators import coverage
-from deepcave.evaluators.pairwise_geometry import (
+from lighthouse.evaluators import coverage
+from lighthouse.evaluators.pairwise_geometry import (
     _discrete_reference,
     _mixed_reference,
     _pair_support,
     pair_geometry,
 )
-from deepcave.runs.status import Status
+from lighthouse.runs.status import Status
 
 
 def make_run(space, configurations, statuses=None):

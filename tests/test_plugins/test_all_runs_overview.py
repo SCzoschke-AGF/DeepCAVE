@@ -12,21 +12,21 @@ from dash import Input, Output, Patch, State, dash_table, dcc, no_update
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
-import deepcave
-from deepcave.plugins.summary import all_runs_overview
-from deepcave.plugins.summary.all_runs_overview import (
+import lighthouse
+from lighthouse.plugins.summary import all_runs_overview
+from lighthouse.plugins.summary.all_runs_overview import (
     AllRunsOverview,
     load_overview_runs,
     load_selected_statistics,
     summarize_runs,
     table_view,
 )
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
-from deepcave.utils.cache import Cache
-from deepcave.utils.optuna import get_optuna_snapshot_path
-from deepcave.utils.study_lineage import study_key, study_reference
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.optuna import get_optuna_snapshot_path
+from lighthouse.utils.study_lineage import study_key, study_reference
 
 
 def column(source, name, statistic):
@@ -123,7 +123,7 @@ def test_promoted_user_attributes_appear_once_and_objective_collisions_stay_dist
     key = column("user_attr", "score", "avg")
     assert summary["rows"][0][key] == 2
     monkeypatch.setattr(
-        deepcave, "c", Cache(defaults={"objective_labels": {"score": "Score"}}), raising=False
+        lighthouse, "c", Cache(defaults={"objective_labels": {"score": "Score"}}), raising=False
     )
     columns, rows = table_view(summary, [key])
     assert columns[1]["id"] == key
@@ -371,11 +371,11 @@ def test_layout_and_callbacks_load_only_on_button_press(monkeypatch, tmp_path):
         get_available_run_paths=lambda: {},
     )
     app = SimpleNamespace(callback=callback, clientside_callback=Mock())
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
     cache_path = tmp_path / "meta.json"
-    monkeypatch.setattr(deepcave, "c", Cache(filename=cache_path), raising=False)
-    monkeypatch.setattr(deepcave, "queue", SimpleNamespace(), raising=False)
-    monkeypatch.setattr(deepcave, "run_handler", handler, raising=False)
+    monkeypatch.setattr(lighthouse, "c", Cache(filename=cache_path), raising=False)
+    monkeypatch.setattr(lighthouse, "queue", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(lighthouse, "run_handler", handler, raising=False)
     plugin = object.__new__(AllRunsOverview)
     AllRunsOverview.register_callbacks.__wrapped__(plugin)
     app.clientside_callback.assert_called_once()
@@ -545,16 +545,16 @@ def test_database_selection_loads_its_studies_without_the_load_button(monkeypatc
         return register
 
     app = SimpleNamespace(callback=callback, clientside_callback=Mock())
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
-    monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
-    monkeypatch.setattr(deepcave, "run_handler", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "c", Cache(), raising=False)
+    monkeypatch.setattr(lighthouse, "run_handler", SimpleNamespace(), raising=False)
     loader = Mock(return_value=([make_run(tmp_path)], []))
     monkeypatch.setattr(all_runs_overview, "load_overview_runs", loader)
     monkeypatch.setattr(all_runs_overview, "_database_revision", lambda *_: ["chosen.db", 1])
     AllRunsOverview.register_callbacks.__wrapped__(object.__new__(AllRunsOverview))
     summary, message = callbacks["load_runs"](0, {"database": "chosen.db", "error": None})
     assert message == "1 runs loaded"
-    loader.assert_called_once_with(deepcave.run_handler, "chosen.db")
+    loader.assert_called_once_with(lighthouse.run_handler, "chosen.db")
     assert summary["rows"][0]["id"] == str(tmp_path / "run")
     loader.reset_mock()
     summary, message = callbacks["load_runs"](1, {"error": "Invalid database"})
@@ -674,9 +674,9 @@ def test_overview_cache_is_reused_until_database_changes(monkeypatch, tmp_path):
         get_available_run_paths=lambda: {},
     )
     app = SimpleNamespace(callback=callback, clientside_callback=Mock())
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
-    monkeypatch.setattr(deepcave, "c", Cache(), raising=False)
-    monkeypatch.setattr(deepcave, "run_handler", handler, raising=False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "c", Cache(), raising=False)
+    monkeypatch.setattr(lighthouse, "run_handler", handler, raising=False)
     loader = Mock(wraps=load_overview_runs)
     monkeypatch.setattr(all_runs_overview, "load_overview_runs", loader)
     AllRunsOverview.register_callbacks.__wrapped__(object.__new__(AllRunsOverview))

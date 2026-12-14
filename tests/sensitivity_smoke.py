@@ -20,16 +20,16 @@ from optuna.trial import create_trial
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-import deepcave
-from deepcave.plugins.select_candidates import SelectCandidates
-from deepcave.plugins.sensitivity_analysis import SensitivityAnalysis
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.handler import (
+import lighthouse
+from lighthouse.plugins.select_candidates import SelectCandidates
+from lighthouse.plugins.sensitivity_analysis import SensitivityAnalysis
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.handler import (
     DATA_SEED_ATTRIBUTE_CACHE_KEY,
     MODEL_SEED_ATTRIBUTE_CACHE_KEY,
 )
-from deepcave.utils.cache import Cache
-from deepcave.utils.sensitivity_references import REFERENCE_CACHE_KEY
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.sensitivity_references import REFERENCE_CACHE_KEY
 
 
 def main():
@@ -72,7 +72,7 @@ def main():
             )
         app = Dash(
             __name__,
-            assets_folder=str(deepcave.ROOT_DIR / "assets"),
+            assets_folder=str(lighthouse.ROOT_DIR / "assets"),
             suppress_callback_exceptions=True,
         )
         cache = Cache(Path(directory) / "settings.json")
@@ -80,13 +80,13 @@ def main():
         cache.set(MODEL_SEED_ATTRIBUTE_CACHE_KEY, value="trial:model_rng")
         cache.set(DATA_SEED_ATTRIBUTE_CACHE_KEY, value="trial:data_rng")
         prepared = {}
-        deepcave._api_mode = False
-        deepcave.app = app
-        deepcave.c = cache
-        deepcave.run_handler = SimpleNamespace(
+        lighthouse._api_mode = False
+        lighthouse.app = app
+        lighthouse.c = cache
+        lighthouse.run_handler = SimpleNamespace(
             get_runs=lambda **_: [run], get_working_directory=lambda: Path(directory)
         )
-        deepcave.rc = SimpleNamespace(
+        lighthouse.rc = SimpleNamespace(
             get=lambda source, plugin, key: prepared.get((source.id, plugin, key)),
             set=lambda source, plugin, key, value: prepared.update(
                 {(source.id, plugin, key): value}

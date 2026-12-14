@@ -7,13 +7,13 @@ import pytest
 from dash import dcc
 from ConfigSpace import ConfigurationSpace, Float
 
-import deepcave
-from deepcave.plugins.objective import cost_over_time
-from deepcave.plugins.objective import performance_cost
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
-from deepcave.utils.run_comparison import (
+import lighthouse
+from lighthouse.plugins.objective import cost_over_time
+from lighthouse.plugins.objective import performance_cost
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
+from lighthouse.utils.run_comparison import (
     DISTRIBUTION_MODE_ID,
     RUN_COLORS,
     comparison_rows,
@@ -48,7 +48,7 @@ def _walk_components(component):
 
 
 def test_all_controls_share_the_compact_input_toolbar():
-    from deepcave.config import Config
+    from lighthouse.config import Config
 
     plugins = Config().PLUGINS
     assert plugins["Objective Analysis"][0].name == "Multi-Run Comparison"
@@ -277,15 +277,15 @@ def test_comparison_resolves_selected_metric_per_run(monkeypatch, derived):
 
         return decorate
 
-    monkeypatch.setattr(deepcave, "_api_mode", False)
+    monkeypatch.setattr(lighthouse, "_api_mode", False)
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "run_handler",
         SimpleNamespace(get_runs=lambda: list(runs.values()), get_run=runs.__getitem__),
         raising=False,
     )
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "app",
         SimpleNamespace(
             callback=register_callback, clientside_callback=lambda *_args, **_kwargs: None
@@ -293,8 +293,8 @@ def test_comparison_resolves_selected_metric_per_run(monkeypatch, derived):
         raising=False,
     )
     cache = SimpleNamespace(get=lambda *_args: None, set=lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(deepcave, "c", cache, raising=False)
-    monkeypatch.setattr(deepcave, "rc", cache, raising=False)
+    monkeypatch.setattr(lighthouse, "c", cache, raising=False)
+    monkeypatch.setattr(lighthouse, "rc", cache, raising=False)
     monkeypatch.setattr(cost_over_time, "save_image", lambda *_args: None)
     monkeypatch.setattr(performance_cost.Configurations, "get_link", lambda *_args: "/config")
 

@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from deepcave.runs import Status
-from deepcave.runs.objective import Objective
-from deepcave.utils.performance_cost import (
+from lighthouse.runs import Status
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.performance_cost import (
     extract_trial_data,
     filter_trial_data,
     pareto_indices,

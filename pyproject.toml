@@ -4,13 +4,13 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]      # path to the test directory
 minversion = "3.9"
-addopts = "--cov=deepcave" # Should be package name
+addopts = "--cov=lighthouse" # Should be package name
 
 [tool.coverage.run]
 branch = true
-context = "deepcave" # Should be package name
+context = "lighthouse" # Should be package name
 omit = [
-  "deepcave/__init__.py",
+  "lighthouse/__init__.py",
 ]
 
 [tool.coverage.report]
@@ -30,10 +30,10 @@ line-length = 100
 [tool.isort]
 py_version = "39"
 profile = "black" # Play nicely with black
-src_paths = ["deepcave", "tests"]
+src_paths = ["lighthouse", "tests"]
 known_types = ["typing", "abc"] # We put these in their own section "types"
 known_test = ["tests"]
-known_first_party = ["deepcave"]
+known_first_party = ["lighthouse"]
 sections = [
   "FUTURE",
   "TYPES",
@@ -75,7 +75,7 @@ requires = ["setuptools==68.2.2", "wheel>=0.41.2"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "deepcave"
+name = "lighthouse"
 description = "An interactive framework to visualize and analyze your AutoML process in real-time."
 dynamic = ["version"]
 requires-python = ">=3.9,<3.11"
@@ -105,12 +105,11 @@ dependencies = [
     "pyyaml>=6.0.1",
     # Kaleido 1.x requires Plotly >=6.1.1 and Chrome (see RUNBOOK.md).
     "kaleido==1.4.0",
-    "requests>=2.31.0",
     "ConfigSpace==1.2.0",
     "pyrfr>=0.9.0",
     "scikit-learn>=1.6.1,<1.8",
     # Dash >=2.13 uses the installed Plotly.js bundle, including Plotly 6 array encoding.
-    "dash==2.18.2",
+    "dash[compress]==2.18.2",
     "dash-extensions==0.1.13",
     "dash-bootstrap-components==1.0.3",
     "redis>=4.1.4",
@@ -136,23 +135,25 @@ dev = [
 ]
 
 [project.scripts]
-deepcave = "deepcave.cli:main"
+lighthouse = "lighthouse.cli:main"
 
 [tool.uv]
 environments = ["sys_platform == 'linux'"]
 
 [tool.setuptools.dynamic]
-version = {attr = "deepcave.version"}
+version = {attr = "lighthouse.version"}
 
 [tool.setuptools.packages.find]
-include = ["deepcave", "deepcave.*"]
+include = ["lighthouse", "lighthouse.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-deepcave = [
+lighthouse = [
     "assets/*.css",
+    "assets/*.ico",
     "assets/*.js",
     "assets/*.png",
+    "assets/*.svg",
     "assets/vendor/*/*.txt",
     "assets/vendor/*/webfonts/*.woff2",
     "start.sh",

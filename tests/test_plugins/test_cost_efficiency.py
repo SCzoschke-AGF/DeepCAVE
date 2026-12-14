@@ -4,15 +4,15 @@
 import pytest
 from ConfigSpace import ConfigurationSpace, EqualsCondition
 
-from deepcave.plugins.cost_efficiency import (
+from lighthouse.plugins.cost_efficiency import (
     elite_figure,
     importance_figures,
     parameter_figure,
 )
-from deepcave.plugins.objective.performance_cost import Configurations
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
-from deepcave.utils.performance_cost import extract_trial_data
+from lighthouse.plugins.objective.performance_cost import Configurations
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.performance_cost import extract_trial_data
 
 
 def _run(name="study"):
@@ -49,7 +49,7 @@ def _inputs(**changes):
 
 @pytest.fixture(autouse=True)
 def _native_links_and_no_image_export(monkeypatch):
-    from deepcave.plugins.objective import performance_cost
+    from lighthouse.plugins.objective import performance_cost
 
     monkeypatch.setattr(performance_cost, "save_image", lambda *_: None)
     monkeypatch.setattr(
@@ -100,7 +100,7 @@ def test_importance_click_payload_colors_and_candidate_thresholds_match():
         "objective": {"x": 0.1, "kind": 0.9},
         "errors": {},
     }
-    from deepcave.utils.cost_efficiency import importance_comparison
+    from lighthouse.utils.cost_efficiency import importance_comparison
 
     outputs = {
         "importances": importances,

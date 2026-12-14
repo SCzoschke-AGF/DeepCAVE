@@ -10,21 +10,21 @@ from dash import Dash
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
-import deepcave
-from deepcave.config import Config
-from deepcave.plugins.sensitivity_analysis import (
+import lighthouse
+from lighthouse.config import Config
+from lighthouse.plugins.sensitivity_analysis import (
     SensitivityAnalysis,
     render_detail,
     table_projection,
 )
-from deepcave.runs.group import Group
-from deepcave.runs.handler import (
+from lighthouse.runs.group import Group
+from lighthouse.runs.handler import (
     DATA_SEED_ATTRIBUTE_CACHE_KEY,
     MODEL_SEED_ATTRIBUTE_CACHE_KEY,
 )
-from deepcave.utils.cache import Cache
-from deepcave.utils.sensitivity_references import REFERENCE_CACHE_KEY, reference_key
-from deepcave.utils.sensitivity import (
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.sensitivity_references import REFERENCE_CACHE_KEY, reference_key
+from lighthouse.utils.sensitivity import (
     distribution_figure,
     explorer_figure,
     global_sensitivity_figure,
@@ -426,15 +426,15 @@ def test_callbacks_use_sidebar_objective_and_cache_groups_independently_of_activ
 ):
     run = make_run([{"m": m, "y": m, "attrs": {"score": 10 - m}} for m in range(4)])
     app = Dash(__name__, suppress_callback_exceptions=True)
-    monkeypatch.setattr(deepcave, "_api_mode", False)
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "_api_mode", False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
     cache = Cache()
     cache.set(MODEL_SEED_ATTRIBUTE_CACHE_KEY, value=MAPPINGS["model"])
     cache.set(DATA_SEED_ATTRIBUTE_CACHE_KEY, value=MAPPINGS["data"])
-    monkeypatch.setattr(deepcave, "c", cache, raising=False)
+    monkeypatch.setattr(lighthouse, "c", cache, raising=False)
     prepared_cache = {}
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "rc",
         SimpleNamespace(
             get=lambda source, plugin, key: prepared_cache.get((source.id, key)),
@@ -443,7 +443,7 @@ def test_callbacks_use_sidebar_objective_and_cache_groups_independently_of_activ
         raising=False,
     )
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_runs=lambda **_: [run]), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_runs=lambda **_: [run]), raising=False
     )
     SensitivityAnalysis()
     callbacks = {
@@ -524,19 +524,19 @@ def test_callbacks_use_sidebar_objective_and_cache_groups_independently_of_activ
 def test_reference_callbacks_search_only_on_click_and_persist_per_configuration(
     reference_database, reference_group, monkeypatch, tmp_path  # noqa: F811
 ):
-    import deepcave.plugins.sensitivity_analysis as module
+    import lighthouse.plugins.sensitivity_analysis as module
 
     database, _ = reference_database
     app = Dash(__name__, suppress_callback_exceptions=True)
     settings = tmp_path / "settings.json"
     cache = Cache(settings)
     cache.set("optuna_database", value=str(database))
-    monkeypatch.setattr(deepcave, "_api_mode", False)
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
-    monkeypatch.setattr(deepcave, "c", cache, raising=False)
-    monkeypatch.setattr(deepcave, "rc", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(lighthouse, "_api_mode", False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "c", cache, raising=False)
+    monkeypatch.setattr(lighthouse, "rc", SimpleNamespace(), raising=False)
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "run_handler",
         SimpleNamespace(get_working_directory=lambda: tmp_path),
         raising=False,
@@ -595,7 +595,7 @@ def test_reference_callbacks_search_only_on_click_and_persist_per_configuration(
         Cache(settings).get(REFERENCE_CACHE_KEY, reference_key(changed))["study_name"]
         == "other-parameters"
     )
-    monkeypatch.setattr(deepcave, "c", Cache(settings))
+    monkeypatch.setattr(lighthouse, "c", Cache(settings))
     restored = render(data, {}, None, rows)[0].children[1]
     assert restored.value == value and len(restored.options) == 1
     assert len(render(data, results, [changed["id"]], rows)) == 1

@@ -6,16 +6,16 @@ import optuna
 import pytest
 from dash import html
 
-from deepcave.layouts.optuna_metadata import (
+from lighthouse.layouts.optuna_metadata import (
     optuna_metadata_page,
     optuna_trial_details,
     study_metadata_url,
 )
-from deepcave.plugins.summary.all_runs_overview import _load_optuna_overviews, summarize_runs
-from deepcave.plugins.summary.study_lineage import _dialog_fields, _node_card, _source_runs, lineage_graph
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.utils.optuna import create_optuna_snapshot
-from deepcave.utils.study_lineage import (
+from lighthouse.plugins.summary.all_runs_overview import _load_optuna_overviews, summarize_runs
+from lighthouse.plugins.summary.study_lineage import _dialog_fields, _node_card, _source_runs, lineage_graph
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.utils.optuna import create_optuna_snapshot
+from lighthouse.utils.study_lineage import (
     edit_lineage,
     read_lineages,
     selected_studies,

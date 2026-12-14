@@ -7,7 +7,7 @@ from ConfigSpace.hyperparameters import (
     UniformFloatHyperparameter,
 )
 
-from deepcave.evaluators.rashomon import (
+from lighthouse.evaluators.rashomon import (
     cluster_configurations,
     diversity_summary,
     pairwise_configuration_distances,
@@ -17,7 +17,7 @@ from deepcave.evaluators.rashomon import (
     subset_condensed_distances,
     subset_distance_matrix,
 )
-from deepcave.utils.configspace import normalized_configuration_matrix
+from lighthouse.utils.configspace import normalized_configuration_matrix
 
 
 def test_selection_is_direction_aware_and_deterministic():

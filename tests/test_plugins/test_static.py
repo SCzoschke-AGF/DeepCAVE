@@ -2,12 +2,12 @@ from typing import Any
 
 from types import SimpleNamespace
 
-import deepcave
+import lighthouse
 import pytest
 from dash.exceptions import PreventUpdate
 
-from deepcave.plugins import static
-from deepcave.plugins.static import (
+from lighthouse.plugins import static
+from lighthouse.plugins.static import (
     PluginState,
     StaticPlugin,
     _append_render_key,
@@ -67,7 +67,7 @@ def test_browser_delivery_clears_spinner_even_if_ready_status_was_already_sent(m
         return register
 
     monkeypatch.setattr(
-        deepcave, "app", SimpleNamespace(callback=register_callback), raising=False
+        lighthouse, "app", SimpleNamespace(callback=register_callback), raising=False
     )
     context = SimpleNamespace(triggered_id="analysis-update-interval")
     monkeypatch.setattr(static, "ctx", context)
@@ -120,14 +120,14 @@ def test_cached_render_failure_allows_recalculation(monkeypatch) -> None:
 
         return register
 
-    monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=register_callback), raising=False)
-    monkeypatch.setattr(deepcave, "c", SimpleNamespace(get=lambda *_args: None), raising=False)
+    monkeypatch.setattr(lighthouse, "app", SimpleNamespace(callback=register_callback), raising=False)
+    monkeypatch.setattr(lighthouse, "c", SimpleNamespace(get=lambda *_args: None), raising=False)
     monkeypatch.setattr(
-        deepcave, "rc", SimpleNamespace(get=lambda *_args: {"legacy": True}), raising=False
+        lighthouse, "rc", SimpleNamespace(get=lambda *_args: {"legacy": True}), raising=False
     )
-    monkeypatch.setattr(deepcave, "run_handler", SimpleNamespace(), raising=False)
+    monkeypatch.setattr(lighthouse, "run_handler", SimpleNamespace(), raising=False)
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "queue",
         SimpleNamespace(
             get_finished_jobs=lambda: [],
@@ -184,7 +184,7 @@ def test_interval_waits_for_browser_delivery_without_blocking_other_pages(monkey
         return register
 
     monkeypatch.setattr(
-        deepcave, "app", SimpleNamespace(callback=register_callback), raising=False
+        lighthouse, "app", SimpleNamespace(callback=register_callback), raising=False
     )
     monkeypatch.setattr(static, "monotonic", lambda: 6.0)
     plugin = object.__new__(StaticPlugin)

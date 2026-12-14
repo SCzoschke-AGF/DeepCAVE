@@ -9,11 +9,11 @@ import pytest
 from dash import no_update
 from dash.exceptions import PreventUpdate
 
-import deepcave
-from deepcave.runs.handler import RunHandler
-from deepcave.runs.objective import Objective
-from deepcave.utils.cache import Cache
-from deepcave.utils.global_objective import main_objective_options, resolve_main_objective_id
+import lighthouse
+from lighthouse.runs.handler import RunHandler
+from lighthouse.runs.objective import Objective
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.global_objective import main_objective_options, resolve_main_objective_id
 
 
 def _walk_components(component):
@@ -55,10 +55,10 @@ def test_objective_labels_use_main_objective_choices_and_persist(monkeypatch, tm
         "run_handler": SimpleNamespace(runs={"selected": run}),
     }
     for key, value in runtime.items():
-        monkeypatch.setattr(deepcave, key, value, raising=False)
+        monkeypatch.setattr(lighthouse, key, value, raising=False)
     for key in ("notification", "queue", "rc"):
-        monkeypatch.setattr(deepcave, key, None, raising=False)
-    general = importlib.import_module("deepcave.layouts.general")
+        monkeypatch.setattr(lighthouse, key, None, raising=False)
+    general = importlib.import_module("lighthouse.layouts.general")
     for key, value in runtime.items():
         monkeypatch.setattr(general, key, value)
 
@@ -109,15 +109,15 @@ def test_optuna_discovery_keeps_full_study_names(monkeypatch, tmp_path):
         return decorator
 
     monkeypatch.setattr(
-        deepcave,
+        lighthouse,
         "app",
         SimpleNamespace(callback=register_callback),
         raising=False,
     )
     for name in ("c", "notification", "queue", "rc", "run_handler"):
-        monkeypatch.setattr(deepcave, name, SimpleNamespace(), raising=False)
+        monkeypatch.setattr(lighthouse, name, SimpleNamespace(), raising=False)
 
-    general_module = importlib.import_module("deepcave.layouts.general")
+    general_module = importlib.import_module("lighthouse.layouts.general")
     monkeypatch.setattr(general_module, "c", Cache())
     monkeypatch.setattr(
         general_module,
@@ -155,7 +155,7 @@ def test_group_layout_restores_relaxed_configspace_setting(monkeypatch):
 
         return decorator
 
-    general_module = importlib.import_module("deepcave.layouts.general")
+    general_module = importlib.import_module("lighthouse.layouts.general")
     monkeypatch.setattr(
         general_module,
         "app",
@@ -198,7 +198,7 @@ def test_initial_run_management_callback_preserves_plugin_inputs(monkeypatch):
 
         return decorator
 
-    general_module = importlib.import_module("deepcave.layouts.general")
+    general_module = importlib.import_module("lighthouse.layouts.general")
     monkeypatch.setattr(
         general_module,
         "app",
@@ -267,8 +267,8 @@ def test_database_controls_omit_the_old_study_selection(general_callbacks):
 @pytest.fixture
 def general_callbacks(monkeypatch):
     for name in ("app", "c", "notification", "queue", "rc", "run_handler"):
-        monkeypatch.setattr(deepcave, name, SimpleNamespace(), raising=False)
-    module = importlib.import_module("deepcave.layouts.general")
+        monkeypatch.setattr(lighthouse, name, SimpleNamespace(), raising=False)
+    module = importlib.import_module("lighthouse.layouts.general")
     callbacks = []
 
     def register_callback(*_args, **_kwargs):
@@ -589,7 +589,7 @@ def test_database_errors_are_shown_next_to_the_selector(
         _database(database, [])
     elif kind == "unreadable":
         database.touch()
-        monkeypatch.setattr("deepcave.utils.optuna.os.access", lambda *_args: False)
+        monkeypatch.setattr("lighthouse.utils.optuna.os.access", lambda *_args: False)
     elif kind == "uri":
         database = f"sqlite:///{database}"
 
@@ -740,7 +740,7 @@ def test_loading_multiple_studies_preserves_existing_runs_and_database_selection
     monkeypatch.setattr(module, "ctx", SimpleNamespace(
         triggered_id="all-runs-table", triggered_prop_ids={"all-runs-table.selected_rows": "all-runs-table"}
     ))
-    from deepcave.utils.optuna import get_optuna_snapshot_path
+    from lighthouse.utils.optuna import get_optuna_snapshot_path
 
     rows = [
         {"id": str(get_optuna_snapshot_path(database, name, tmp_path)),
@@ -802,7 +802,7 @@ def test_unchecking_a_study_preserves_selections_outside_the_overview(general_ca
 def test_group_filter_selection_uses_displayed_rows_and_retains_hidden_studies(
     general_callbacks, monkeypatch
 ):
-    from deepcave.plugins.summary.all_runs_overview import group_filter_rows
+    from lighthouse.plugins.summary.all_runs_overview import group_filter_rows
 
     module, layout, callbacks = general_callbacks
     paths = ["/hidden"]

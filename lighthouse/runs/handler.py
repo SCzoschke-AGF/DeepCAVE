@@ -1,0 +1,640 @@
+# Copyright 2021-2024 The DeepCAVE Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+#  noqa: D400
+"""
+# Handler
+
+This module provides utilities to handle a run.
+
+It can retrieve working directories, run paths, run names, as well as groups of runs.
+It provides utilities to update and remove runs as well as groups of runs.
+
+# Classes
+    - RunHandler: Handle the runs.
+"""
+
+from typing import Dict, List, Optional, Union
+
+from pathlib import Path
+from threading import RLock
+
+from lighthouse.runs import AbstractRun
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.group import Group
+from lighthouse.utils.cache import Cache
+from lighthouse.utils.logs import get_logger
+from lighthouse.utils.run_caches import RunCaches
+from lighthouse.utils.sampling import (
+    SAMPLING_METHODS_CACHE_KEY,
+    filtered_run,
+    method_options,
+    sampling_signature,
+)
+
+OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY = "optuna_sampler_attribute"
+MODEL_SEED_ATTRIBUTE_CACHE_KEY = "optuna_model_seed_attribute"
+DATA_SEED_ATTRIBUTE_CACHE_KEY = "optuna_data_seed_attribute"
+RUN_ABBREV_ATTRIBUTES_CACHE_KEY = "optuna_run_abbrev_attributes"
+RUN_ABBREV_AS_NAME_CACHE_KEY = "optuna_run_abbrev_as_name"
+
+
+def get_run_abbreviation(run: Optional[AbstractRun], attributes: Optional[List[str]]) -> str:
+    """Join selected study attributes in order, skipping missing and empty values."""
+    user_attrs = run.get_meta().get("optuna_user_attrs", {}) if run is not None else {}
+    return "_".join(
+        str(user_attrs[attribute])
+        for attribute in attributes or []
+        if user_attrs.get(attribute) is not None and user_attrs[attribute] != ""
+    )
+
+
+class RunHandler:
+    """
+    Handle the runs.
+
+    Loads selected Optuna runs and updates their plugin caches.
+
+    Provides utilities to retrieve working directories, run paths, run names, and groups of runs.
+    Also update and remove runs as well a groups of runs.
+
+    Properties
+    ----------
+    c : Cache
+        The cache containing information about a run(s).
+    rc : RunCaches
+        The caches for the selected runs.
+    logger : Logger
+        The logger for the run handler.
+    runs : Dict[str, AbstractRun]
+        A dictionary of runs with their path as key.
+    groups : Dict[str, Group]
+        A dictionary of the groups.
+    """
+
+    def __init__(self, cache: "Cache", run_cache: "RunCaches") -> None:
+        self.c = cache
+        self.rc = run_cache
+        # Dash executes callbacks concurrently.  Updating the shared run dictionaries must be
+        # serialized because a refresh can remove and recreate run instances.
+        self._update_lock = RLock()
+        # Fields set by self.update()
+        self.logger = get_logger("RunHandler")
+
+        # Internal state
+        self.runs: Dict[str, AbstractRun] = {}  # run_name -> Run
+        self.groups: Dict[str, Group] = {}  # group_name -> GroupedRun
+        self._sampling_views: Dict[str, tuple[AbstractRun, str, AbstractRun]] = {}
+
+        # Read from cache and update
+        self.c.read()
+        self.update_runs()
+        self.update_groups()
+
+    def _ensure_active_run_id(self) -> Optional[str]:
+        """Initialize the active run without replacing an explicit selection."""
+        with self._update_lock:
+            available_runs = list(self.runs.values()) + list(self.groups.values())
+            active_run_id = self.c.get("active_run_id")
+
+            # Only choose a default before the user has made a selection.  In particular, keep a
+            # stale id when a selected run is temporarily unavailable.  Replacing it here races
+            # with the dropdown callback and makes an explicit selection jump to the first run.
+            if active_run_id is None:
+                fallback_run_id = available_runs[0].id if available_runs else None
+                if fallback_run_id is not None:
+                    self.c.set("active_run_id", value=fallback_run_id)
+                active_run_id = fallback_run_id
+
+            return active_run_id
+
+    def get_active_run_id(self) -> Optional[str]:
+        """Return the globally selected run id, initializing it if none was selected yet."""
+        return self._ensure_active_run_id()
+
+    def set_active_run_id(self, run_id: Optional[str]) -> None:
+        """Persist the globally selected run after validating that it is loaded."""
+        with self._update_lock:
+            available_ids = {
+                run.id for run in list(self.runs.values()) + list(self.groups.values())
+            }
+            if run_id is not None and run_id not in available_ids:
+                raise RuntimeError("Run not found.")
+
+            if self.c.get("active_run_id") != run_id:
+                self.c.set("active_run_id", value=run_id)
+
+    def set_working_directory(self, working_directory: Union[Path, str]) -> None:
+        """
+        Set the working directory to the meta cache.
+
+        Parameters
+        ----------
+        working_directory : Union[Path, str]
+            Directory to be set.
+        """
+        self.c.set("working_dir", value=str(working_directory))
+
+    def get_working_directory(self) -> Path:
+        """
+        Return the current working directory in the cache.
+
+        Returns
+        -------
+        Path
+            Path of the working directory.
+
+        Raises
+        ------
+        AssertionError
+            If the working directory is not a string or a Path, an error is thrown.
+        """
+        working_dir = self.c.get("working_dir")
+        assert isinstance(
+            working_dir, (str, Path)
+        ), "Working directory of cache must be a string or a Path like."
+        return Path(working_dir)
+
+    def _apply_optuna_sampler(self, run: AbstractRun) -> None:
+        """Map a study attribute or the distinct trial values to sampler metadata."""
+        if run.prefix != "Optuna":
+            return
+        original = run.meta.setdefault("optuna_original_sampler", run.meta.get("optuna_sampler"))
+        attribute = self.c.get(OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY)
+        if not attribute:
+            run.meta["optuna_sampler"] = original
+            return
+        source, name = attribute.split(":", 1)
+        if source == "trial":
+            values = []
+            for trial in run.history:
+                attrs = trial.additional.get("user_attrs", {})
+                if name in attrs and attrs[name] not in values:
+                    values.append(attrs[name])
+            run.meta["optuna_sampler"] = values
+        else:
+            run.meta["optuna_sampler"] = run.meta.get("optuna_user_attrs", {}).get(name)
+
+    def set_optuna_sampler_attribute(self, attribute: Optional[str]) -> None:
+        """Persist the selection and apply it to all loaded Optuna runs."""
+        with self._update_lock:
+            if self.c.get(OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY) != attribute:
+                self.c.set(SAMPLING_METHODS_CACHE_KEY, value=[])
+                self._sampling_views = {}
+            self.c.set(OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY, value=attribute)
+            for run in self.runs.values():
+                self._apply_optuna_sampler(run)
+            self.update_groups()
+
+    def get_sampling_method_options(self) -> List[Dict]:
+        """List method values from unfiltered loaded studies using the General mapping."""
+        with self._update_lock:
+            self.update()
+            return method_options(
+                list(self.runs.values()), self.c.get(OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY)
+            )
+
+    def set_sampling_methods(self, methods: Optional[List[str]]) -> None:
+        """Persist the global trial subset; an empty selection includes all trials."""
+        with self._update_lock:
+            values = sorted(set(methods or []))
+            if self.c.get(SAMPLING_METHODS_CACHE_KEY) != values:
+                self.c.set(SAMPLING_METHODS_CACHE_KEY, value=values)
+                self._sampling_views = {}
+
+    def _sampling_view(self, run: AbstractRun) -> AbstractRun:
+        """Provide the same trial subset to every analytical run consumer."""
+        attribute = self.c.get(OPTUNA_SAMPLER_ATTRIBUTE_CACHE_KEY)
+        methods = self.c.get(SAMPLING_METHODS_CACHE_KEY) or []
+        signature = sampling_signature(attribute, methods)
+        if signature is None:
+            return run
+        views = getattr(self, "_sampling_views", {})
+        cached = views.get(run.id)
+        if cached is not None and cached[0] is run and cached[1] == signature:
+            return cached[2]
+        view = filtered_run(run, attribute, methods)
+        views[run.id] = (run, signature, view)
+        self._sampling_views = views
+        return view
+
+    def _apply_optuna_run_name(self, run: AbstractRun) -> None:
+        """Set the display name without changing the study metadata or run identity."""
+        if run.prefix != "Optuna":
+            return
+        original_name = run.meta.get("optuna_study_name", run.name)
+        abbreviation = ""
+        if self.c.get(RUN_ABBREV_AS_NAME_CACHE_KEY):
+            abbreviation = get_run_abbreviation(run, self.c.get(RUN_ABBREV_ATTRIBUTES_CACHE_KEY))
+        run.name = abbreviation or original_name
+
+    def set_optuna_run_abbrev_as_name(self, enabled: bool) -> None:
+        """Persist the display preference and apply it to loaded runs without reloading them."""
+        with self._update_lock:
+            if self.c.get(RUN_ABBREV_AS_NAME_CACHE_KEY) != enabled:
+                self.c.set(RUN_ABBREV_AS_NAME_CACHE_KEY, value=enabled)
+            for run in self.runs.values():
+                self._apply_optuna_run_name(run)
+
+    def get_available_run_paths(self) -> Dict[str, str]:
+        """
+        Return the available run paths from the current directory.
+
+        Returns
+        -------
+        Dict[str, str]
+            Run path as key and run name as value.
+
+        Exceptions
+        ----------
+        FileNotFoundError
+        """
+        runs = {}
+        working_dir = self.get_working_directory()
+
+        try:
+            for path in working_dir.iterdir():
+                run_name = path.stem
+
+                # Ignore files and unwanted directories
+                if path.is_file() or run_name[0] in [".", "_"]:
+                    continue
+
+                runs[str(path)] = run_name
+
+            # Sort run_names alphabetically
+            runs = {k: v for k, v in sorted(runs.items(), key=lambda item: item[1])}
+
+        except FileNotFoundError:
+            pass
+
+        return runs
+
+    def get_selected_run_paths(self) -> List[str]:
+        """
+        Return the selected run paths from the cache.
+
+        Returns
+        -------
+        List[str]
+            Run paths as a list.
+
+        Raises
+        ------
+        AssertionError.
+            If the selected run paths are not a list, an error is thrown.
+        """
+        selected_run_paths = self.c.get("selected_run_paths")
+        assert isinstance(
+            selected_run_paths, list
+        ), "The selected run paths of the cache must be a list."
+        return selected_run_paths
+
+    def get_run_name(self, run_path: Union[Path, str]) -> str:
+        """
+        Return the display name of a loaded run or otherwise the path stem.
+
+        Parameters
+        ----------
+        run_path : Union[Path, str]
+            Path, which should be converted to a name.
+
+        Returns
+        -------
+        str
+            Display name of the run.
+        """
+        run = self.runs.get(str(run_path))
+        if run is not None:
+            return run.name
+        return Path(run_path).stem
+
+    def get_selected_groups(self) -> Dict[str, List[str]]:
+        """
+        Get the selected groups.
+
+        Returns
+        -------
+        Dict[str, List[str]]
+            Dictionary with the selected groups.
+
+        Raises
+        ------
+        AssertionError
+            If groups in cache is not a dictionary, an error is thrown.
+        """
+        selected_groups = self.c.get("groups")
+        assert isinstance(
+            selected_groups, dict
+        ), "The groups aquired from the cache must be a dictionary."
+        return selected_groups
+
+    def get_groups_configspace_congruence(self) -> Dict[str, bool]:
+        """Return whether each selected group requires an identical configuration space."""
+        requirements = self.c.get("groups_configspace_congruence")
+        if not isinstance(requirements, dict):
+            return {}
+        return {name: bool(value) for name, value in requirements.items()}
+
+    def add_run(self, run_path: str) -> bool:
+        """
+        Add a run path to the cache.
+
+        If run path is already in cache, do nothing.
+
+        Parameters
+        ----------
+        run_path : str
+            Path of a run.
+
+        Returns
+        -------
+        bool
+            True if all selected runs could be loaded, False otherwise.
+        """
+        selected_run_paths = self.get_selected_run_paths()
+
+        if run_path not in selected_run_paths:
+            selected_run_paths.append(run_path)
+            self.c.set("selected_run_paths", value=selected_run_paths)
+
+            success = self.update_runs()
+            self._ensure_active_run_id()
+            return success
+
+        return True
+
+    def remove_run(self, run_path: str) -> None:
+        """
+        Remove a run path from the cache.
+
+        If run path is not in cache, do nothing.
+
+        Parameters
+        ----------
+        run_path : str
+            Path of a run.
+
+        Raises
+        ------
+        TypeError
+            If `selected_run_paths` or `groups` is None, an error is thrown.
+        """
+        selected_run_paths = self.c.get("selected_run_paths")
+
+        if selected_run_paths is None:
+            raise TypeError("Selected run paths can not be None.")
+
+        if run_path in selected_run_paths:
+            selected_run_paths.remove(run_path)
+            self.c.set("selected_run_paths", value=selected_run_paths)
+
+            # The groups have to be checked here because the removed run_path may
+            # still be included
+            groups = {}
+            group_it = self.c.get("groups")
+            if group_it is None:
+                raise TypeError("Groups can not be None.")
+            for group_name, run_paths in group_it.items():
+                if run_path in run_paths:
+                    run_paths.remove(run_path)
+                groups[group_name] = run_paths
+
+            self.c.set("groups", value=groups)
+
+            # Last inputs are also removed here
+            self.c.set("last_inputs", value={})
+            self.update_runs()
+            self.update_groups()
+
+    def update(self) -> None:
+        """Update the internal run and group instances but only if a hash changed."""
+        with self._update_lock:
+            update_required = False
+            for run_path, run in list(self.runs.items()):
+                # Get cache
+                if self.rc.update(run):
+                    # It's important to delete the run from self.runs here because
+                    # otherwise this object is kept in memory though it has changed.
+                    del self.runs[run_path]
+
+                    update_required = True
+
+            if update_required:
+                self.update_runs()
+                self.update_groups()
+
+    def update_runs(self) -> bool:
+        """
+        Load selected runs and update cache if files changed.
+
+        Returns
+        -------
+        bool
+            True if all selected runs could be loaded, False otherwise.
+        """
+        with self._update_lock:
+            runs: Dict[str, AbstractRun] = {}  # run_path: Run
+            success = True
+
+            updated_paths = []
+            for run_path in self.get_selected_run_paths():
+                run = self.update_run(run_path)
+                if run is not None:
+                    runs[run_path] = run
+                    updated_paths += [run_path]
+                else:
+                    success = False
+
+            # Save in cache again
+            if self.get_selected_run_paths() != updated_paths:
+                self.c.set("selected_run_paths", value=updated_paths)
+
+            # Save runs in memory
+            self.runs = runs
+
+            return success
+
+    def update_run(self, run_path: str) -> Optional[AbstractRun]:
+        """Load a selected Optuna run or reuse its in-memory instance."""
+        run = self.runs.get(run_path)
+        if run is None:
+            try:
+                run = OptunaRun.from_path(Path(run_path))
+            except Exception as error:
+                self.logger.warning(f"Optuna run {run_path} could not be loaded: {error}")
+                return None
+
+        self._apply_optuna_sampler(run)
+        self._apply_optuna_run_name(run)
+        self.rc.update(run)
+        return run
+
+    def update_groups(
+        self,
+        groups: Optional[Dict[str, List[str]]] = None,
+        configspace_congruence: Optional[Dict[str, bool]] = None,
+    ) -> None:
+        """
+        Load chosen groups.
+
+        If `groups` is passed, it is used to instantiate the groups and
+        saved to the cache. Otherwise, `groups` is loaded from the cache.
+
+        Parameters
+        ----------
+        groups : Optional[Dict[str, str]], optional
+            A dictionary with the groups.
+            Default is None.
+        configspace_congruence : Optional[Dict[str, bool]], optional
+            Whether each group requires identical configuration spaces. Missing groups default
+            to strict checking.
+
+        Raises
+        ------
+        NotMergeableError
+            If runs can not be merged, an error is thrown.
+        TypeError
+            If `groups` is None, an error is thrown.
+        """
+        with self._update_lock:
+            instantiated_groups = {}
+            if groups is None:
+                groups = self.c.get("groups")
+            # This check is necessary because groups could still be None
+            if groups is None:
+                raise TypeError("Groups can not be None.")
+            if configspace_congruence is None:
+                configspace_congruence = self.get_groups_configspace_congruence()
+            # Add grouped runs
+            for group_name, run_paths in groups.items():
+                runs = []
+                for run_path, run in self.runs.items():
+                    if run_path in run_paths:
+                        runs += [run]
+
+                if len(runs) == 0:
+                    continue
+
+                # Throws NotMergeableError
+                instantiated_groups[group_name] = Group(
+                    group_name,
+                    runs,
+                    require_configspace_congruence=configspace_congruence.get(group_name, True),
+                )
+
+            # Add groups to rc
+            for group in instantiated_groups.values():
+                # Create cache file and set name/hash. Clear cache if hash got changed
+                self.rc.update(group)
+
+            # Save in cache
+            self.c.set("groups", value=groups)
+            self.c.set(
+                "groups_configspace_congruence",
+                value={
+                    group_name: configspace_congruence.get(group_name, True)
+                    for group_name in groups
+                },
+            )
+
+            # Save in memory
+            self.groups = instantiated_groups
+            self._ensure_active_run_id()
+
+    def get_run(self, run_id: str) -> AbstractRun:
+        """
+        Look inside `self.runs` and `self.groups` and if the run id is found, returns the run.
+
+        Parameters
+        ----------
+        run_id : str
+            Internal id of the run. Referred to `run.id`.
+
+        Returns
+        -------
+        AbstractRun
+            Run.
+
+        Raises
+        ------
+        RuntimeError
+            If `run_id` was not found in `self.runs` or `self.groups`.
+        """
+        runs = self.get_runs(include_groups=True)
+        for run in runs:
+            if run.id == run_id:
+                return run
+
+        raise RuntimeError("Run not found.")
+
+    def get_groups(self) -> List[Group]:
+        """
+        Return instantiated grouped runs.
+
+        Returns
+        -------
+        List[GroupedRun]
+            Instances of grouped runs.
+        """
+        with self._update_lock:
+            self.update()
+            return [self._sampling_view(group) for group in self.groups.values()]
+
+    def get_runs(
+        self, include_groups: bool = False, apply_filter: bool = True
+    ) -> List[AbstractRun]:
+        """
+        Return the runs from the internal cache.
+
+        The runs are already loaded and ready to use.
+        Optional, if `include_groups` is set to True, the groups are also included.
+
+        Parameters
+        ----------
+        include_groups : bool, optional
+            Includes the groups, by default False.
+        apply_filter : bool, optional
+            Apply the global sampling-method subset, by default True.
+
+        Returns
+        -------
+        List[AbstractRun]
+            Instances of runs.
+        """
+        with self._update_lock:
+            self.update()
+            runs = list(self.runs.values())
+
+            if include_groups:
+                runs += list(self.groups.values())
+
+            return [self._sampling_view(run) for run in runs] if apply_filter else runs
+
+    def is_run(self, path_name: str) -> bool:
+        """
+        Check whether the path name belongs to a valid run.
+
+        Parameters
+        ----------
+        path_name: str
+            The path to check.
+
+        Returns
+        -------
+        bool
+            True if path is valid run.
+            False otherwise.
+        """
+        return OptunaRun.is_valid_run(path_name)

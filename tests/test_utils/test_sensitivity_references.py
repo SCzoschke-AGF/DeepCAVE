@@ -7,7 +7,7 @@ import pytest
 from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 from optuna.trial import TrialState, create_trial
 
-from deepcave.utils.sensitivity_references import (
+from lighthouse.utils.sensitivity_references import (
     dataset_identity,
     find_reference_trials,
     reference_key,

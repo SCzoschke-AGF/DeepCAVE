@@ -4,10 +4,10 @@ import dash_bootstrap_components as dbc
 import pytest
 from ConfigSpace import ConfigurationSpace
 
-from deepcave.plugins.objective import multi_metrics_comparison as comparison
-from deepcave.runs.objective import Objective
-from deepcave.runs.status import Status
-from deepcave.runs.trial import Trial
+from lighthouse.plugins.objective import multi_metrics_comparison as comparison
+from lighthouse.runs.objective import Objective
+from lighthouse.runs.status import Status
+from lighthouse.runs.trial import Trial
 
 
 class DummyRun:

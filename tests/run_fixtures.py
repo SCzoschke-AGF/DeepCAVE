@@ -2,8 +2,8 @@
 
 from ConfigSpace import ConfigurationSpace, Float, Integer
 
-from deepcave.runs.converters.optuna import OptunaRun
-from deepcave.runs.objective import Objective
+from lighthouse.runs.converters.optuna import OptunaRun
+from lighthouse.runs.objective import Objective
 
 
 def make_analysis_run() -> OptunaRun:

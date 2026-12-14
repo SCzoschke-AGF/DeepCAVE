@@ -10,7 +10,7 @@ import pytest
 from optuna.distributions import FloatDistribution, IntDistribution
 from optuna.trial import TrialState, create_trial
 
-from deepcave.evaluators.sensitivity import (
+from lighthouse.evaluators.sensitivity import (
     available_modes,
     bootstrap_means,
     build_groups,
@@ -28,7 +28,7 @@ from deepcave.evaluators.sensitivity import (
     summary,
     variance_decomposition,
 )
-from deepcave.runs.converters.optuna import OptunaRun
+from lighthouse.runs.converters.optuna import OptunaRun
 
 MAPPINGS = {"model": "trial:network_rng", "data": "trial:split_rng"}
 CONTEXT = {

@@ -17,18 +17,18 @@ from ConfigSpace import (
 from dash import Dash, dcc, html
 from dash.exceptions import PreventUpdate
 
-import deepcave
-from deepcave.evaluators.coverage import (
+import lighthouse
+from lighthouse.evaluators.coverage import (
     compute_pairwise_coverage,
     compute_univariate_coverage,
     normalize_configurations,
     prepare_coverage,
 )
-from deepcave.plugins.hyperparameter import coverage_views as views
-from deepcave.plugins.hyperparameter import search_space_coverage as suite
-from deepcave.runs.status import Status
-from deepcave.utils.run_caches import RunCaches
-from deepcave.utils.sampling import MISSING_METHOD, filtered_run, method_token
+from lighthouse.plugins.hyperparameter import coverage_views as views
+from lighthouse.plugins.hyperparameter import search_space_coverage as suite
+from lighthouse.runs.status import Status
+from lighthouse.utils.run_caches import RunCaches
+from lighthouse.utils.sampling import MISSING_METHOD, filtered_run, method_token
 
 
 from tests.test_evaluators.test_sensitivity import make_run  # noqa: F401
@@ -187,7 +187,7 @@ def test_combinatorial_profile_and_random_reference_are_view_only(callbacks, run
 
 
 def test_strength_profile_explains_next_strength_and_ranks_missing_groups(callbacks, run):
-    from deepcave.plugins.hyperparameter.combinatorial_views import (
+    from lighthouse.plugins.hyperparameter.combinatorial_views import (
         combinatorial_resolution_detail,
         combinatorial_view,
     )
@@ -297,7 +297,7 @@ def test_strength_profile_explains_next_strength_and_ranks_missing_groups(callba
 
 @pytest.mark.parametrize("proven,label", [(False, "≈ 3"), (True, "3")])
 def test_estimated_trials_distinguish_heuristic_plans_from_proven_minima(proven, label):
-    from deepcave.plugins.hyperparameter.combinatorial_views import _estimated_trials_cell
+    from lighthouse.plugins.hyperparameter.combinatorial_views import _estimated_trials_cell
 
     cell = _estimated_trials_cell(
         {
@@ -313,7 +313,7 @@ def test_estimated_trials_distinguish_heuristic_plans_from_proven_minima(proven,
 
 
 def test_incomplete_estimates_do_not_display_partial_trial_counts_as_sufficient():
-    from deepcave.plugins.hyperparameter.combinatorial_views import _estimated_trials_cell
+    from lighthouse.plugins.hyperparameter.combinatorial_views import _estimated_trials_cell
 
     cell = _estimated_trials_cell(
         {
@@ -330,8 +330,8 @@ def test_incomplete_estimates_do_not_display_partial_trial_counts_as_sufficient(
 
 
 def test_profile_counts_unique_full_configurations_at_each_binning_resolution():
-    from deepcave.evaluators.combinatorial import compute_combinatorial_coverage
-    from deepcave.plugins.hyperparameter.combinatorial_views import combinatorial_view
+    from lighthouse.evaluators.combinatorial import compute_combinatorial_coverage
+    from lighthouse.plugins.hyperparameter.combinatorial_views import combinatorial_view
 
     space = ConfigurationSpace(space={"a": (0.0, 1.0), "b": (0.0, 1.0)})
     data = normalize_configurations(
@@ -389,8 +389,8 @@ def test_coverage_array_rows_toggle_close_and_switch_without_starting_jobs(callb
 
 
 def test_combinatorial_group_interactions_only_use_saved_results(callbacks, run, monkeypatch):
-    from deepcave.evaluators import combinatorial as ccm
-    from deepcave.plugins.hyperparameter import combinatorial_groups as group_views
+    from lighthouse.evaluators import combinatorial as ccm
+    from lighthouse.plugins.hyperparameter import combinatorial_groups as group_views
 
     space = ConfigurationSpace(space={name: (0.0, 1.0) for name in "abc"})
     data = normalize_configurations(space, [{"a": 0, "b": 0, "c": 0}, {"a": 1, "b": 1, "c": 1}] * 4)
@@ -472,7 +472,7 @@ def test_shared_coverage_refresh_updates_measurement_and_baseline_in_one_job(
 
 
 def test_strength_profile_distinguishes_complete_uncomputed_and_trial_limits(run):
-    from deepcave.plugins.hyperparameter.combinatorial_views import (
+    from lighthouse.plugins.hyperparameter.combinatorial_views import (
         combinatorial_resolution_detail,
         combinatorial_view,
     )
@@ -655,11 +655,11 @@ def callbacks(monkeypatch, tmp_path, run):
 
     context = CallbackContext(triggered_id=None)
     monkeypatch.setattr(suite, "ctx", context)
-    monkeypatch.setattr(deepcave, "app", SimpleNamespace(callback=register), raising=False)
-    monkeypatch.setattr(deepcave, "queue", queue, raising=False)
-    monkeypatch.setattr(deepcave, "rc", SimpleNamespace(cache_dir=tmp_path), raising=False)
+    monkeypatch.setattr(lighthouse, "app", SimpleNamespace(callback=register), raising=False)
+    monkeypatch.setattr(lighthouse, "queue", queue, raising=False)
+    monkeypatch.setattr(lighthouse, "rc", SimpleNamespace(cache_dir=tmp_path), raising=False)
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
     )
     suite.clear_coverage_cache()
     plugin = suite.SearchSpaceCoverage()
@@ -730,7 +730,7 @@ def _profile_text(view):
 def test_refresh_computes_coverage_and_forecast_in_one_cached_job(
     callbacks, tmp_path, run, monkeypatch
 ):
-    from deepcave.evaluators import coverage_forecast
+    from lighthouse.evaluators import coverage_forecast
 
     registered, queue, event = callbacks
     updates = [c for c in registered if c.__name__ == "update"]
@@ -2496,7 +2496,7 @@ def test_header_displays_mapped_samplers_from_the_filtered_run(callbacks, make_r
     automatic = next(callback for callback in registered if callback.__name__ == "automatic")
 
     def summary(attribute, methods):
-        deepcave.run_handler.get_run = lambda _: filtered_run(run, attribute, methods)
+        lighthouse.run_handler.get_run = lambda _: filtered_run(run, attribute, methods)
         state = {"attribute": attribute, "methods": methods}
         return automatic(run.id, 0, 0, state, None)[1]
 
@@ -2513,11 +2513,11 @@ def test_header_displays_mapped_samplers_from_the_filtered_run(callbacks, make_r
 
 def test_dash_registers_callbacks_and_layout_contains_no_global_process(monkeypatch, tmp_path, run):
     app = Dash(__name__, suppress_callback_exceptions=True)
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
-    monkeypatch.setattr(deepcave, "queue", FakeQueue(), raising=False)
-    monkeypatch.setattr(deepcave, "rc", SimpleNamespace(cache_dir=tmp_path), raising=False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "queue", FakeQueue(), raising=False)
+    monkeypatch.setattr(lighthouse, "rc", SimpleNamespace(cache_dir=tmp_path), raising=False)
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
     )
     plugin = suite.SearchSpaceCoverage()
     suite.SearchSpaceCoverage.register_callbacks.__wrapped__(plugin)
@@ -2767,11 +2767,11 @@ def test_dash_http_updates_render_automatic_content_and_one_queued_analysis(
 ):
     app = Dash(__name__, suppress_callback_exceptions=True)
     queue = FakeQueue()
-    monkeypatch.setattr(deepcave, "app", app, raising=False)
-    monkeypatch.setattr(deepcave, "queue", queue, raising=False)
-    monkeypatch.setattr(deepcave, "rc", SimpleNamespace(cache_dir=tmp_path), raising=False)
+    monkeypatch.setattr(lighthouse, "app", app, raising=False)
+    monkeypatch.setattr(lighthouse, "queue", queue, raising=False)
+    monkeypatch.setattr(lighthouse, "rc", SimpleNamespace(cache_dir=tmp_path), raising=False)
     monkeypatch.setattr(
-        deepcave, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
+        lighthouse, "run_handler", SimpleNamespace(get_run=lambda _: run), raising=False
     )
     plugin = suite.SearchSpaceCoverage()
     suite.SearchSpaceCoverage.register_callbacks.__wrapped__(plugin)

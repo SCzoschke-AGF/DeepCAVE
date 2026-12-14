@@ -5,7 +5,7 @@ import pytest
 from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 from optuna.trial import create_trial
 
-from deepcave.evaluators import kde
+from lighthouse.evaluators import kde
 
 
 def test_good_bad_uses_only_training_values_and_respects_minimization():

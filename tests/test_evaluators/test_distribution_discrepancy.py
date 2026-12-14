@@ -17,13 +17,13 @@ from ConfigSpace import (
     UniformFloatHyperparameter,
 )
 
-from deepcave.evaluators.coverage import (
+from lighthouse.evaluators.coverage import (
     CoverageAxis,
     compute_pairwise_coverage,
     compute_univariate_coverage,
     normalize_configurations,
 )
-from deepcave.evaluators.distribution_discrepancy import PairDiscrepancy
+from lighthouse.evaluators.distribution_discrepancy import PairDiscrepancy
 
 
 def empirical_subset(values, value, inclusive):
